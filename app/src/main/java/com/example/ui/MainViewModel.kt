@@ -12,8 +12,9 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(
-    private val repository: WeAppRepository,
-    private val currentUserId: String
+    private val repository: WeAppRepository?,
+    private val currentUserId: String,
+    initialLocalProfile: PrivateUser? = null
 ) : ViewModel() {
 
     private val _selectedGame = MutableStateFlow(SupportedGames.all.first())
@@ -57,91 +58,119 @@ class MainViewModel(
                 initialValue = UiState.Loading
             )
 
+    private val localProfileFlow = MutableStateFlow(initialLocalProfile)
+
     val privateUserState: StateFlow<UiState<PrivateUser?>> =
-        repository.observePrivateUser(currentUserId).toUiStateFlow("profile")
+        if (repository != null) {
+            repository.observePrivateUser(currentUserId).toUiStateFlow("profile")
+        } else {
+            localProfileFlow.map<PrivateUser?, UiState<PrivateUser?>> { UiState.Success(it) }
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(initialLocalProfile))
+        }
 
     val publicUsersState: StateFlow<UiState<List<PublicUser>>> =
-        repository.observePublicUsers().toUiStateFlow("creators")
+        if (repository != null) repository.observePublicUsers().toUiStateFlow("creators")
+        else MutableStateFlow(UiState.Success(emptyList()))
 
     val storiesState: StateFlow<UiState<List<Story>>> =
-        repository.observeStories().toUiStateFlow("stories")
+        if (repository != null) repository.observeStories().toUiStateFlow("stories")
+        else MutableStateFlow(UiState.Success(emptyList()))
 
     val postsState: StateFlow<UiState<List<Post>>> =
-        repository.observePosts().toUiStateFlow("posts")
+        if (repository != null) repository.observePosts().toUiStateFlow("posts")
+        else MutableStateFlow(UiState.Success(emptyList()))
 
     val likedPostIds: StateFlow<Set<String>> =
-        repository.observeLikedPostIds(currentUserId)
-            .catch { emit(emptySet()) }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptySet())
+        if (repository != null) {
+            repository.observeLikedPostIds(currentUserId)
+                .catch { emit(emptySet()) }
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptySet())
+        } else MutableStateFlow(emptySet())
 
     val hiddenPostIds: StateFlow<Set<String>> =
-        repository.observeHiddenPostIds(currentUserId)
-            .catch { emit(emptySet()) }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptySet())
+        if (repository != null) {
+            repository.observeHiddenPostIds(currentUserId)
+                .catch { emit(emptySet()) }
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptySet())
+        } else MutableStateFlow(emptySet())
 
     val followingIds: StateFlow<Set<String>> =
-        repository.observeFollowingIds(currentUserId)
-            .catch { emit(emptySet()) }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptySet())
+        if (repository != null) {
+            repository.observeFollowingIds(currentUserId)
+                .catch { emit(emptySet()) }
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptySet())
+        } else MutableStateFlow(emptySet())
 
     val safetyListState: StateFlow<List<SafetyListEntry>> =
-        repository.observeSafetyList(currentUserId)
-            .catch { emit(emptyList()) }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
+        if (repository != null) {
+            repository.observeSafetyList(currentUserId)
+                .catch { emit(emptyList()) }
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
+        } else MutableStateFlow(emptyList())
 
     val notificationsState: StateFlow<UiState<List<UserNotification>>> =
-        repository.observeNotifications(currentUserId).toUiStateFlow("notifications")
+        if (repository != null) repository.observeNotifications(currentUserId).toUiStateFlow("notifications")
+        else MutableStateFlow(UiState.Success(emptyList()))
 
     val sessionsState: StateFlow<UiState<List<LoginSession>>> =
-        repository.observeSessions(currentUserId).toUiStateFlow("sessions")
+        if (repository != null) repository.observeSessions(currentUserId).toUiStateFlow("sessions")
+        else MutableStateFlow(UiState.Success(emptyList()))
 
     val videosState: StateFlow<UiState<List<VideoReel>>> =
-        repository.observeVideos().toUiStateFlow("videos")
+        if (repository != null) repository.observeVideos().toUiStateFlow("videos")
+        else MutableStateFlow(UiState.Success(emptyList()))
 
     val likedVideoIds: StateFlow<Set<String>> =
-        repository.observeLikedVideoIds(currentUserId)
-            .catch { emit(emptySet()) }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptySet())
+        if (repository != null) {
+            repository.observeLikedVideoIds(currentUserId)
+                .catch { emit(emptySet()) }
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptySet())
+        } else MutableStateFlow(emptySet())
 
     val challengesState: StateFlow<UiState<List<GameChallenge>>> =
-        repository.observeGameChallenges().toUiStateFlow("challenges")
+        if (repository != null) repository.observeGameChallenges().toUiStateFlow("challenges")
+        else MutableStateFlow(UiState.Success(emptyList()))
 
     val chatsState: StateFlow<UiState<List<ChatThread>>> =
-        repository.observeChats(currentUserId).toUiStateFlow("chats")
+        if (repository != null) repository.observeChats(currentUserId).toUiStateFlow("chats")
+        else MutableStateFlow(UiState.Success(emptyList()))
 
     val marketplaceState: StateFlow<UiState<List<MarketplaceListing>>> =
-        repository.observeMarketplace().toUiStateFlow("marketplace")
+        if (repository != null) repository.observeMarketplace().toUiStateFlow("marketplace")
+        else MutableStateFlow(UiState.Success(emptyList()))
 
     val liveRoomsState: StateFlow<UiState<List<LiveRoom>>> =
-        repository.observeLiveRooms().toUiStateFlow("live_rooms")
+        if (repository != null) repository.observeLiveRooms().toUiStateFlow("live_rooms")
+        else MutableStateFlow(UiState.Success(emptyList()))
 
     val walletTransactionsState: StateFlow<UiState<List<WalletTransaction>>> =
-        repository.observeWalletTransactions(currentUserId).toUiStateFlow("wallet")
+        if (repository != null) repository.observeWalletTransactions(currentUserId).toUiStateFlow("wallet")
+        else MutableStateFlow(UiState.Success(emptyList()))
 
     val postComments: StateFlow<List<Comment>> = _activeCommentPostId
         .flatMapLatest { postId ->
-            if (postId == null) flowOf(emptyList())
+            if (postId == null || repository == null) flowOf(emptyList())
             else repository.observePostComments(postId).catch { emit(emptyList()) }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
 
     val videoComments: StateFlow<List<Comment>> = _activeCommentVideoId
         .flatMapLatest { videoId ->
-            if (videoId == null) flowOf(emptyList())
+            if (videoId == null || repository == null) flowOf(emptyList())
             else repository.observeVideoComments(videoId).catch { emit(emptyList()) }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
 
     val activeChatMessages: StateFlow<List<ChatMessage>> = _activeChatId
         .flatMapLatest { chatId ->
-            if (chatId == null) flowOf(emptyList())
+            if (chatId == null || repository == null) flowOf(emptyList())
             else repository.observeChatMessages(chatId, currentUserId).catch { emit(emptyList()) }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
 
     val activeLiveMessages: StateFlow<List<LiveMessage>> = _activeLiveRoomId
         .flatMapLatest { roomId ->
-            if (roomId == null) flowOf(emptyList())
+            if (roomId == null || repository == null) flowOf(emptyList())
             else repository.observeLiveMessages(roomId).catch { emit(emptyList()) }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
@@ -176,19 +205,25 @@ class MainViewModel(
 
     fun openLiveRoom(roomId: String?) {
         val previous = _activeLiveRoomId.value
-        if (previous != null && previous != roomId) {
-            viewModelScope.launch { repository.adjustLiveViewerCount(previous, -1L) }
+        val repo = repository
+        if (repo != null && previous != null && previous != roomId) {
+            viewModelScope.launch { repo.adjustLiveViewerCount(previous, -1L) }
         }
         _activeLiveRoomId.value = roomId
-        if (roomId != null && roomId != previous) {
-            viewModelScope.launch { repository.adjustLiveViewerCount(roomId, 1L) }
+        if (repo != null && roomId != null && roomId != previous) {
+            viewModelScope.launch { repo.adjustLiveViewerCount(roomId, 1L) }
         }
     }
 
-    private fun launchMutation(successMessage: String? = null, block: suspend () -> Result<Unit>) {
+    private fun launchMutation(successMessage: String? = null, block: suspend (WeAppRepository) -> Result<Unit>) {
+        val repo = repository
+        if (repo == null) {
+            _statusBanner.value = "Sign in with Google to sync cloud actions."
+            return
+        }
         viewModelScope.launch {
             _isSubmitting.value = true
-            val result = block()
+            val result = block(repo)
             _isSubmitting.value = false
             result.fold(
                 onSuccess = {
@@ -202,7 +237,7 @@ class MainViewModel(
     }
 
     suspend fun checkUsernameAvailable(username: String): Boolean =
-        repository.isUsernameAvailable(username)
+        repository?.isUsernameAvailable(username) ?: true
 
     fun completeProfile(
         username: String,
@@ -224,9 +259,10 @@ class MainViewModel(
         emailVerified: Boolean = false,
         onError: (String) -> Unit = {}
     ) {
+        val repo = repository ?: return
         viewModelScope.launch {
             _isSubmitting.value = true
-            val result = repository.createUserProfile(
+            val result = repo.createUserProfile(
                 username, displayName, email, phone, country, state, city, bio,
                 dateOfBirth, gender, photoUrl, themeMode, language,
                 passwordHash, passwordSalt, passwordLockEnabled, emailVerified
@@ -265,9 +301,10 @@ class MainViewModel(
         emailVerified: Boolean? = null,
         onDone: () -> Unit = {}
     ) {
+        val repo = repository ?: return
         viewModelScope.launch {
             _isSubmitting.value = true
-            val res = repository.updateAccountDetails(
+            val res = repo.updateAccountDetails(
                 displayName = displayName,
                 username = username,
                 email = email,
@@ -298,9 +335,10 @@ class MainViewModel(
     }
 
     fun markEmailVerified(email: String, onDone: () -> Unit = {}) {
+        val repo = repository ?: return
         viewModelScope.launch {
             _isSubmitting.value = true
-            val res = repository.markEmailVerified(email)
+            val res = repo.markEmailVerified(email)
             _isSubmitting.value = false
             res.fold(
                 onSuccess = {
@@ -323,8 +361,8 @@ class MainViewModel(
         searchableByEmail: Boolean,
         searchableByPhone: Boolean,
         searchableByUsername: Boolean
-    ) = launchMutation("Privacy settings saved") {
-        repository.updatePrivacySettings(
+    ) = launchMutation("Privacy settings saved") { repo ->
+        repo.updatePrivacySettings(
             privacyPosts, privacyFollow, privacyMessage, privacyFriends, privacyTag,
             privacyContact, privacyBirthday, searchableByEmail, searchableByPhone, searchableByUsername
         )
@@ -342,8 +380,8 @@ class MainViewModel(
         notifSound: Boolean,
         notifVibration: Boolean,
         notifEmail: Boolean
-    ) = launchMutation("Notification preferences updated") {
-        repository.updateNotificationSettings(
+    ) = launchMutation("Notification preferences updated") { repo ->
+        repo.updateNotificationSettings(
             notifLikes, notifComments, notifFollows, notifMessages, notifChallenges,
             notifLive, notifFriendRequests, notifPush, notifSound, notifVibration, notifEmail
         )
@@ -353,8 +391,8 @@ class MainViewModel(
         twoFactorEnabled: Boolean,
         loginAlertsEnabled: Boolean,
         passwordLockEnabled: Boolean = false
-    ) = launchMutation("Security preferences updated") {
-        repository.updateSecuritySettings(twoFactorEnabled, loginAlertsEnabled, passwordLockEnabled)
+    ) = launchMutation("Security preferences updated") { repo ->
+        repo.updateSecuritySettings(twoFactorEnabled, loginAlertsEnabled, passwordLockEnabled)
     }
 
     fun updateAccountPassword(
@@ -364,9 +402,10 @@ class MainViewModel(
         bypassCurrentCheck: Boolean = false,
         onDone: () -> Unit = {}
     ) {
+        val repo = repository ?: return
         viewModelScope.launch {
             _isSubmitting.value = true
-            val res = repository.updateAccountPassword(
+            val res = repo.updateAccountPassword(
                 currentPassword = currentPassword,
                 newPassword = newPassword,
                 confirmPassword = confirmPassword,
@@ -393,25 +432,32 @@ class MainViewModel(
         autoPlayVideos: Boolean,
         showFewerAds: Boolean
     ) {
+        val repo = repository ?: return
         viewModelScope.launch {
-            repository.updateAppearanceAndAdsSettings(
+            repo.updateAppearanceAndAdsSettings(
                 themeMode, fontSize, language, dataSaver, autoPlayVideos, showFewerAds
             )
         }
     }
 
     fun registerSession(city: String, countryName: String) {
-        viewModelScope.launch { repository.registerCurrentSession(city, countryName) }
+        val repo = repository ?: return
+        viewModelScope.launch { repo.registerCurrentSession(city, countryName) }
     }
 
-    fun revokeOtherSessions() = launchMutation("Logged out of other active devices") {
-        repository.revokeOtherSessions()
+    fun revokeOtherSessions() = launchMutation("Logged out of other active devices") { repo ->
+        repo.revokeOtherSessions()
     }
 
     fun deactivateAccount(onDone: () -> Unit) {
+        val repo = repository
+        if (repo == null) {
+            onDone()
+            return
+        }
         viewModelScope.launch {
             _isSubmitting.value = true
-            val res = repository.deactivateAccount()
+            val res = repo.deactivateAccount()
             _isSubmitting.value = false
             res.fold(
                 onSuccess = {
@@ -424,9 +470,14 @@ class MainViewModel(
     }
 
     fun deleteAccountData(onDone: () -> Unit) {
+        val repo = repository
+        if (repo == null) {
+            onDone()
+            return
+        }
         viewModelScope.launch {
             _isSubmitting.value = true
-            val res = repository.deleteAccountData()
+            val res = repo.deleteAccountData()
             _isSubmitting.value = false
             res.fold(
                 onSuccess = {
@@ -439,10 +490,15 @@ class MainViewModel(
     }
 
     fun exportUserData(user: PrivateUser, onExportReady: (String) -> Unit) {
+        val repo = repository
+        if (repo == null) {
+            onExportReady("{}")
+            return
+        }
         viewModelScope.launch {
             _isSubmitting.value = true
             try {
-                val json = repository.buildUserDataExportJson(user)
+                val json = repo.buildUserDataExportJson(user)
                 _isSubmitting.value = false
                 onExportReady(json)
             } catch (e: Exception) {
@@ -453,52 +509,53 @@ class MainViewModel(
     }
 
     fun setSafetyEntry(targetUserId: String, targetName: String, listType: String) =
-        launchMutation("Updated $listType list for $targetName") {
-            repository.setSafetyEntry(targetUserId, targetName, listType)
+        launchMutation("Updated $listType list for $targetName") { repo ->
+            repo.setSafetyEntry(targetUserId, targetName, listType)
         }
 
     fun removeSafetyEntry(targetUserId: String, targetName: String) =
-        launchMutation("Removed $targetName from safety list") {
-            repository.removeSafetyEntry(targetUserId)
+        launchMutation("Removed $targetName from safety list") { repo ->
+            repo.removeSafetyEntry(targetUserId)
         }
 
-    fun hidePost(postId: String) = launchMutation("Post hidden from your feed") {
-        repository.hidePost(postId)
+    fun hidePost(postId: String) = launchMutation("Post hidden from your feed") { repo ->
+        repo.hidePost(postId)
     }
 
     fun submitReport(targetType: String, targetId: String, reason: String, details: String) =
-        launchMutation("Report submitted ($reason). Thank you for keeping WeApp safe.") {
-            repository.submitReport(targetType, targetId, reason, details)
+        launchMutation("Report submitted ($reason). Thank you for keeping WeApp safe.") { repo ->
+            repo.submitReport(targetType, targetId, reason, details)
         }
 
     fun markAllNotificationsRead() {
-        viewModelScope.launch { repository.markAllNotificationsRead() }
+        val repo = repository ?: return
+        viewModelScope.launch { repo.markAllNotificationsRead() }
     }
 
     fun createStory(user: PrivateUser, caption: String, accentStyle: String) =
-        launchMutation("Story posted!") {
-            repository.createStory(user, caption, accentStyle)
+        launchMutation("Story posted!") { repo ->
+            repo.createStory(user, caption, accentStyle)
         }
 
     fun createPost(user: PrivateUser, content: String, category: String) =
-        launchMutation("Post published! +10 Coins") {
-            repository.createPost(user, content, category)
+        launchMutation("Post published! +10 Coins") { repo ->
+            repo.createPost(user, content, category)
         }
 
     fun toggleLikePost(postId: String) {
         val liked = postId in likedPostIds.value
-        launchMutation { repository.toggleLikePost(postId, liked) }
+        launchMutation { repo -> repo.toggleLikePost(postId, liked) }
     }
 
     fun addPostComment(postId: String, authorName: String, text: String) =
-        launchMutation { repository.addPostComment(postId, authorName, text) }
+        launchMutation { repo -> repo.addPostComment(postId, authorName, text) }
 
     fun sharePost(postId: String) =
-        launchMutation { repository.sharePost(postId) }
+        launchMutation { repo -> repo.sharePost(postId) }
 
     fun toggleFollow(targetUserId: String, targetName: String) {
         val following = targetUserId in followingIds.value
-        launchMutation { repository.toggleFollowUser(targetUserId, targetName, following) }
+        launchMutation { repo -> repo.toggleFollowUser(targetUserId, targetName, following) }
     }
 
     fun createVideoReel(
@@ -508,20 +565,20 @@ class MainViewModel(
         category: String,
         durationLabel: String,
         accentTheme: String
-    ) = launchMutation("Reel uploaded! +15 Coins") {
-        repository.createVideoReel(user, title, caption, category, durationLabel, accentTheme)
+    ) = launchMutation("Reel uploaded! +15 Coins") { repo ->
+        repo.createVideoReel(user, title, caption, category, durationLabel, accentTheme)
     }
 
     fun toggleLikeVideo(videoId: String) {
         val liked = videoId in likedVideoIds.value
-        launchMutation { repository.toggleLikeVideo(videoId, liked) }
+        launchMutation { repo -> repo.toggleLikeVideo(videoId, liked) }
     }
 
     fun addVideoComment(videoId: String, authorName: String, text: String) =
-        launchMutation { repository.addVideoComment(videoId, authorName, text) }
+        launchMutation { repo -> repo.addVideoComment(videoId, authorName, text) }
 
     fun shareVideo(videoId: String) =
-        launchMutation { repository.shareVideo(videoId) }
+        launchMutation { repo -> repo.shareVideo(videoId) }
 
     fun createGameChallenge(
         user: PrivateUser,
@@ -529,24 +586,25 @@ class MainViewModel(
         mode: String,
         note: String,
         stakeCoins: Long
-    ) = launchMutation("$mode created for $gameName!") {
-        repository.createGameChallenge(user, gameName, mode, note, stakeCoins)
+    ) = launchMutation("$mode created for $gameName!") { repo ->
+        repo.createGameChallenge(user, gameName, mode, note, stakeCoins)
     }
 
     fun acceptChallenge(challengeId: String, myName: String) =
-        launchMutation("Challenge accepted!") {
-            repository.acceptGameChallenge(challengeId, myName)
+        launchMutation("Challenge accepted!") { repo ->
+            repo.acceptGameChallenge(challengeId, myName)
         }
 
     fun completeChallenge(challengeId: String) =
-        launchMutation("Match completed! +50 Coins & +25 Rank Points") {
-            repository.completeGameChallenge(challengeId)
+        launchMutation("Match completed! +50 Coins & +25 Rank Points") { repo ->
+            repo.completeGameChallenge(challengeId)
         }
 
     fun startChatWith(myName: String, peerId: String, peerName: String, onReady: (String) -> Unit) {
+        val repo = repository ?: return
         viewModelScope.launch {
             _isSubmitting.value = true
-            val res = repository.startOrGetChat(myName, peerId, peerName)
+            val res = repo.startOrGetChat(myName, peerId, peerName)
             _isSubmitting.value = false
             res.fold(
                 onSuccess = { chatId ->
@@ -561,18 +619,19 @@ class MainViewModel(
     }
 
     fun sendChatMessage(chatId: String, participantIds: List<String>, senderName: String, text: String) =
-        launchMutation { repository.sendChatMessage(chatId, participantIds, senderName, text) }
+        launchMutation { repo -> repo.sendChatMessage(chatId, participantIds, senderName, text) }
 
     fun setTyping(chatId: String, typing: Boolean) {
-        viewModelScope.launch { repository.setTypingStatus(chatId, typing) }
+        val repo = repository ?: return
+        viewModelScope.launch { repo.setTypingStatus(chatId, typing) }
     }
 
-    fun claimDailyBonus() = launchMutation("Claimed +25 Daily WeCoins!") {
-        repository.claimDailyCoins()
+    fun claimDailyBonus() = launchMutation("Claimed +25 Daily WeCoins!") { repo ->
+        repo.claimDailyCoins()
     }
 
-    fun upgradePlan(plan: SubscriptionPlan) = launchMutation("Upgraded to ${plan.code}!") {
-        repository.upgradeSubscription(plan)
+    fun upgradePlan(plan: SubscriptionPlan) = launchMutation("Upgraded to ${plan.code}!") { repo ->
+        repo.upgradeSubscription(plan)
     }
 
     fun createListing(
@@ -581,18 +640,19 @@ class MainViewModel(
         description: String,
         category: String,
         priceNgn: Long
-    ) = launchMutation("Item listed on Marketplace!") {
-        repository.createMarketplaceListing(user, title, description, category, priceNgn)
+    ) = launchMutation("Item listed on Marketplace!") { repo ->
+        repo.createMarketplaceListing(user, title, description, category, priceNgn)
     }
 
-    fun markListingSold(itemId: String) = launchMutation("Marked as sold!") {
-        repository.markListingSold(itemId)
+    fun markListingSold(itemId: String) = launchMutation("Marked as sold!") { repo ->
+        repo.markListingSold(itemId)
     }
 
     fun createAndJoinLiveRoom(user: PrivateUser, title: String, topic: String) {
+        val repo = repository ?: return
         viewModelScope.launch {
             _isSubmitting.value = true
-            val res = repository.createLiveRoom(user, title, topic)
+            val res = repo.createLiveRoom(user, title, topic)
             _isSubmitting.value = false
             res.fold(
                 onSuccess = { roomId -> _activeLiveRoomId.value = roomId },
@@ -602,11 +662,11 @@ class MainViewModel(
     }
 
     fun sendLiveMessage(roomId: String, senderName: String, text: String) =
-        launchMutation { repository.sendLiveMessage(roomId, senderName, text) }
+        launchMutation { repo -> repo.sendLiveMessage(roomId, senderName, text) }
 
-    fun endLiveRoom(roomId: String) = launchMutation("Live stream ended") {
+    fun endLiveRoom(roomId: String) = launchMutation("Live stream ended") { repo ->
         _activeLiveRoomId.value = null
-        repository.endLiveRoom(roomId)
+        repo.endLiveRoom(roomId)
     }
 
     private companion object {

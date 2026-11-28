@@ -46,7 +46,8 @@ import kotlinx.coroutines.launch
 
 private enum class AuthRoute {
     SIGN_IN,
-    SIGN_UP
+    SIGN_UP,
+    VERIFICATION
 }
 
 private enum class SecondaryRoute {
@@ -96,11 +97,13 @@ fun WeAppRoot() {
             if (hasFirebase) runCatching { Firebase.auth.currentUser }.getOrNull() else null
         )
     }
+    var localSignedInUser by remember { mutableStateOf<PrivateUser?>(null) }
     var pendingSignUpDraft by remember { mutableStateOf<PendingSignUpDraft?>(null) }
     var pendingSignInHint by remember { mutableStateOf<PendingSignInHint?>(null) }
     var signInErrorMessage by remember { mutableStateOf<String?>(null) }
     var authRoute by remember { mutableStateOf(AuthRoute.SIGN_IN) }
     var signUpPrefillEmailOrUser by remember { mutableStateOf("") }
+    var signUpPrefillDisplayName by remember { mutableStateOf("") }
     var signUpPrefillPhone by remember { mutableStateOf("") }
     var signUpPrefillDialCountry by remember { mutableStateOf(GlobalCountries.detectDeviceCountry()) }
     var autoSignInChecked by remember { mutableStateOf(false) }
@@ -157,7 +160,7 @@ fun WeAppRoot() {
                         onFinishOnboarding = { scope.launch { prefsStore.setOnboardingCompleted(true) } }
                     )
                 }
-                currentUser == null -> {
+                currentUser == null && localSignedInUser == null -> {
                     AnimatedContent(
                         targetState = authRoute,
                         label = "auth_screen_route"
@@ -169,6 +172,7 @@ fun WeAppRoot() {
                                 initialRememberSession = localPrefs.rememberSession,
                                 initialSignInHint = localPrefs.lastSignedInHint,
                                 initialErrorMessage = signInErrorMessage,
+                                savedAccounts = localPrefs.savedAccounts,
                                 onConsumeInitialError = { signInErrorMessage = null },
                                 onToggleLanguage = { lang -> scope.launch { prefsStore.setLanguage(lang) } },
                                 onRememberSessionChanged = { rememberMe, hint ->
@@ -179,9 +183,16 @@ fun WeAppRoot() {
                                     pendingSignInHint = hint
                                     pendingSignUpDraft = null
                                 },
+                                onCredentialsSignInSuccess = { matchedUser ->
+                                    signInErrorMessage = null
+                                    pendingSignInHint = null
+                                    pendingSignUpDraft = null
+                                    localSignedInUser = matchedUser
+                                },
                                 onNavigateToSignUp = { prefillId, prefillPhone, dialCountry ->
                                     signInErrorMessage = null
                                     signUpPrefillEmailOrUser = prefillId
+                                    signUpPrefillDisplayName = ""
                                     signUpPrefillPhone = prefillPhone
                                     signUpPrefillDialCountry = dialCountry
                                     authRoute = AuthRoute.SIGN_UP
@@ -194,12 +205,20 @@ fun WeAppRoot() {
                                 strings = strings,
                                 currentLanguage = localPrefs.language,
                                 initialEmailOrUsername = signUpPrefillEmailOrUser,
+                                initialDisplayName = signUpPrefillDisplayName,
                                 initialPhoneDigits = signUpPrefillPhone,
                                 initialDialCountry = signUpPrefillDialCountry,
                                 onToggleLanguage = { lang -> scope.launch { prefsStore.setLanguage(lang) } },
                                 onSignUpDraftPrepared = { draft ->
                                     pendingSignUpDraft = draft
                                     pendingSignInHint = null
+                                    signUpPrefillEmailOrUser = draft.email
+                                    signUpPrefillDisplayName = draft.displayName
+                                    signUpPrefillPhone = draft.phoneDigits
+                                    signUpPrefillDialCountry = draft.dialCountry
+                                },
+                                onNavigateToVerification = {
+                                    authRoute = AuthRoute.VERIFICATION
                                 },
                                 onNavigateToSignIn = {
                                     authRoute = AuthRoute.SIGN_IN
@@ -208,11 +227,82 @@ fun WeAppRoot() {
                                     currentUser = runCatching { Firebase.auth.currentUser }.getOrNull()
                                 }
                             )
+                            AuthRoute.VERIFICATION -> {
+                                val draft = pendingSignUpDraft
+                                if (draft == null) {
+                                    LaunchedEffect(Unit) {
+                                        authRoute = AuthRoute.SIGN_UP
+                                    }
+                                } else {
+                                    VerificationScreen(
+                                        email = draft.email,
+                                        dialCode = draft.dialCountry.dialCode,
+                                        phoneDigits = draft.phoneDigits,
+                                        strings = strings,
+                                        currentLanguage = localPrefs.language,
+                                        onVerified = { method ->
+                                            val updatedDraft = draft.copy(
+                                                verificationCompleted = true,
+                                                emailVerified = draft.emailVerified || method == VerificationMethod.EMAIL
+                                            )
+                                            pendingSignUpDraft = updatedDraft
+                                            val fbUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+                                            if (fbUser != null) {
+                                                currentUser = fbUser
+                                            } else {
+                                                val digitsOnly = updatedDraft.phoneDigits.filter { it.isDigit() }.trimStart('0')
+                                                val fullPhone = "${updatedDraft.dialCountry.dialCode}$digitsOnly"
+                                                val localUid = "local_${java.util.UUID.randomUUID().toString().replace("-", "").take(16)}"
+                                                val createdLocalUser = PrivateUser(
+                                                    id = localUid,
+                                                    userId = localUid,
+                                                    username = updatedDraft.username,
+                                                    displayName = updatedDraft.displayName,
+                                                    email = updatedDraft.email,
+                                                    emailVerified = updatedDraft.emailVerified,
+                                                    phone = fullPhone,
+                                                    countryCode = updatedDraft.selectedCountry.code,
+                                                    countryName = updatedDraft.selectedCountry.name,
+                                                    countryFlag = updatedDraft.selectedCountry.flag,
+                                                    state = updatedDraft.state,
+                                                    city = updatedDraft.city,
+                                                    currencyCode = updatedDraft.selectedCountry.currencyCode,
+                                                    bio = updatedDraft.bio,
+                                                    dateOfBirth = updatedDraft.dateOfBirth,
+                                                    gender = updatedDraft.gender,
+                                                    photoUrl = updatedDraft.photoUrl,
+                                                    plan = "FREE",
+                                                    coins = 100L,
+                                                    rankPoints = 10L,
+                                                    darkMode = localPrefs.themeMode != "light",
+                                                    themeMode = localPrefs.themeMode,
+                                                    fontSize = localPrefs.fontSize,
+                                                    language = localPrefs.language,
+                                                    passwordLockEnabled = updatedDraft.passwordLockEnabled,
+                                                    passwordHash = updatedDraft.passwordHash,
+                                                    passwordSalt = updatedDraft.passwordSalt
+                                                )
+                                                scope.launch { prefsStore.saveAccountSnapshot(createdLocalUser) }
+                                                pendingSignUpDraft = null
+                                                localSignedInUser = createdLocalUser
+                                            }
+                                        },
+                                        onBackToSignUp = {
+                                            signUpPrefillEmailOrUser = draft.email
+                                            signUpPrefillDisplayName = draft.displayName
+                                            signUpPrefillPhone = draft.phoneDigits
+                                            signUpPrefillDialCountry = draft.dialCountry
+                                            authRoute = AuthRoute.SIGN_UP
+                                        }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
                 else -> {
                     val user = currentUser
+                    val localUser = localSignedInUser
                     if (user != null) {
                         key(user.uid) {
                             AuthenticatedWeApp(
@@ -225,7 +315,37 @@ fun WeAppRoot() {
                                     pendingSignUpDraft = null
                                     pendingSignInHint = null
                                 },
+                                onMarkSignUpVerified = { method ->
+                                    pendingSignUpDraft = pendingSignUpDraft?.let { draft ->
+                                        draft.copy(
+                                            verificationCompleted = true,
+                                            emailVerified = draft.emailVerified || method == VerificationMethod.EMAIL
+                                        )
+                                    }
+                                },
+                                onBackToSignUpFromVerification = {
+                                    val draft = pendingSignUpDraft
+                                    if (draft != null) {
+                                        signUpPrefillEmailOrUser = draft.email
+                                        signUpPrefillDisplayName = draft.displayName
+                                        signUpPrefillPhone = draft.phoneDigits
+                                        signUpPrefillDialCountry = draft.dialCountry
+                                    }
+                                    pendingSignUpDraft = null
+                                    pendingSignInHint = null
+                                    authRoute = AuthRoute.SIGN_UP
+                                    runCatching {
+                                        val cm = CredentialManager.create(context)
+                                        GoogleAuthHelper.signOut(cm, scope) {
+                                            currentUser = null
+                                        }
+                                    }.onFailure {
+                                        runCatching { Firebase.auth.signOut() }
+                                        currentUser = null
+                                    }
+                                },
                                 onSignOutWithError = { errMsg ->
+                                    localSignedInUser = null
                                     pendingSignUpDraft = null
                                     pendingSignInHint = null
                                     signInErrorMessage = errMsg
@@ -241,11 +361,13 @@ fun WeAppRoot() {
                                     }
                                 },
                                 onSignOut = {
+                                    localSignedInUser = null
                                     pendingSignUpDraft = null
                                     pendingSignInHint = null
                                     signInErrorMessage = null
                                     authRoute = AuthRoute.SIGN_IN
                                     signUpPrefillEmailOrUser = ""
+                                    signUpPrefillDisplayName = ""
                                     signUpPrefillPhone = ""
                                     runCatching {
                                         val cm = CredentialManager.create(context)
@@ -256,6 +378,21 @@ fun WeAppRoot() {
                                         runCatching { Firebase.auth.signOut() }
                                         currentUser = null
                                     }
+                                }
+                            )
+                        }
+                    } else if (localUser != null) {
+                        key(localUser.userId) {
+                            LocalSignedInWeApp(
+                                localProfile = localUser,
+                                localPrefs = localPrefs,
+                                prefsStore = prefsStore,
+                                onSignOut = {
+                                    localSignedInUser = null
+                                    pendingSignUpDraft = null
+                                    pendingSignInHint = null
+                                    signInErrorMessage = null
+                                    authRoute = AuthRoute.SIGN_IN
                                 }
                             )
                         }
@@ -274,6 +411,8 @@ private fun AuthenticatedWeApp(
     pendingSignUpDraft: PendingSignUpDraft? = null,
     pendingSignInHint: PendingSignInHint? = null,
     onClearPendingDrafts: () -> Unit = {},
+    onMarkSignUpVerified: (VerificationMethod) -> Unit = {},
+    onBackToSignUpFromVerification: () -> Unit = {},
     onSignOutWithError: (String) -> Unit = {},
     onSignOut: () -> Unit
 ) {
@@ -337,50 +476,64 @@ private fun AuthenticatedWeApp(
         is UiState.Success -> {
             val profile = userState.data
             if (profile == null) {
-                var autoCreateTriggered by remember(firebaseUser.uid) { mutableStateOf(false) }
-                var autoCreateError by remember(firebaseUser.uid) { mutableStateOf<String?>(null) }
-                val autoDraft = pendingSignUpDraft?.takeIf { it.autoCompleteProfile }
-                LaunchedEffect(firebaseUser.uid, autoDraft) {
-                    if (autoDraft != null && !autoCreateTriggered) {
-                        autoCreateTriggered = true
-                        val digitsOnly = autoDraft.phoneDigits.filter { it.isDigit() }.trimStart('0')
-                        val fullPhone = "${autoDraft.dialCountry.dialCode}$digitsOnly"
-                        viewModel.completeProfile(
-                            username = autoDraft.username,
-                            displayName = autoDraft.displayName,
-                            email = autoDraft.email,
-                            phone = fullPhone,
-                            country = autoDraft.selectedCountry,
-                            state = autoDraft.state,
-                            city = autoDraft.city,
-                            bio = autoDraft.bio,
-                            dateOfBirth = autoDraft.dateOfBirth,
-                            gender = autoDraft.gender,
-                            photoUrl = autoDraft.photoUrl,
-                            themeMode = localPrefs.themeMode,
-                            language = localPrefs.language,
-                            passwordHash = autoDraft.passwordHash,
-                            passwordSalt = autoDraft.passwordSalt,
-                            passwordLockEnabled = autoDraft.passwordLockEnabled,
-                            emailVerified = autoDraft.emailVerified,
-                            onError = { errMsg -> autoCreateError = errMsg }
-                        )
-                    }
-                }
-                if (autoDraft != null && autoCreateError == null) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            CircularProgressIndicator(color = WePurple)
-                            Text(
-                                text = "Creating your WeApp account...",
-                                style = MaterialTheme.typography.bodyMedium
+                val unverifiedSignUpDraft = pendingSignUpDraft?.takeIf { !it.verificationCompleted }
+                if (unverifiedSignUpDraft != null) {
+                    VerificationScreen(
+                        email = unverifiedSignUpDraft.email,
+                        dialCode = unverifiedSignUpDraft.dialCountry.dialCode,
+                        phoneDigits = unverifiedSignUpDraft.phoneDigits,
+                        strings = strings,
+                        currentLanguage = localPrefs.language,
+                        onVerified = { method ->
+                            onMarkSignUpVerified(method)
+                        },
+                        onBackToSignUp = onBackToSignUpFromVerification
+                    )
+                } else {
+                    var autoCreateTriggered by remember(firebaseUser.uid) { mutableStateOf(false) }
+                    var autoCreateError by remember(firebaseUser.uid) { mutableStateOf<String?>(null) }
+                    val autoDraft = pendingSignUpDraft?.takeIf { it.verificationCompleted && it.autoCompleteProfile }
+                    LaunchedEffect(firebaseUser.uid, autoDraft) {
+                        if (autoDraft != null && !autoCreateTriggered) {
+                            autoCreateTriggered = true
+                            val digitsOnly = autoDraft.phoneDigits.filter { it.isDigit() }.trimStart('0')
+                            val fullPhone = "${autoDraft.dialCountry.dialCode}$digitsOnly"
+                            viewModel.completeProfile(
+                                username = autoDraft.username,
+                                displayName = autoDraft.displayName,
+                                email = autoDraft.email,
+                                phone = fullPhone,
+                                country = autoDraft.selectedCountry,
+                                state = autoDraft.state,
+                                city = autoDraft.city,
+                                bio = autoDraft.bio,
+                                dateOfBirth = autoDraft.dateOfBirth,
+                                gender = autoDraft.gender,
+                                photoUrl = autoDraft.photoUrl,
+                                themeMode = localPrefs.themeMode,
+                                language = localPrefs.language,
+                                passwordHash = autoDraft.passwordHash,
+                                passwordSalt = autoDraft.passwordSalt,
+                                passwordLockEnabled = autoDraft.passwordLockEnabled,
+                                emailVerified = autoDraft.emailVerified,
+                                onError = { errMsg -> autoCreateError = errMsg }
                             )
                         }
                     }
-                } else {
+                    if (autoDraft != null && autoCreateError == null) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                CircularProgressIndicator(color = WePurple)
+                                Text(
+                                    text = "Creating your WeApp account...",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                        }
+                    } else {
                     Box(modifier = Modifier.fillMaxSize()) {
                         ProfileSetupScreen(
                             firebaseUser = firebaseUser,
@@ -427,6 +580,7 @@ private fun AuthenticatedWeApp(
                         )
                     }
                 }
+            }
             } else {
                 val strictMismatchError = remember(profile.userId, pendingSignInHint) {
                     val hint = pendingSignInHint
@@ -484,6 +638,10 @@ private fun AuthenticatedWeApp(
                     } else null
                 }
 
+                LaunchedEffect(profile) {
+                    prefsStore.saveAccountSnapshot(profile)
+                }
+
                 LaunchedEffect(profile.userId) {
                     onClearPendingDrafts()
                 }
@@ -526,6 +684,48 @@ private fun AuthenticatedWeApp(
             }
         }
     }
+}
+
+@Composable
+private fun LocalSignedInWeApp(
+    localProfile: PrivateUser,
+    localPrefs: LocalAppPrefs,
+    prefsStore: UserPreferencesDataStore,
+    onSignOut: () -> Unit
+) {
+    val viewModel: MainViewModel = viewModel(
+        key = "local_${localProfile.userId}",
+        factory = viewModelFactory {
+            initializer {
+                MainViewModel(
+                    repository = null,
+                    currentUserId = localProfile.userId,
+                    initialLocalProfile = localProfile
+                )
+            }
+        }
+    )
+    val isSubmitting by viewModel.isSubmitting.collectAsStateWithLifecycle()
+    val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(statusBanner) {
+        val msg = statusBanner
+        if (msg != null) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearBanner()
+        }
+    }
+
+    MainWeAppScaffold(
+        profile = localProfile,
+        viewModel = viewModel,
+        localPrefs = localPrefs,
+        prefsStore = prefsStore,
+        isSubmitting = isSubmitting,
+        snackbarHostState = snackbarHostState,
+        onSignOut = onSignOut
+    )
 }
 
 @Composable

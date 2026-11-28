@@ -151,7 +151,8 @@ data class PendingSignUpDraft(
     val passwordLockEnabled: Boolean = true,
     val emailVerified: Boolean = false,
     val acceptedTerms: Boolean = false,
-    val autoCompleteProfile: Boolean = false
+    val autoCompleteProfile: Boolean = false,
+    val verificationCompleted: Boolean = false
 )
 
 @Composable

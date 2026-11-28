@@ -9,15 +9,239 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.security.PasswordSecurity
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.IOException
 
 private val Context.weAppDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "weapp_prefs",
     corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
 )
+
+data class SavedAccountRecord(
+    val userId: String,
+    val username: String,
+    val displayName: String,
+    val email: String,
+    val phone: String,
+    val countryCode: String,
+    val countryName: String,
+    val countryFlag: String,
+    val state: String,
+    val city: String,
+    val currencyCode: String,
+    val bio: String,
+    val dateOfBirth: String,
+    val gender: String,
+    val photoUrl: String,
+    val plan: String,
+    val coins: Long,
+    val rankPoints: Long,
+    val darkMode: Boolean,
+    val themeMode: String,
+    val fontSize: String,
+    val language: String,
+    val passwordHash: String,
+    val passwordSalt: String,
+    val passwordLockEnabled: Boolean,
+    val emailVerified: Boolean
+) {
+    fun toPrivateUser(): PrivateUser = PrivateUser(
+        id = userId,
+        userId = userId,
+        username = username,
+        displayName = displayName,
+        email = email,
+        emailVerified = emailVerified,
+        phone = phone,
+        countryCode = countryCode,
+        countryName = countryName,
+        countryFlag = countryFlag,
+        state = state,
+        city = city,
+        currencyCode = currencyCode,
+        bio = bio,
+        dateOfBirth = dateOfBirth,
+        gender = gender,
+        photoUrl = photoUrl,
+        plan = plan,
+        coins = coins,
+        rankPoints = rankPoints,
+        darkMode = darkMode,
+        themeMode = themeMode,
+        fontSize = fontSize,
+        language = language,
+        passwordLockEnabled = passwordLockEnabled,
+        passwordHash = passwordHash,
+        passwordSalt = passwordSalt
+    )
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("userId", userId)
+        put("username", username)
+        put("displayName", displayName)
+        put("email", email)
+        put("phone", phone)
+        put("countryCode", countryCode)
+        put("countryName", countryName)
+        put("countryFlag", countryFlag)
+        put("state", state)
+        put("city", city)
+        put("currencyCode", currencyCode)
+        put("bio", bio)
+        put("dateOfBirth", dateOfBirth)
+        put("gender", gender)
+        put("photoUrl", photoUrl)
+        put("plan", plan)
+        put("coins", coins)
+        put("rankPoints", rankPoints)
+        put("darkMode", darkMode)
+        put("themeMode", themeMode)
+        put("fontSize", fontSize)
+        put("language", language)
+        put("passwordHash", passwordHash)
+        put("passwordSalt", passwordSalt)
+        put("passwordLockEnabled", passwordLockEnabled)
+        put("emailVerified", emailVerified)
+    }
+
+    companion object {
+        fun fromPrivateUser(user: PrivateUser): SavedAccountRecord = SavedAccountRecord(
+            userId = user.userId.ifBlank { user.id },
+            username = user.username,
+            displayName = user.displayName,
+            email = user.email,
+            phone = user.phone,
+            countryCode = user.countryCode,
+            countryName = user.countryName,
+            countryFlag = user.countryFlag,
+            state = user.state,
+            city = user.city,
+            currencyCode = user.currencyCode,
+            bio = user.bio,
+            dateOfBirth = user.dateOfBirth,
+            gender = user.gender,
+            photoUrl = user.photoUrl,
+            plan = user.plan,
+            coins = user.coins,
+            rankPoints = user.rankPoints,
+            darkMode = user.darkMode,
+            themeMode = user.themeMode,
+            fontSize = user.fontSize,
+            language = user.language,
+            passwordHash = user.passwordHash,
+            passwordSalt = user.passwordSalt,
+            passwordLockEnabled = user.passwordLockEnabled,
+            emailVerified = user.emailVerified
+        )
+
+        fun fromJson(obj: JSONObject): SavedAccountRecord? {
+            val uid = obj.optString("userId", "")
+            if (uid.isBlank()) return null
+            return SavedAccountRecord(
+                userId = uid,
+                username = obj.optString("username", ""),
+                displayName = obj.optString("displayName", ""),
+                email = obj.optString("email", ""),
+                phone = obj.optString("phone", ""),
+                countryCode = obj.optString("countryCode", "US"),
+                countryName = obj.optString("countryName", "United States"),
+                countryFlag = obj.optString("countryFlag", "🇺🇸"),
+                state = obj.optString("state", ""),
+                city = obj.optString("city", "New York"),
+                currencyCode = obj.optString("currencyCode", "USD"),
+                bio = obj.optString("bio", ""),
+                dateOfBirth = obj.optString("dateOfBirth", ""),
+                gender = obj.optString("gender", ""),
+                photoUrl = obj.optString("photoUrl", ""),
+                plan = obj.optString("plan", "FREE"),
+                coins = obj.optLong("coins", 0L),
+                rankPoints = obj.optLong("rankPoints", 0L),
+                darkMode = obj.optBoolean("darkMode", true),
+                themeMode = obj.optString("themeMode", "dark"),
+                fontSize = obj.optString("fontSize", "medium"),
+                language = obj.optString("language", "en"),
+                passwordHash = obj.optString("passwordHash", ""),
+                passwordSalt = obj.optString("passwordSalt", ""),
+                passwordLockEnabled = obj.optBoolean("passwordLockEnabled", false),
+                emailVerified = obj.optBoolean("emailVerified", false)
+            )
+        }
+
+        fun decodeList(raw: String): List<SavedAccountRecord> {
+            if (raw.isBlank()) return emptyList()
+            return runCatching {
+                val arr = JSONArray(raw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        arr.optJSONObject(i)?.let { obj ->
+                            fromJson(obj)?.let { add(it) }
+                        }
+                    }
+                }
+            }.getOrDefault(emptyList())
+        }
+
+        fun encodeList(records: List<SavedAccountRecord>): String {
+            val arr = JSONArray()
+            records.forEach { arr.put(it.toJson()) }
+            return arr.toString()
+        }
+    }
+}
+
+sealed class LocalCredentialAuthResult {
+    data class Success(val user: PrivateUser) : LocalCredentialAuthResult()
+    data class Failure(val message: String) : LocalCredentialAuthResult()
+}
+
+object LocalCredentialAuthenticator {
+    fun authenticate(
+        savedAccounts: List<SavedAccountRecord>,
+        identifier: String,
+        phoneDigits: String,
+        dialCode: String,
+        password: String
+    ): LocalCredentialAuthResult {
+        if (savedAccounts.isEmpty()) {
+            return LocalCredentialAuthResult.Failure(
+                "No account found for these credentials. Please Sign Up first or use Sign in with Google."
+            )
+        }
+        val usingPhone = phoneDigits.isNotBlank() && identifier.isBlank()
+        val matchingAccount = savedAccounts.firstOrNull { record ->
+            if (usingPhone) {
+                PasswordSecurity.verifyPhoneMatch(phoneDigits, dialCode, record.phone)
+            } else {
+                PasswordSecurity.verifyEmailOrUsernameMatch(identifier, record.email, record.username)
+            }
+        } ?: return LocalCredentialAuthResult.Failure(
+            if (usingPhone) {
+                "No account found for this phone number. Check your number or Sign Up."
+            } else {
+                "No account found for this email or username. Check your email or Sign Up."
+            }
+        )
+
+        if (matchingAccount.passwordHash.isBlank() || matchingAccount.passwordSalt.isBlank()) {
+            return LocalCredentialAuthResult.Failure(
+                "This account has no password set yet. Use Sign in with Google or set a password in Security Settings."
+            )
+        }
+
+        if (!PasswordSecurity.verifyPassword(password, matchingAccount.passwordHash, matchingAccount.passwordSalt)) {
+            return LocalCredentialAuthResult.Failure(
+                "Incorrect password. Please check your password and try again."
+            )
+        }
+
+        return LocalCredentialAuthResult.Success(matchingAccount.toPrivateUser())
+    }
+}
 
 data class LocalAppPrefs(
     val onboardingCompleted: Boolean = false,
@@ -31,7 +255,8 @@ data class LocalAppPrefs(
     val autoPlayVideos: Boolean = true,
     val showFewerAds: Boolean = false,
     val cloudinaryCloudName: String = "",
-    val cloudinaryUploadPreset: String = ""
+    val cloudinaryUploadPreset: String = "",
+    val savedAccounts: List<SavedAccountRecord> = emptyList()
 )
 
 class UserPreferencesDataStore(context: Context) {
@@ -50,6 +275,7 @@ class UserPreferencesDataStore(context: Context) {
         val FEWER_ADS = booleanPreferencesKey("show_fewer_ads")
         val CLOUDINARY_CLOUD = stringPreferencesKey("cloudinary_cloud")
         val CLOUDINARY_PRESET = stringPreferencesKey("cloudinary_preset")
+        val SAVED_ACCOUNTS_JSON = stringPreferencesKey("saved_accounts_json")
     }
 
     val prefsFlow: Flow<LocalAppPrefs> = dataStore.data
@@ -73,9 +299,30 @@ class UserPreferencesDataStore(context: Context) {
                 autoPlayVideos = prefs[Keys.AUTO_PLAY] ?: true,
                 showFewerAds = prefs[Keys.FEWER_ADS] ?: false,
                 cloudinaryCloudName = prefs[Keys.CLOUDINARY_CLOUD] ?: "",
-                cloudinaryUploadPreset = prefs[Keys.CLOUDINARY_PRESET] ?: ""
+                cloudinaryUploadPreset = prefs[Keys.CLOUDINARY_PRESET] ?: "",
+                savedAccounts = SavedAccountRecord.decodeList(prefs[Keys.SAVED_ACCOUNTS_JSON].orEmpty())
             )
         }
+
+    suspend fun saveAccountSnapshot(profile: PrivateUser) {
+        val uid = profile.userId.ifBlank { profile.id }
+        if (uid.isBlank()) return
+        val record = SavedAccountRecord.fromPrivateUser(profile)
+        dataStore.edit { prefs ->
+            val current = SavedAccountRecord.decodeList(prefs[Keys.SAVED_ACCOUNTS_JSON].orEmpty())
+                .filterNot { it.userId == uid }
+            prefs[Keys.SAVED_ACCOUNTS_JSON] = SavedAccountRecord.encodeList(listOf(record) + current.take(9))
+        }
+    }
+
+    suspend fun removeAccountSnapshot(userId: String) {
+        if (userId.isBlank()) return
+        dataStore.edit { prefs ->
+            val current = SavedAccountRecord.decodeList(prefs[Keys.SAVED_ACCOUNTS_JSON].orEmpty())
+                .filterNot { it.userId == userId }
+            prefs[Keys.SAVED_ACCOUNTS_JSON] = SavedAccountRecord.encodeList(current)
+        }
+    }
 
     suspend fun setOnboardingCompleted(completed: Boolean) {
         dataStore.edit { it[Keys.ONBOARDING_COMPLETED] = completed }

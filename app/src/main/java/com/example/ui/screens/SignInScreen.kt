@@ -42,9 +42,11 @@ import com.example.auth.GoogleAuthHelper
 import com.example.data.CountryInfo
 import com.example.data.GlobalCountries
 import com.example.data.GlobalLanguages
+import com.example.data.LocalCredentialAuthResult
+import com.example.data.LocalCredentialAuthenticator
+import com.example.data.PrivateUser
+import com.example.data.SavedAccountRecord
 import com.example.localization.AppStrings
-import com.example.security.EmailVerificationService
-import com.example.ui.components.EmailVerificationCard
 import com.example.ui.theme.*
 
 @Composable
@@ -54,10 +56,12 @@ fun SignInScreen(
     initialRememberSession: Boolean = true,
     initialSignInHint: String = "",
     initialErrorMessage: String? = null,
+    savedAccounts: List<SavedAccountRecord> = emptyList(),
     onConsumeInitialError: () -> Unit = {},
     onToggleLanguage: (String) -> Unit,
     onRememberSessionChanged: (Boolean, String) -> Unit = { _, _ -> },
     onSignInHintPrepared: (PendingSignInHint) -> Unit = {},
+    onCredentialsSignInSuccess: (PrivateUser) -> Unit = {},
     onNavigateToSignUp: (prefillEmailOrUser: String, prefillPhone: String, dialCountry: CountryInfo) -> Unit,
     onAuthSuccess: () -> Unit
 ) {
@@ -65,7 +69,9 @@ fun SignInScreen(
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
-    var isLoading by remember { mutableStateOf(false) }
+    var isCredentialsLoading by remember { mutableStateOf(false) }
+    var isGoogleLoading by remember { mutableStateOf(false) }
+    val isAnyLoading = isCredentialsLoading || isGoogleLoading
     var errorMessage by remember { mutableStateOf(initialErrorMessage) }
 
     LaunchedEffect(initialErrorMessage) {
@@ -81,10 +87,8 @@ fun SignInScreen(
     var signInPhoneDigits by remember { mutableStateOf("") }
     var signInPassword by remember { mutableStateOf("") }
     var signInPasswordVisible by remember { mutableStateOf(false) }
-    var verifiedEmailAddress by remember { mutableStateOf<String?>(null) }
     var rememberSession by remember(initialRememberSession) { mutableStateOf(initialRememberSession) }
     var usePhoneSignIn by remember { mutableStateOf(false) }
-    var hasTappedSignIn by remember { mutableStateOf(false) }
     var showSignInDialPicker by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
 
@@ -94,51 +98,6 @@ fun SignInScreen(
     }
 
     val darkFieldColors = weAppDarkAuthFieldColors()
-
-    fun validateSignIn(): String? {
-        if (!usePhoneSignIn) {
-            val id = signInIdentifier.trim()
-            if (id.isNotEmpty()) {
-                val cleanUser = id.removePrefix("@")
-                val validEmail = android.util.Patterns.EMAIL_ADDRESS.matcher(id).matches()
-                val validUsername = cleanUser.length >= 3 && cleanUser.matches(Regex("^[a-zA-Z0-9_]+$"))
-                if (!validEmail && !validUsername) {
-                    return "Enter a valid email address or @username (at least 3 characters)."
-                }
-            }
-        } else {
-            val phone = signInPhoneDigits.filter { it.isDigit() }
-            if (signInPhoneDigits.isNotBlank() && phone.length < 7) {
-                return "Enter a valid phone number (at least 7 digits) or leave it blank."
-            }
-        }
-        if (signInPassword.isNotEmpty() && signInPassword.length < 8) {
-            return "Password must be at least 8 characters (or leave blank to verify directly with Google)."
-        }
-        return null
-    }
-
-    fun launchGoogleAuth() {
-        isLoading = true
-        errorMessage = null
-        GoogleAuthHelper.onGoogleSignInClicked(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = {
-                isLoading = false
-                onAuthSuccess()
-            },
-            onAuthError = { msg ->
-                isLoading = false
-                errorMessage = msg
-            },
-            scope = scope,
-            onAuthCancelled = {
-                isLoading = false
-                errorMessage = "Sign-in was cancelled. Please select a Google account to continue."
-            }
-        )
-    }
 
     fun validateStrictCredentialsSignIn(): String? {
         if (!usePhoneSignIn) {
@@ -170,31 +129,45 @@ fun SignInScreen(
         return null
     }
 
-    fun submitCredentialsSignIn() {
-        hasTappedSignIn = true
+    // Separate Function 1: Purple "Sign In" button ONLY uses Email/Phone + Password (NEVER triggers Google)
+    fun signInWithCredentials() {
+        if (isAnyLoading) return
         val validation = validateStrictCredentialsSignIn()
         if (validation != null) {
             errorMessage = validation
-        } else {
-            val activeIdentifier = if (!usePhoneSignIn) signInIdentifier.trim() else ""
-            val activePhone = if (usePhoneSignIn) signInPhoneDigits.trim() else ""
-            onRememberSessionChanged(rememberSession, activeIdentifier)
-            onSignInHintPrepared(
-                PendingSignInHint(
-                    identifier = activeIdentifier,
-                    dialCountry = signInDialCountry,
-                    phoneDigits = activePhone,
-                    enteredPassword = signInPassword,
-                    rememberSession = rememberSession,
-                    verifyCredentialsStrictly = true
-                )
+            return
+        }
+        isCredentialsLoading = true
+        errorMessage = null
+        val activeIdentifier = if (!usePhoneSignIn) signInIdentifier.trim() else ""
+        val activePhone = if (usePhoneSignIn) signInPhoneDigits.trim() else ""
+        when (
+            val match = LocalCredentialAuthenticator.authenticate(
+                savedAccounts = savedAccounts,
+                identifier = activeIdentifier,
+                phoneDigits = activePhone,
+                dialCode = signInDialCountry.dialCode,
+                password = signInPassword
             )
-            signInPassword = ""
-            launchGoogleAuth()
+        ) {
+            is LocalCredentialAuthResult.Success -> {
+                onRememberSessionChanged(rememberSession, activeIdentifier.ifBlank { match.user.email })
+                signInPassword = ""
+                isCredentialsLoading = false
+                onCredentialsSignInSuccess(match.user)
+            }
+            is LocalCredentialAuthResult.Failure -> {
+                isCredentialsLoading = false
+                errorMessage = match.message
+            }
         }
     }
 
-    fun launchGoogleSignInDirect() {
+    // Separate Function 2: White "Sign in with Google" button ONLY triggers Google Sign-In
+    fun signInWithGoogle() {
+        if (isAnyLoading) return
+        isGoogleLoading = true
+        errorMessage = null
         val activeIdentifier = if (!usePhoneSignIn) signInIdentifier.trim() else ""
         val activePhone = if (usePhoneSignIn) signInPhoneDigits.trim() else ""
         onRememberSessionChanged(rememberSession, activeIdentifier)
@@ -208,31 +181,23 @@ fun SignInScreen(
                 verifyCredentialsStrictly = false
             )
         )
-        launchGoogleAuth()
-    }
-
-    fun submitSignIn() {
-        hasTappedSignIn = true
-        val validation = validateSignIn()
-        if (validation != null) {
-            errorMessage = validation
-        } else {
-            val activeIdentifier = if (!usePhoneSignIn) signInIdentifier.trim() else ""
-            val activePhone = if (usePhoneSignIn) signInPhoneDigits.trim() else ""
-            onRememberSessionChanged(rememberSession, activeIdentifier)
-            onSignInHintPrepared(
-                PendingSignInHint(
-                    identifier = activeIdentifier,
-                    dialCountry = signInDialCountry,
-                    phoneDigits = activePhone,
-                    enteredPassword = signInPassword,
-                    rememberSession = rememberSession,
-                    verifyCredentialsStrictly = false
-                )
-            )
-            signInPassword = ""
-            launchGoogleAuth()
-        }
+        GoogleAuthHelper.onGoogleSignInClicked(
+            context = context,
+            credentialManager = credentialManager,
+            onAuthSuccess = {
+                isGoogleLoading = false
+                onAuthSuccess()
+            },
+            onAuthError = { msg ->
+                isGoogleLoading = false
+                errorMessage = msg
+            },
+            scope = scope,
+            onAuthCancelled = {
+                isGoogleLoading = false
+                errorMessage = "Sign-in was cancelled. Please select a Google account to continue."
+            }
+        )
     }
 
     Box(
@@ -355,7 +320,6 @@ fun SignInScreen(
                                 value = signInIdentifier,
                                 onValueChange = {
                                     signInIdentifier = it
-                                    hasTappedSignIn = false
                                     errorMessage = null
                                 },
                                 label = { Text(strings.emailLabel) },
@@ -372,20 +336,6 @@ fun SignInScreen(
                                     .fillMaxWidth()
                                     .testTag("signin_identifier_input")
                             )
-
-                            val signInTrimmedId = signInIdentifier.trim()
-                            val isEmailVerified = verifiedEmailAddress?.equals(signInTrimmedId, ignoreCase = true) == true
-                            if ((hasTappedSignIn || isEmailVerified) && EmailVerificationService.isValidEmail(signInTrimmedId)) {
-                                EmailVerificationCard(
-                                    email = signInTrimmedId,
-                                    isVerified = isEmailVerified,
-                                    strings = strings,
-                                    currentLanguage = currentLanguage,
-                                    darkSurface = true,
-                                    onVerified = { verifiedEmail -> verifiedEmailAddress = verifiedEmail },
-                                    onNeedGoogleSignIn = ::submitSignIn
-                                )
-                            }
                         } else {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -452,7 +402,7 @@ fun SignInScreen(
                                 signInPassword = it.take(128)
                                 errorMessage = null
                             },
-                            label = { Text("${strings.passwordLabel} (Optional)") },
+                            label = { Text(strings.passwordLabel) },
                             placeholder = { Text("Enter your WeApp password") },
                             leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
                             trailingIcon = {
@@ -565,8 +515,8 @@ fun SignInScreen(
                 }
 
                 Button(
-                    onClick = ::submitCredentialsSignIn,
-                    enabled = !isLoading,
+                    onClick = ::signInWithCredentials,
+                    enabled = !isAnyLoading,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = WePurple,
                         contentColor = Color.White,
@@ -579,7 +529,7 @@ fun SignInScreen(
                         .height(52.dp)
                         .testTag("inline_signin_button")
                 ) {
-                    if (isLoading) {
+                    if (isCredentialsLoading) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(22.dp),
                             color = Color.White,
@@ -587,12 +537,14 @@ fun SignInScreen(
                         )
                     } else {
                         Text(
-                            text = "sign in",
+                            text = "Sign In",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
                     }
                 }
+
+                Spacer(modifier = Modifier.height(14.dp))
             }
 
             // Pinned Bottom Sign In Action Bar + Link to separate Sign Up Screen
@@ -609,8 +561,8 @@ fun SignInScreen(
                         .fillMaxWidth()
                         .widthIn(max = 560.dp)
                         .align(Alignment.CenterHorizontally)
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     if (errorMessage != null) {
@@ -643,8 +595,8 @@ fun SignInScreen(
                     }
 
                     Button(
-                        onClick = ::launchGoogleSignInDirect,
-                        enabled = !isLoading,
+                        onClick = ::signInWithGoogle,
+                        enabled = !isAnyLoading,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(52.dp)
@@ -658,7 +610,7 @@ fun SignInScreen(
                         ),
                         elevation = ButtonDefaults.buttonElevation(defaultElevation = 4.dp)
                     ) {
-                        if (isLoading) {
+                        if (isGoogleLoading) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(22.dp),
                                 color = WePurple,
@@ -694,8 +646,8 @@ fun SignInScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Button(
-                            onClick = ::submitSignIn,
-                            enabled = !isLoading,
+                            onClick = ::signInWithCredentials,
+                            enabled = !isAnyLoading,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = WePurple,
                                 contentColor = Color.White
@@ -719,7 +671,7 @@ fun SignInScreen(
                                     signInDialCountry
                                 )
                             },
-                            enabled = !isLoading,
+                            enabled = !isAnyLoading,
                             border = BorderStroke(1.dp, WeBlueLight.copy(alpha = 0.65f)),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
                             shape = RoundedCornerShape(14.dp),

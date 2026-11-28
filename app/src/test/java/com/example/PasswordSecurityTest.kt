@@ -124,4 +124,74 @@ class PasswordSecurityTest {
             )
         )
     }
+
+    @Test
+    fun `LocalCredentialAuthenticator signs in matching email or phone without Google and rejects bad password`() {
+        val secret = "WeAppPass2026!"
+        val hashed = PasswordSecurity.hashPassword(secret)
+        val saved = com.example.data.SavedAccountRecord(
+            userId = "uid_1",
+            username = "amina_b",
+            displayName = "Amina Bello",
+            email = "amina@gmail.com",
+            phone = "+2348012345678",
+            countryCode = "NG",
+            countryName = "Nigeria",
+            countryFlag = "🇳🇬",
+            state = "Kano",
+            city = "Kano",
+            currencyCode = "NGN",
+            bio = "",
+            dateOfBirth = "1999-05-12",
+            gender = "Female",
+            photoUrl = "",
+            plan = "FREE",
+            coins = 100L,
+            rankPoints = 10L,
+            darkMode = true,
+            themeMode = "dark",
+            fontSize = "medium",
+            language = "en",
+            passwordHash = hashed.hash,
+            passwordSalt = hashed.salt,
+            passwordLockEnabled = true,
+            emailVerified = true
+        )
+
+        val emailOk = com.example.data.LocalCredentialAuthenticator.authenticate(
+            savedAccounts = listOf(saved),
+            identifier = "amina@gmail.com",
+            phoneDigits = "",
+            dialCode = "+234",
+            password = secret
+        )
+        assertTrue(emailOk is com.example.data.LocalCredentialAuthResult.Success)
+
+        val phoneOk = com.example.data.LocalCredentialAuthenticator.authenticate(
+            savedAccounts = listOf(saved),
+            identifier = "",
+            phoneDigits = "08012345678",
+            dialCode = "+234",
+            password = secret
+        )
+        assertTrue(phoneOk is com.example.data.LocalCredentialAuthResult.Success)
+
+        val badPass = com.example.data.LocalCredentialAuthenticator.authenticate(
+            savedAccounts = listOf(saved),
+            identifier = "amina@gmail.com",
+            phoneDigits = "",
+            dialCode = "+234",
+            password = "WrongPassword123"
+        )
+        assertTrue(badPass is com.example.data.LocalCredentialAuthResult.Failure)
+
+        val noAccount = com.example.data.LocalCredentialAuthenticator.authenticate(
+            savedAccounts = emptyList(),
+            identifier = "amina@gmail.com",
+            phoneDigits = "",
+            dialCode = "+234",
+            password = secret
+        )
+        assertTrue(noAccount is com.example.data.LocalCredentialAuthResult.Failure)
+    }
 }
