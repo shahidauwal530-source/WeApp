@@ -32,6 +32,7 @@ import com.example.ui.MainViewModel
 import com.example.ui.UiState
 import com.example.ui.components.MainTab
 import com.example.ui.components.WeAppBottomBar
+import com.example.ui.components.WeAppButton
 import com.example.ui.screens.*
 import com.example.ui.theme.WeAppTheme
 import com.example.ui.theme.WePurple
@@ -107,6 +108,64 @@ fun WeAppRoot() {
     var signUpPrefillPhone by remember { mutableStateOf("") }
     var signUpPrefillDialCountry by remember { mutableStateOf(GlobalCountries.detectDeviceCountry()) }
     var autoSignInChecked by remember { mutableStateOf(false) }
+    var isConnectingCloud by remember { mutableStateOf(false) }
+    var localCloudError by remember { mutableStateOf<String?>(null) }
+
+    fun connectLocalUserToFirebase(localUser: PrivateUser) {
+        if (isConnectingCloud) return
+        isConnectingCloud = true
+        localCloudError = null
+        val country = GlobalCountries.byCode(localUser.countryCode)
+        val rawDigits = localUser.phone.filter { it.isDigit() }
+        val dialDigits = country.dialCode.filter { it.isDigit() }
+        val phoneWithoutDial = if (dialDigits.isNotEmpty() && rawDigits.startsWith(dialDigits)) {
+            rawDigits.removePrefix(dialDigits)
+        } else {
+            rawDigits
+        }
+        val draft = PendingSignUpDraft(
+            username = localUser.username,
+            displayName = localUser.displayName,
+            email = localUser.email,
+            dialCountry = country,
+            phoneDigits = phoneWithoutDial.ifBlank { "8000000000" },
+            dateOfBirth = localUser.dateOfBirth.ifBlank { "2000-01-01" },
+            gender = localUser.gender.ifBlank { "Prefer not to say" },
+            selectedCountry = country,
+            state = localUser.state.ifBlank { country.defaultState },
+            city = localUser.city.ifBlank { country.defaultCity },
+            bio = localUser.bio,
+            photoUrl = localUser.photoUrl,
+            passwordHash = localUser.passwordHash,
+            passwordSalt = localUser.passwordSalt,
+            passwordLockEnabled = localUser.passwordLockEnabled,
+            emailVerified = localUser.emailVerified,
+            acceptedTerms = true,
+            autoCompleteProfile = true,
+            verificationCompleted = true
+        )
+        val credentialManager = CredentialManager.create(context)
+        GoogleAuthHelper.onGoogleSignInClicked(
+            context = context,
+            credentialManager = credentialManager,
+            onAuthSuccess = {
+                isConnectingCloud = false
+                pendingSignUpDraft = draft
+                pendingSignInHint = null
+                localSignedInUser = null
+                currentUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+            },
+            onAuthError = { msg ->
+                isConnectingCloud = false
+                localCloudError = msg
+            },
+            scope = scope,
+            onAuthCancelled = {
+                isConnectingCloud = false
+                localCloudError = "Google connection cancelled."
+            }
+        )
+    }
 
     DisposableEffect(hasFirebase) {
         if (!hasFirebase) return@DisposableEffect onDispose {}
@@ -387,11 +446,16 @@ fun WeAppRoot() {
                                 localProfile = localUser,
                                 localPrefs = localPrefs,
                                 prefsStore = prefsStore,
+                                isConnectingCloud = isConnectingCloud,
+                                cloudConnectError = localCloudError,
+                                onConsumeCloudError = { localCloudError = null },
+                                onConnectToFirebase = { connectLocalUserToFirebase(localUser) },
                                 onSignOut = {
                                     localSignedInUser = null
                                     pendingSignUpDraft = null
                                     pendingSignInHint = null
                                     signInErrorMessage = null
+                                    localCloudError = null
                                     authRoute = AuthRoute.SIGN_IN
                                 }
                             )
@@ -430,7 +494,7 @@ private fun AuthenticatedWeApp(
         Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Unable to connect to WeApp Cloud: $err")
-                Button(onClick = onSignOut) { Text("Back to Sign In") }
+                WeAppButton(onClick = onSignOut) { Text("Back to Sign In") }
             }
         }
         return
@@ -446,6 +510,7 @@ private fun AuthenticatedWeApp(
 
     val privateUserState by viewModel.privateUserState.collectAsStateWithLifecycle()
     val isSubmitting by viewModel.isSubmitting.collectAsStateWithLifecycle()
+    val loadingActions by viewModel.loadingActions.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
     val strings = remember(localPrefs.language) { stringsFor(localPrefs.language) }
     val scope = rememberCoroutineScope()
@@ -469,7 +534,7 @@ private fun AuthenticatedWeApp(
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(userState.message)
-                    Button(onClick = onSignOut) { Text(strings.logoutLabel) }
+                    WeAppButton(onClick = onSignOut) { Text(strings.logoutLabel) }
                 }
             }
         }
@@ -677,6 +742,10 @@ private fun AuthenticatedWeApp(
                         localPrefs = localPrefs,
                         prefsStore = prefsStore,
                         isSubmitting = isSubmitting,
+                        loadingActions = loadingActions,
+                        isCloudConnected = true,
+                        isCloudConnecting = false,
+                        onConnectToFirebase = {},
                         snackbarHostState = snackbarHostState,
                         onSignOut = onSignOut
                     )
@@ -691,6 +760,10 @@ private fun LocalSignedInWeApp(
     localProfile: PrivateUser,
     localPrefs: LocalAppPrefs,
     prefsStore: UserPreferencesDataStore,
+    isConnectingCloud: Boolean,
+    cloudConnectError: String?,
+    onConsumeCloudError: () -> Unit,
+    onConnectToFirebase: () -> Unit,
     onSignOut: () -> Unit
 ) {
     val viewModel: MainViewModel = viewModel(
@@ -706,14 +779,29 @@ private fun LocalSignedInWeApp(
         }
     )
     val isSubmitting by viewModel.isSubmitting.collectAsStateWithLifecycle()
+    val loadingActions by viewModel.loadingActions.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(cloudConnectError) {
+        if (!cloudConnectError.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(cloudConnectError)
+            onConsumeCloudError()
+        }
+    }
 
     LaunchedEffect(statusBanner) {
         val msg = statusBanner
         if (msg != null) {
-            snackbarHostState.showSnackbar(msg)
+            val result = snackbarHostState.showSnackbar(
+                message = msg,
+                actionLabel = "Connect",
+                duration = SnackbarDuration.Long
+            )
             viewModel.clearBanner()
+            if (result == SnackbarResult.ActionPerformed) {
+                onConnectToFirebase()
+            }
         }
     }
 
@@ -723,6 +811,10 @@ private fun LocalSignedInWeApp(
         localPrefs = localPrefs,
         prefsStore = prefsStore,
         isSubmitting = isSubmitting,
+        loadingActions = loadingActions,
+        isCloudConnected = false,
+        isCloudConnecting = isConnectingCloud,
+        onConnectToFirebase = onConnectToFirebase,
         snackbarHostState = snackbarHostState,
         onSignOut = onSignOut
     )
@@ -735,6 +827,10 @@ private fun MainWeAppScaffold(
     localPrefs: LocalAppPrefs,
     prefsStore: UserPreferencesDataStore,
     isSubmitting: Boolean,
+    loadingActions: Set<String>,
+    isCloudConnected: Boolean,
+    isCloudConnecting: Boolean,
+    onConnectToFirebase: () -> Unit,
     snackbarHostState: SnackbarHostState,
     onSignOut: () -> Unit
 ) {
@@ -826,6 +922,7 @@ private fun MainWeAppScaffold(
                     currentUser = profile,
                     transactionsState = walletTransactionsState,
                     strings = strings,
+                    loadingActions = loadingActions,
                     onClaimDaily = { viewModel.claimDailyBonus() },
                     onBack = { secondaryRoute = SecondaryRoute.NONE }
                 )
@@ -835,6 +932,7 @@ private fun MainWeAppScaffold(
                     followingIds = followingIds,
                     safetyList = safetyList,
                     strings = strings,
+                    loadingActions = loadingActions,
                     onToggleFollow = { targetId, targetName -> viewModel.toggleFollow(targetId, targetName) },
                     onStartChat = { peerId, peerName ->
                         viewModel.startChatWith(
@@ -857,6 +955,7 @@ private fun MainWeAppScaffold(
                 SecondaryRoute.NOTIFICATIONS -> NotificationsScreen(
                     notificationsState = notificationsState,
                     strings = strings,
+                    loadingActions = loadingActions,
                     onMarkAllRead = { viewModel.markAllNotificationsRead() },
                     onBack = { secondaryRoute = SecondaryRoute.NONE }
                 )
@@ -865,6 +964,7 @@ private fun MainWeAppScaffold(
                     cloudinaryCloudName = localPrefs.cloudinaryCloudName,
                     cloudinaryUploadPreset = localPrefs.cloudinaryUploadPreset,
                     isSubmitting = isSubmitting,
+                    loadingActions = loadingActions,
                     strings = strings,
                     onSaveCloudinaryConfig = { cloud, preset ->
                         scope.launch { prefsStore.setCloudinaryConfig(cloud, preset) }
@@ -897,10 +997,12 @@ private fun MainWeAppScaffold(
                 SecondaryRoute.PRIVACY_SETTINGS -> PrivacySettingsScreen(
                     currentUser = profile,
                     strings = strings,
+                    loadingActions = loadingActions,
                     onSavePrivacy = { pPosts, pFollow, pMessage, pFriends, pTag, pContact, pBirthday, sEmail, sPhone, sUsername ->
                         viewModel.updatePrivacySettings(
                             pPosts, pFollow, pMessage, pFriends, pTag, pContact, pBirthday,
-                            sEmail, sPhone, sUsername
+                            sEmail, sPhone, sUsername,
+                            onDone = { secondaryRoute = SecondaryRoute.SETTINGS }
                         )
                     },
                     onBack = { secondaryRoute = SecondaryRoute.SETTINGS }
@@ -910,6 +1012,7 @@ private fun MainWeAppScaffold(
                     safetyList = safetyList,
                     publicUsersState = publicUsersState,
                     strings = strings,
+                    loadingActions = loadingActions,
                     onSetSafety = { id, name, type -> viewModel.setSafetyEntry(id, name, type) },
                     onRemoveSafety = { id, name -> viewModel.removeSafetyEntry(id, name) },
                     onBack = { secondaryRoute = SecondaryRoute.SETTINGS }
@@ -917,10 +1020,12 @@ private fun MainWeAppScaffold(
                 SecondaryRoute.NOTIFICATION_SETTINGS -> NotificationSettingsScreen(
                     currentUser = profile,
                     strings = strings,
+                    loadingActions = loadingActions,
                     onSaveNotificationSettings = { likes, comments, follows, messages, challenges, live, friendRequests, push, sound, vibration, email ->
                         viewModel.updateNotificationSettings(
                             likes, comments, follows, messages, challenges, live,
-                            friendRequests, push, sound, vibration, email
+                            friendRequests, push, sound, vibration, email,
+                            onDone = { secondaryRoute = SecondaryRoute.SETTINGS }
                         )
                     },
                     onBack = { secondaryRoute = SecondaryRoute.SETTINGS }
@@ -930,6 +1035,7 @@ private fun MainWeAppScaffold(
                     sessionsState = sessionsState,
                     strings = strings,
                     isSubmitting = isSubmitting,
+                    loadingActions = loadingActions,
                     onSaveSecurity = { twoFactor, loginAlerts, passwordLock ->
                         viewModel.updateSecuritySettings(twoFactor, loginAlerts, passwordLock)
                     },
@@ -959,6 +1065,10 @@ private fun MainWeAppScaffold(
                     currentUser = profile,
                     localPrefs = localPrefs,
                     strings = strings,
+                    loadingActions = loadingActions,
+                    isCloudConnected = isCloudConnected,
+                    isCloudConnecting = isCloudConnecting,
+                    onConnectToFirebase = onConnectToFirebase,
                     onOpenAccountSettings = { secondaryRoute = SecondaryRoute.EDIT_PROFILE },
                     onOpenPrivacySettings = { secondaryRoute = SecondaryRoute.PRIVACY_SETTINGS },
                     onOpenBlockedUsers = { secondaryRoute = SecondaryRoute.BLOCKED_USERS },
@@ -987,6 +1097,7 @@ private fun MainWeAppScaffold(
                     currentUser = profile,
                     listingsState = marketplaceState,
                     strings = strings,
+                    loadingActions = loadingActions,
                     onCreateListing = { title, desc, cat, price ->
                         viewModel.createListing(profile, title, desc, cat, price)
                     },
@@ -1009,6 +1120,7 @@ private fun MainWeAppScaffold(
                     activeRoomId = activeLiveRoomId,
                     liveMessages = activeLiveMessages,
                     strings = strings,
+                    loadingActions = loadingActions,
                     onCreateAndJoinRoom = { title, topic ->
                         viewModel.createAndJoinLiveRoom(profile, title, topic)
                     },
@@ -1026,6 +1138,7 @@ private fun MainWeAppScaffold(
                     currentPlanCode = profile.plan,
                     countryCode = profile.countryCode,
                     strings = strings,
+                    loadingActions = loadingActions,
                     onSelectPlan = { viewModel.upgradePlan(it) },
                     onBack = { secondaryRoute = SecondaryRoute.NONE }
                 )
@@ -1045,6 +1158,10 @@ private fun MainWeAppScaffold(
                             activeCommentPostId = activeCommentPostId,
                             postComments = postComments,
                             strings = strings,
+                            loadingActions = loadingActions,
+                            isCloudConnected = isCloudConnected,
+                            isCloudConnecting = isCloudConnecting,
+                            onConnectToFirebase = onConnectToFirebase,
                             onSelectFeedFilter = { viewModel.selectFeedFilter(it) },
                             onCreateStory = { caption, style -> viewModel.createStory(profile, caption, style) },
                             onCreatePost = { content, category -> viewModel.createPost(profile, content, category) },
@@ -1079,6 +1196,7 @@ private fun MainWeAppScaffold(
                             activeCommentVideoId = activeCommentVideoId,
                             videoComments = videoComments,
                             strings = strings,
+                            loadingActions = loadingActions,
                             onCreateVideo = { title, caption, cat, dur, theme ->
                                 viewModel.createVideoReel(profile, title, caption, cat, dur, theme)
                             },
@@ -1096,6 +1214,7 @@ private fun MainWeAppScaffold(
                             publicUsersState = publicUsersState,
                             challengesState = challengesState,
                             strings = strings,
+                            loadingActions = loadingActions,
                             onSelectGame = { viewModel.selectGame(it) },
                             onCreateChallenge = { game, mode, note, stake ->
                                 viewModel.createGameChallenge(profile, game, mode, note, stake)
@@ -1112,6 +1231,7 @@ private fun MainWeAppScaffold(
                             activeChatId = activeChatId,
                             activeMessages = activeChatMessages,
                             strings = strings,
+                            loadingActions = loadingActions,
                             onOpenChat = { viewModel.openChat(it) },
                             onStartChatWith = { peerId, peerName ->
                                 viewModel.startChatWith(
@@ -1134,6 +1254,9 @@ private fun MainWeAppScaffold(
                             currentUser = profile,
                             postsState = postsState,
                             strings = strings,
+                            isCloudConnected = isCloudConnected,
+                            isCloudConnecting = isCloudConnecting,
+                            onConnectToFirebase = onConnectToFirebase,
                             onOpenEditProfile = { secondaryRoute = SecondaryRoute.EDIT_PROFILE },
                             onOpenWallet = { secondaryRoute = SecondaryRoute.WALLET },
                             onOpenMarketplace = { secondaryRoute = SecondaryRoute.MARKETPLACE },

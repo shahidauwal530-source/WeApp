@@ -24,7 +24,10 @@ import com.example.localization.AppStrings
 import com.example.ui.UiState
 import com.example.ui.components.PlanBadge
 import com.example.ui.components.WeAppAvatar
+import com.example.ui.components.WeAppButton
 import com.example.ui.components.WeAppEmptyState
+import com.example.ui.components.WeAppOutlinedButton
+import com.example.ui.components.WeAppTextButton
 import com.example.ui.components.WeSecondaryTopBar
 import com.example.ui.theme.*
 
@@ -35,6 +38,7 @@ fun SearchScreen(
     followingIds: Set<String>,
     safetyList: List<SafetyListEntry>,
     strings: AppStrings,
+    loadingActions: Set<String> = emptySet(),
     onToggleFollow: (targetUserId: String, targetName: String) -> Unit,
     onStartChat: (peerId: String, peerName: String) -> Unit,
     onSetSafety: (targetUserId: String, targetName: String, listType: String) -> Unit,
@@ -185,8 +189,9 @@ fun SearchScreen(
                                         }
                                     }
                                     if (!isSelf) {
-                                        OutlinedButton(
+                                        WeAppOutlinedButton(
                                             onClick = { onToggleFollow(person.userId, person.displayName.ifBlank { person.username }) },
+                                            isLoading = "follow_${person.userId}" in loadingActions,
                                             shape = RoundedCornerShape(999.dp)
                                         ) {
                                             Text(if (isFollowing) strings.following else strings.follow)
@@ -235,19 +240,21 @@ fun SearchScreen(
                         HorizontalDivider()
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (canFollow) {
-                                Button(
+                                WeAppButton(
                                     onClick = { onToggleFollow(u.userId, u.displayName.ifBlank { u.username }) },
+                                    isLoading = "follow_${u.userId}" in loadingActions,
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Text(if (isFollowing) strings.following else strings.follow)
                                 }
                             }
                             if (canMessage) {
-                                OutlinedButton(
+                                WeAppOutlinedButton(
                                     onClick = {
                                         inspectedUser = null
                                         onStartChat(u.userId, u.displayName.ifBlank { u.username })
                                     },
+                                    isLoading = "start_chat_${u.userId}" in loadingActions,
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Text("Message")
@@ -257,28 +264,40 @@ fun SearchScreen(
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            TextButton(onClick = {
-                                onSetSafety(u.userId, u.displayName.ifBlank { u.username }, "muted")
-                                inspectedUser = null
-                            }) { Text("Mute") }
-                            TextButton(onClick = {
-                                onSetSafety(u.userId, u.displayName.ifBlank { u.username }, "restricted")
-                                inspectedUser = null
-                            }) { Text("Restrict") }
-                            TextButton(onClick = {
-                                onSetSafety(u.userId, u.displayName.ifBlank { u.username }, "blocked")
-                                inspectedUser = null
-                            }) { Text("Block", color = WeRose) }
-                            TextButton(onClick = {
-                                reportingUser = u
-                                inspectedUser = null
-                            }) { Text("Report", color = WeRose) }
+                            WeAppTextButton(
+                                onClick = {
+                                    onSetSafety(u.userId, u.displayName.ifBlank { u.username }, "muted")
+                                    inspectedUser = null
+                                },
+                                isLoading = "safety_${u.userId}" in loadingActions
+                            ) { Text("Mute") }
+                            WeAppTextButton(
+                                onClick = {
+                                    onSetSafety(u.userId, u.displayName.ifBlank { u.username }, "restricted")
+                                    inspectedUser = null
+                                },
+                                isLoading = "safety_${u.userId}" in loadingActions
+                            ) { Text("Restrict") }
+                            WeAppTextButton(
+                                onClick = {
+                                    onSetSafety(u.userId, u.displayName.ifBlank { u.username }, "blocked")
+                                    inspectedUser = null
+                                },
+                                isLoading = "safety_${u.userId}" in loadingActions
+                            ) { Text("Block", color = WeRose) }
+                            WeAppTextButton(
+                                onClick = {
+                                    reportingUser = u
+                                    inspectedUser = null
+                                },
+                                isLoading = "report_${u.userId}" in loadingActions
+                            ) { Text("Report", color = WeRose) }
                         }
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { inspectedUser = null }) { Text("Close") }
+                WeAppTextButton(onClick = { inspectedUser = null }) { Text("Close") }
             }
         )
     }

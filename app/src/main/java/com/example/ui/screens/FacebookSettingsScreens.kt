@@ -35,12 +35,19 @@ import com.example.data.*
 import com.example.localization.AppStrings
 import com.example.permissions.WeAppPermissions
 import com.example.security.PasswordSecurity
+import com.example.ui.MainViewModel
 import com.example.ui.UiState
 import com.example.ui.components.EmailVerificationCard
+import com.example.ui.components.FirebaseCloudStatusCard
 import com.example.ui.components.WeAppAvatar
+import com.example.ui.components.WeAppButton
 import com.example.ui.components.WeAppEmptyState
 import com.example.ui.components.WeAppGradientButton
+import com.example.ui.components.WeAppIconButton
+import com.example.ui.components.WeAppOutlinedButton
+import com.example.ui.components.WeAppTextButton
 import com.example.ui.components.WeSecondaryTopBar
+import com.example.ui.components.rememberButtonTapLoader
 import com.example.ui.theme.*
 
 @Composable
@@ -48,6 +55,10 @@ fun SettingsHubScreen(
     currentUser: PrivateUser,
     localPrefs: LocalAppPrefs,
     strings: AppStrings,
+    loadingActions: Set<String> = emptySet(),
+    isCloudConnected: Boolean = true,
+    isCloudConnecting: Boolean = false,
+    onConnectToFirebase: () -> Unit = {},
     onOpenAccountSettings: () -> Unit,
     onOpenPrivacySettings: () -> Unit,
     onOpenBlockedUsers: () -> Unit,
@@ -83,6 +94,13 @@ fun SettingsHubScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            FirebaseCloudStatusCard(
+                isCloudConnected = isCloudConnected,
+                isConnecting = isCloudConnecting,
+                onConnectClick = onConnectToFirebase,
+                compactWhenConnected = true
+            )
+
             // Facebook-Style Navigation Sections (1 to 5)
             SettingsNavRow(
                 icon = Icons.Filled.ManageAccounts,
@@ -205,7 +223,7 @@ fun SettingsHubScreen(
                         }
                     )
 
-                    OutlinedButton(
+                    WeAppOutlinedButton(
                         onClick = onClearCache,
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -236,7 +254,7 @@ fun SettingsHubScreen(
                         }
                     )
                     if (currentUser.plan == "FREE") {
-                        OutlinedButton(onClick = onOpenSubscription, modifier = Modifier.fillMaxWidth()) {
+                        WeAppOutlinedButton(onClick = onOpenSubscription, modifier = Modifier.fillMaxWidth()) {
                             Text("Upgrade to PRO / VIP to Hide Ads Automatically")
                         }
                     }
@@ -266,14 +284,14 @@ fun SettingsHubScreen(
                     val missing = WeAppPermissions.missingRuntimePermissions(permContext)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         if (missing.isNotEmpty()) {
-                            OutlinedButton(
+                            WeAppOutlinedButton(
                                 onClick = { runCatching { permLauncher.launch(missing.toTypedArray()) } },
                                 modifier = Modifier.weight(1f).testTag("settings_request_permissions_btn")
                             ) {
                                 Text("Grant Missing")
                             }
                         }
-                        OutlinedButton(
+                        WeAppOutlinedButton(
                             onClick = { WeAppPermissions.openAppSettings(permContext) },
                             modifier = Modifier.weight(1f).testTag("settings_open_system_permissions_btn")
                         ) {
@@ -285,7 +303,7 @@ fun SettingsHubScreen(
 
             Spacer(Modifier.height(4.dp))
 
-            Button(
+            WeAppButton(
                 onClick = onLogout,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -307,6 +325,7 @@ fun SettingsHubScreen(
 fun PrivacySettingsScreen(
     currentUser: PrivateUser,
     strings: AppStrings,
+    loadingActions: Set<String> = emptySet(),
     onSavePrivacy: (
         privacyPosts: String,
         privacyFollow: String,
@@ -370,13 +389,15 @@ fun PrivacySettingsScreen(
                 }
             }
 
+            val savingPrivacy = MainViewModel.ACTION_SAVE_PRIVACY in loadingActions
             WeAppGradientButton(
                 text = strings.saveChanges,
+                isLoading = savingPrivacy,
+                autoTapLoading = false,
                 modifier = Modifier.fillMaxWidth(),
                 testTag = "save_privacy_button",
                 onClick = {
                     onSavePrivacy(pPosts, pFollow, pMessage, pFriends, pTag, pContact, pBirthday, sEmail, sPhone, sUsername)
-                    onBack()
                 }
             )
             Spacer(Modifier.height(16.dp))
@@ -390,6 +411,7 @@ fun BlockedUsersScreen(
     safetyList: List<SafetyListEntry>,
     publicUsersState: UiState<List<PublicUser>>,
     strings: AppStrings,
+    loadingActions: Set<String> = emptySet(),
     onSetSafety: (targetUserId: String, targetName: String, listType: String) -> Unit,
     onRemoveSafety: (targetUserId: String, targetName: String) -> Unit,
     onBack: () -> Unit
@@ -408,7 +430,7 @@ fun BlockedUsersScreen(
             title = strings.blockedUsersTitle,
             onBack = onBack,
             actions = {
-                TextButton(onClick = { showAddDialog = true }) {
+                WeAppTextButton(onClick = { showAddDialog = true }) {
                     Text("+ Add", color = WePurpleLight)
                 }
             }
@@ -464,7 +486,10 @@ fun BlockedUsersScreen(
                                     Text(entry.listType.uppercase(), style = MaterialTheme.typography.labelSmall, color = WeRose)
                                 }
                             }
-                            OutlinedButton(onClick = { onRemoveSafety(entry.targetUserId, entry.targetName) }) {
+                            WeAppOutlinedButton(
+                                onClick = { onRemoveSafety(entry.targetUserId, entry.targetName) },
+                                isLoading = "safety_${entry.targetUserId}" in loadingActions
+                            ) {
                                 Text(if (activeTab == "blocked") "Unblock" else if (activeTab == "muted") "Unmute" else "Unrestrict")
                             }
                         }
@@ -504,7 +529,7 @@ fun BlockedUsersScreen(
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showAddDialog = false }) { Text("Close") } }
+            confirmButton = { WeAppTextButton(onClick = { showAddDialog = false }) { Text("Close") } }
         )
     }
 }
@@ -513,6 +538,7 @@ fun BlockedUsersScreen(
 fun NotificationSettingsScreen(
     currentUser: PrivateUser,
     strings: AppStrings,
+    loadingActions: Set<String> = emptySet(),
     onSaveNotificationSettings: (
         likes: Boolean, comments: Boolean, follows: Boolean, messages: Boolean,
         challenges: Boolean, live: Boolean, friendRequests: Boolean,
@@ -580,8 +606,11 @@ fun NotificationSettingsScreen(
                 }
             }
 
+            val savingNotifs = MainViewModel.ACTION_SAVE_NOTIFICATIONS in loadingActions
             WeAppGradientButton(
                 text = strings.saveChanges,
+                isLoading = savingNotifs,
+                autoTapLoading = false,
                 modifier = Modifier.fillMaxWidth(),
                 testTag = "save_notif_settings_button",
                 onClick = {
@@ -589,7 +618,6 @@ fun NotificationSettingsScreen(
                         likes, comments, follows, messages, challenges, live,
                         friendRequests, push, sound, vibration, email
                     )
-                    onBack()
                 }
             )
             Spacer(Modifier.height(16.dp))
@@ -603,6 +631,7 @@ fun SecuritySettingsScreen(
     sessionsState: UiState<List<LoginSession>>,
     strings: AppStrings,
     isSubmitting: Boolean = false,
+    loadingActions: Set<String> = emptySet(),
     onSaveSecurity: (twoFactor: Boolean, loginAlerts: Boolean, passwordLock: Boolean) -> Unit,
     onUpdatePassword: (currentPassword: String, newPassword: String, confirmPassword: String, onDone: () -> Unit) -> Unit = { _, _, _, onDone -> onDone() },
     onEmailVerified: (email: String) -> Unit = {},
@@ -704,7 +733,7 @@ fun SecuritySettingsScreen(
                             label = { Text(strings.currentPasswordLabel) },
                             leadingIcon = { Icon(Icons.Filled.LockOpen, contentDescription = null) },
                             trailingIcon = {
-                                IconButton(onClick = { showCurrentPwd = !showCurrentPwd }) {
+                                WeAppIconButton(onClick = { showCurrentPwd = !showCurrentPwd }) {
                                     Icon(
                                         if (showCurrentPwd) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                                         contentDescription = if (showCurrentPwd) "Hide password" else "Show password"
@@ -731,7 +760,7 @@ fun SecuritySettingsScreen(
                         label = { Text(strings.newPasswordLabel) },
                         leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
                         trailingIcon = {
-                            IconButton(onClick = { showNewPwd = !showNewPwd }) {
+                            WeAppIconButton(onClick = { showNewPwd = !showNewPwd }) {
                                 Icon(
                                     if (showNewPwd) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                                     contentDescription = if (showNewPwd) "Hide password" else "Show password"
@@ -771,7 +800,7 @@ fun SecuritySettingsScreen(
                         label = { Text(strings.confirmPasswordLabel) },
                         leadingIcon = { Icon(Icons.Filled.VerifiedUser, contentDescription = null) },
                         trailingIcon = {
-                            IconButton(onClick = { showConfirmPwd = !showConfirmPwd }) {
+                            WeAppIconButton(onClick = { showConfirmPwd = !showConfirmPwd }) {
                                 Icon(
                                     if (showConfirmPwd) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                                     contentDescription = if (showConfirmPwd) "Hide password" else "Show password"
@@ -806,9 +835,12 @@ fun SecuritySettingsScreen(
                         )
                     }
 
+                    val updatingPassword = isSubmitting || (MainViewModel.ACTION_UPDATE_PASSWORD in loadingActions)
                     WeAppGradientButton(
-                        text = if (isSubmitting) "..." else strings.updatePasswordBtn,
-                        enabled = !isSubmitting,
+                        text = strings.updatePasswordBtn,
+                        enabled = !updatingPassword,
+                        isLoading = updatingPassword,
+                        autoTapLoading = false,
                         testTag = "update_password_button",
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
@@ -902,14 +934,18 @@ fun SecuritySettingsScreen(
                             }
                         }
                     }
-                    OutlinedButton(onClick = onRevokeOtherSessions, modifier = Modifier.fillMaxWidth()) {
+                    WeAppOutlinedButton(
+                        onClick = onRevokeOtherSessions,
+                        isLoading = MainViewModel.ACTION_REVOKE_SESSIONS in loadingActions,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         Text("Log Out Other Devices")
                     }
                 }
             }
 
             // Download My Data
-            OutlinedButton(
+            WeAppOutlinedButton(
                 onClick = {
                     onDownloadData { jsonPayload ->
                         val intent = Intent(Intent.ACTION_SEND).apply {
@@ -920,6 +956,7 @@ fun SecuritySettingsScreen(
                         runCatching { context.startActivity(Intent.createChooser(intent, "Download My WeApp Data")) }
                     }
                 },
+                isLoading = MainViewModel.ACTION_EXPORT_DATA in loadingActions,
                 modifier = Modifier.fillMaxWidth().height(50.dp),
                 shape = RoundedCornerShape(14.dp)
             ) {
@@ -929,8 +966,10 @@ fun SecuritySettingsScreen(
             }
 
             // Deactivate / Delete Account
-            OutlinedButton(
+            WeAppOutlinedButton(
                 onClick = { showDeactivateDialog = true },
+                isLoading = MainViewModel.ACTION_DEACTIVATE_ACCOUNT in loadingActions,
+                spinnerColor = WeGold,
                 modifier = Modifier.fillMaxWidth().height(50.dp),
                 shape = RoundedCornerShape(14.dp),
                 border = BorderStroke(1.dp, WeGold)
@@ -938,8 +977,9 @@ fun SecuritySettingsScreen(
                 Text("Deactivate Account (Temporary)", color = WeGold)
             }
 
-            Button(
+            WeAppButton(
                 onClick = { showDeleteDialog = true },
+                isLoading = MainViewModel.ACTION_DELETE_ACCOUNT in loadingActions,
                 modifier = Modifier.fillMaxWidth().height(50.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = WeRose),
                 shape = RoundedCornerShape(14.dp)
@@ -956,15 +996,17 @@ fun SecuritySettingsScreen(
             title = { Text("Deactivate Account?") },
             text = { Text("Your profile will be hidden temporarily until you sign back in and save account details.") },
             confirmButton = {
-                Button(
+                WeAppButton(
                     onClick = {
                         showDeactivateDialog = false
                         onDeactivateAccount()
                     },
+                    isLoading = MainViewModel.ACTION_DEACTIVATE_ACCOUNT in loadingActions,
+                    spinnerColor = Color.Black,
                     colors = ButtonDefaults.buttonColors(containerColor = WeGold, contentColor = Color.Black)
                 ) { Text("Deactivate") }
             },
-            dismissButton = { TextButton(onClick = { showDeactivateDialog = false }) { Text("Cancel") } }
+            dismissButton = { WeAppTextButton(onClick = { showDeactivateDialog = false }) { Text("Cancel") } }
         )
     }
 
@@ -985,16 +1027,17 @@ fun SecuritySettingsScreen(
                 }
             },
             confirmButton = {
-                Button(
+                WeAppButton(
                     onClick = {
                         showDeleteDialog = false
                         onDeleteAccount()
                     },
                     enabled = confirmText.trim() == "DELETE",
+                    isLoading = MainViewModel.ACTION_DELETE_ACCOUNT in loadingActions,
                     colors = ButtonDefaults.buttonColors(containerColor = WeRose)
                 ) { Text("Delete Forever", color = Color.White) }
             },
-            dismissButton = { TextButton(onClick = { showDeleteDialog = false }) { Text("Cancel") } }
+            dismissButton = { WeAppTextButton(onClick = { showDeleteDialog = false }) { Text("Cancel") } }
         )
     }
 }
@@ -1008,11 +1051,16 @@ private fun SettingsNavRow(
     testTag: String,
     onClick: () -> Unit
 ) {
+    val (isLoading, handleClick) = rememberButtonTapLoader(
+        isLoading = false,
+        autoTapLoading = true,
+        onClick = onClick
+    )
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .testTag(testTag)
-            .clickable(onClick = onClick),
+            .clickable(enabled = !isLoading, onClick = handleClick),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
@@ -1022,7 +1070,15 @@ private fun SettingsNavRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(28.dp))
+            if (isLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(24.dp),
+                    color = tint,
+                    strokeWidth = 2.4.dp
+                )
+            } else {
+                Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(28.dp))
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

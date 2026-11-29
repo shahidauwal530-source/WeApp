@@ -183,37 +183,33 @@ fun EmailVerificationCard(
                 }
 
                 if (!isVerified) {
-                    FilledTonalButton(
+                    WeAppOutlinedButton(
                         onClick = ::triggerSendCode,
                         enabled = !isSending && cooldownSeconds == 0,
-                        colors = ButtonDefaults.filledTonalButtonColors(
+                        isLoading = isSending,
+                        autoTapLoading = false,
+                        border = BorderStroke(1.dp, WeBlueLight.copy(alpha = 0.5f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
                             containerColor = WeBlue.copy(alpha = 0.22f),
                             contentColor = if (darkSurface) Color.White else WeBlue
                         ),
+                        spinnerColor = if (darkSurface) Color.White else WeBlue,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         modifier = Modifier
-                            .heightIn(min = 40.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("send_email_code_button")
                     ) {
-                        if (isSending) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = if (darkSurface) Color.White else WeBlue
-                            )
-                        } else {
-                            Icon(Icons.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = when {
-                                    cooldownSeconds > 0 -> "${strings.resendCodeBtn} (${cooldownSeconds}s)"
-                                    activeFlow != null -> strings.resendCodeBtn
-                                    else -> strings.sendCodeBtn
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
+                        Icon(Icons.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = when {
+                                cooldownSeconds > 0 -> "${strings.resendCodeBtn} (${cooldownSeconds}s)"
+                                activeFlow != null -> strings.resendCodeBtn
+                                else -> strings.sendCodeBtn
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
             }
@@ -245,7 +241,7 @@ fun EmailVerificationCard(
                                 .weight(1f)
                                 .testTag("email_otp_code_input")
                         )
-                        Button(
+                        WeAppButton(
                             onClick = {
                                 when (val check = EmailVerificationService.verifyOtpCode(normalizedEmail, codeInput)) {
                                     is EmailVerifyResult.Verified -> {
@@ -277,7 +273,7 @@ fun EmailVerificationCard(
             }
 
             AnimatedVisibility(visible = !isVerified && activeFlow == "firebase") {
-                OutlinedButton(
+                WeAppOutlinedButton(
                     onClick = {
                         scope.launch {
                             isChecking = true
@@ -296,28 +292,27 @@ fun EmailVerificationCard(
                         }
                     },
                     enabled = !isChecking,
+                    isLoading = isChecking,
+                    autoTapLoading = false,
+                    spinnerColor = WeEmerald,
                     border = BorderStroke(1.dp, WeEmerald.copy(alpha = 0.6f)),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = WeEmerald),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 44.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("check_email_verified_button")
                 ) {
-                    if (isChecking) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = WeEmerald)
-                    } else {
-                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = if (currentLanguage == "ha") "Bincika Matsayin Imel" else "I Verified My Email (Check Status)",
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (currentLanguage == "ha") "Bincika Matsayin Imel" else "I Verified My Email (Check Status)",
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
 
             AnimatedVisibility(visible = !isVerified && activeFlow == "needs_auth" && onNeedGoogleSignIn != null) {
-                OutlinedButton(
+                WeAppOutlinedButton(
                     onClick = { onNeedGoogleSignIn?.invoke() },
                     border = BorderStroke(1.dp, WePurpleLight.copy(alpha = 0.6f)),
                     colors = ButtonDefaults.outlinedButtonColors(
@@ -325,7 +320,7 @@ fun EmailVerificationCard(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 44.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("verify_email_google_button")
                 ) {
                     Icon(Icons.Filled.VerifiedUser, contentDescription = null, modifier = Modifier.size(16.dp))

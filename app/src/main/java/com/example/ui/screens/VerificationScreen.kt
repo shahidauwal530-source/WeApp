@@ -42,6 +42,11 @@ import com.example.security.EmailVerifyResult
 import com.example.security.PhoneSendEvent
 import com.example.security.PhoneVerificationService
 import com.example.security.PhoneVerificationService.findActivity
+import com.example.ui.components.WeAppButton
+import com.example.ui.components.WeAppIconButton
+import com.example.ui.components.WeAppOutlinedButton
+import com.example.ui.components.WeAppTextButton
+import com.example.ui.components.rememberButtonTapLoader
 import com.example.ui.theme.*
 import com.google.firebase.Firebase
 import com.google.firebase.auth.PhoneAuthProvider
@@ -312,8 +317,9 @@ fun VerificationScreen(
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(
+                    WeAppIconButton(
                         onClick = onBackToSignUp,
+                        spinnerColor = Color.White,
                         modifier = Modifier
                             .size(48.dp)
                             .testTag("verification_back_button")
@@ -331,7 +337,7 @@ fun VerificationScreen(
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f)
                     )
-                    TextButton(
+                    WeAppTextButton(
                         onClick = onBackToSignUp,
                         modifier = Modifier
                             .defaultMinSize(minHeight = 48.dp)
@@ -527,7 +533,7 @@ fun VerificationScreen(
                         }
 
                         if (selectedTab == VerificationMethod.EMAIL && emailNeedsGoogleToSend) {
-                            OutlinedButton(
+                            WeAppOutlinedButton(
                                 onClick = {
                                     isSending = true
                                     errorMessage = null
@@ -549,6 +555,9 @@ fun VerificationScreen(
                                         }
                                     )
                                 },
+                                isLoading = isSending,
+                                autoTapLoading = false,
+                                spinnerColor = WeBlueLight,
                                 border = BorderStroke(1.dp, WeBlueLight.copy(alpha = 0.6f)),
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
                                 shape = RoundedCornerShape(12.dp),
@@ -593,7 +602,7 @@ fun VerificationScreen(
                                 )
                             }
 
-                            TextButton(
+                            WeAppTextButton(
                                 onClick = {
                                     if (selectedTab == VerificationMethod.EMAIL) {
                                         sendEmailCode()
@@ -602,18 +611,12 @@ fun VerificationScreen(
                                     }
                                 },
                                 enabled = !isSending && activeCooldown == 0,
+                                isLoading = isSending,
+                                spinnerColor = WeBlueLight,
                                 modifier = Modifier
                                     .defaultMinSize(minHeight = 48.dp)
                                     .testTag("verification_resend_button")
                             ) {
-                                if (isSending) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        color = WeBlueLight,
-                                        strokeWidth = 2.dp
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                }
                                 Text(
                                     text = "Resend Code",
                                     color = if (!isSending && activeCooldown == 0) WeBlueLight else DarkOnSurfaceVariant,
@@ -625,9 +628,10 @@ fun VerificationScreen(
                 }
 
                 // Purple "Verify" button
-                Button(
+                WeAppButton(
                     onClick = ::submitCodeVerification,
                     enabled = !isVerifying,
+                    isLoading = isVerifying,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = WePurple,
                         contentColor = Color.White,
@@ -640,25 +644,17 @@ fun VerificationScreen(
                         .height(52.dp)
                         .testTag("verify_and_continue_button")
                 ) {
-                    if (isVerifying) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(22.dp),
-                            color = Color.White,
-                            strokeWidth = 2.5.dp
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Filled.VerifiedUser,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "Verify",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Filled.VerifiedUser,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Verify",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }
@@ -673,8 +669,14 @@ private fun VerificationMethodTab(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val (isLoading, handleClick) = rememberButtonTapLoader(
+        isLoading = false,
+        autoTapLoading = true,
+        onClick = onClick
+    )
     Surface(
-        onClick = onClick,
+        onClick = handleClick,
+        enabled = !isLoading,
         shape = RoundedCornerShape(12.dp),
         color = if (selected) WePurple else Color.Transparent,
         modifier = modifier.height(48.dp)
@@ -686,20 +688,28 @@ private fun VerificationMethodTab(
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (selected) Color.White else DarkOnSurfaceVariant,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                color = if (selected) Color.White else DarkOnSurfaceVariant,
-                maxLines = 1
-            )
+            if (isLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    color = if (selected) Color.White else WePurpleLight,
+                    strokeWidth = 2.dp
+                )
+            } else {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (selected) Color.White else DarkOnSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    color = if (selected) Color.White else DarkOnSurfaceVariant,
+                    maxLines = 1
+                )
+            }
         }
     }
 }

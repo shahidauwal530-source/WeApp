@@ -34,9 +34,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.*
 import com.example.localization.AppStrings
+import com.example.ui.MainViewModel
 import com.example.ui.UiState
 import com.example.ui.components.WeAppAvatar
+import com.example.ui.components.WeAppButton
 import com.example.ui.components.WeAppEmptyState
+import com.example.ui.components.WeAppOutlinedButton
+import com.example.ui.components.WeAppTextButton
+import com.example.ui.components.rememberButtonTapLoader
 import com.example.ui.theme.*
 import kotlinx.coroutines.delay
 
@@ -51,6 +56,7 @@ fun VideoFeedScreen(
     activeCommentVideoId: String?,
     videoComments: List<Comment>,
     strings: AppStrings,
+    loadingActions: Set<String> = emptySet(),
     onCreateVideo: (title: String, caption: String, category: String, duration: String, theme: String) -> Unit,
     onToggleLikeVideo: (String) -> Unit,
     onOpenComments: (String?) -> Unit,
@@ -231,6 +237,7 @@ fun VideoFeedScreen(
                                     tint = if (isLiked) WeRose else Color.White,
                                     count = reel.likesCount.toString(),
                                     label = strings.like,
+                                    isLoading = "like_video_${reel.id}" in loadingActions,
                                     testTag = "video_like_${reel.id}",
                                     onClick = { onToggleLikeVideo(reel.id) }
                                 )
@@ -240,6 +247,7 @@ fun VideoFeedScreen(
                                     tint = Color.White,
                                     count = reel.commentsCount.toString(),
                                     label = strings.comment,
+                                    isLoading = false,
                                     testTag = "video_comment_${reel.id}",
                                     onClick = { onOpenComments(reel.id) }
                                 )
@@ -249,6 +257,7 @@ fun VideoFeedScreen(
                                     tint = Color.White,
                                     count = reel.sharesCount.toString(),
                                     label = strings.share,
+                                    isLoading = "share_video_${reel.id}" in loadingActions,
                                     testTag = "video_share_${reel.id}",
                                     onClick = {
                                         onShareVideo(reel.id)
@@ -279,8 +288,10 @@ fun VideoFeedScreen(
                                         fontWeight = FontWeight.Bold
                                     )
                                     if (reel.authorId != currentUser.userId) {
-                                        OutlinedButton(
+                                        WeAppOutlinedButton(
                                             onClick = { onToggleFollow(reel.authorId, reel.authorName) },
+                                            isLoading = "follow_${reel.authorId}" in loadingActions,
+                                            spinnerColor = Color.White,
                                             shape = RoundedCornerShape(999.dp),
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                                             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.7f))
@@ -310,8 +321,13 @@ fun VideoFeedScreen(
             }
         }
 
+        val (fabLoading, handleFabClick) = rememberButtonTapLoader(
+            isLoading = MainViewModel.ACTION_CREATE_VIDEO in loadingActions,
+            autoTapLoading = true,
+            onClick = { showUploadDialog = true }
+        )
         FloatingActionButton(
-            onClick = { showUploadDialog = true },
+            onClick = handleFabClick,
             containerColor = WePurple,
             contentColor = Color.White,
             modifier = Modifier
@@ -320,13 +336,22 @@ fun VideoFeedScreen(
                 .padding(top = 48.dp, end = 16.dp)
                 .testTag("upload_video_fab")
         ) {
-            Icon(Icons.Filled.VideoCall, contentDescription = strings.uploadReel)
+            if (fabLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(22.dp),
+                    color = Color.White,
+                    strokeWidth = 2.2.dp
+                )
+            } else {
+                Icon(Icons.Filled.VideoCall, contentDescription = strings.uploadReel)
+            }
         }
     }
 
     if (showUploadDialog) {
         UploadVideoDialog(
             strings = strings,
+            isLoading = MainViewModel.ACTION_CREATE_VIDEO in loadingActions,
             onDismiss = { showUploadDialog = false },
             onUpload = { title, caption, category, duration, theme ->
                 onCreateVideo(title, caption, category, duration, theme)
@@ -353,15 +378,21 @@ private fun VideoActionButton(
     tint: Color,
     count: String,
     label: String,
+    isLoading: Boolean = false,
     testTag: String,
     onClick: () -> Unit
 ) {
+    val (effectiveLoading, handleClick) = rememberButtonTapLoader(
+        isLoading = isLoading,
+        autoTapLoading = true,
+        onClick = onClick
+    )
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .testTag(testTag)
             .minimumInteractiveComponentSize()
-            .clickable(onClick = onClick)
+            .clickable(enabled = !effectiveLoading, onClick = handleClick)
     ) {
         Box(
             modifier = Modifier
@@ -370,7 +401,15 @@ private fun VideoActionButton(
                 .background(Color.Black.copy(alpha = 0.35f)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(26.dp))
+            if (effectiveLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    color = tint,
+                    strokeWidth = 2.dp
+                )
+            } else {
+                Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(26.dp))
+            }
         }
         Spacer(Modifier.height(2.dp))
         Text(text = count, color = Color.White, style = MaterialTheme.typography.labelMedium)
@@ -380,6 +419,7 @@ private fun VideoActionButton(
 @Composable
 private fun UploadVideoDialog(
     strings: AppStrings,
+    isLoading: Boolean = false,
     onDismiss: () -> Unit,
     onUpload: (title: String, caption: String, category: String, duration: String, theme: String) -> Unit
 ) {
@@ -420,13 +460,14 @@ private fun UploadVideoDialog(
             }
         },
         confirmButton = {
-            Button(
+            WeAppButton(
                 onClick = { if (title.isNotBlank()) onUpload(title, caption, category, "0:30", theme) },
-                enabled = title.isNotBlank()
+                enabled = title.isNotBlank(),
+                isLoading = isLoading
             ) {
                 Text(strings.postBtn)
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+        dismissButton = { WeAppTextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }

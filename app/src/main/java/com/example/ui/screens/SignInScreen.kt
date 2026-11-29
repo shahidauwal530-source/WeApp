@@ -47,6 +47,10 @@ import com.example.data.LocalCredentialAuthenticator
 import com.example.data.PrivateUser
 import com.example.data.SavedAccountRecord
 import com.example.localization.AppStrings
+import com.example.ui.components.WeAppButton
+import com.example.ui.components.WeAppIconButton
+import com.example.ui.components.WeAppOutlinedButton
+import com.example.ui.components.WeAppTextButton
 import com.example.ui.theme.*
 
 @Composable
@@ -406,7 +410,7 @@ fun SignInScreen(
                             placeholder = { Text("Enter your WeApp password") },
                             leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
                             trailingIcon = {
-                                IconButton(
+                                WeAppIconButton(
                                     onClick = { signInPasswordVisible = !signInPasswordVisible },
                                     modifier = Modifier.testTag("signin_password_visibility")
                                 ) {
@@ -435,7 +439,7 @@ fun SignInScreen(
                             horizontalArrangement = Arrangement.Start
                         ) {
                             if (!usePhoneSignIn) {
-                                TextButton(
+                                WeAppTextButton(
                                     onClick = {
                                         usePhoneSignIn = true
                                         errorMessage = null
@@ -453,7 +457,7 @@ fun SignInScreen(
                                     )
                                 }
                             } else {
-                                TextButton(
+                                WeAppTextButton(
                                     onClick = {
                                         usePhoneSignIn = false
                                         errorMessage = null
@@ -514,9 +518,10 @@ fun SignInScreen(
                     }
                 }
 
-                Button(
+                WeAppButton(
                     onClick = ::signInWithCredentials,
                     enabled = !isAnyLoading,
+                    isLoading = isCredentialsLoading,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = WePurple,
                         contentColor = Color.White,
@@ -529,19 +534,11 @@ fun SignInScreen(
                         .height(52.dp)
                         .testTag("inline_signin_button")
                 ) {
-                    if (isCredentialsLoading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(22.dp),
-                            color = Color.White,
-                            strokeWidth = 2.5.dp
-                        )
-                    } else {
-                        Text(
-                            text = "Sign In",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                    Text(
+                        text = "Sign In",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))
@@ -594,9 +591,12 @@ fun SignInScreen(
                         }
                     }
 
-                    Button(
+                    WeAppButton(
                         onClick = ::signInWithGoogle,
                         enabled = !isAnyLoading,
+                        isLoading = isGoogleLoading,
+                        autoTapLoading = false,
+                        spinnerColor = WePurple,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(52.dp)
@@ -610,34 +610,26 @@ fun SignInScreen(
                         ),
                         elevation = ButtonDefaults.buttonElevation(defaultElevation = 4.dp)
                     ) {
-                        if (isGoogleLoading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(22.dp),
-                                color = WePurple,
-                                strokeWidth = 2.5.dp
-                            )
-                        } else {
-                            Surface(
-                                shape = CircleShape,
-                                color = Color(0xFFF3F4F6),
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = "G",
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 16.sp,
-                                        color = WeBlue
-                                    )
-                                }
+                        Surface(
+                            shape = CircleShape,
+                            color = Color(0xFFF3F4F6),
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "G",
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 16.sp,
+                                    color = WeBlue
+                                )
                             }
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                text = strings.signInWithGoogle,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
                         }
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = strings.signInWithGoogle,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
 
                     Row(
@@ -645,9 +637,10 @@ fun SignInScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Button(
+                        WeAppButton(
                             onClick = ::signInWithCredentials,
                             enabled = !isAnyLoading,
+                            isLoading = isCredentialsLoading,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = WePurple,
                                 contentColor = Color.White
@@ -663,7 +656,7 @@ fun SignInScreen(
                             Text("Sign In", fontWeight = FontWeight.Bold)
                         }
 
-                        OutlinedButton(
+                        WeAppOutlinedButton(
                             onClick = {
                                 onNavigateToSignUp(
                                     if (!usePhoneSignIn) signInIdentifier.trim() else "",

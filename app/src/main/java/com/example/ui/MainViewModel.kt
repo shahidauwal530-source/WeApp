@@ -38,8 +38,31 @@ class MainViewModel(
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
+    private val _loadingActions = MutableStateFlow<Set<String>>(emptySet())
+    val loadingActions: StateFlow<Set<String>> = _loadingActions.asStateFlow()
+
     private val _isSubmitting = MutableStateFlow(false)
     val isSubmitting: StateFlow<Boolean> = _isSubmitting.asStateFlow()
+
+    private val _cloudConnectPromptCounter = MutableStateFlow(0)
+    val cloudConnectPromptCounter: StateFlow<Int> = _cloudConnectPromptCounter.asStateFlow()
+
+    val isCloudConnected: Boolean get() = repository != null
+
+    private fun beginAction(actionKey: String) {
+        _loadingActions.update { it + actionKey }
+        _isSubmitting.value = true
+    }
+
+    private fun endAction(actionKey: String) {
+        _loadingActions.update { it - actionKey }
+        _isSubmitting.value = _loadingActions.value.isNotEmpty()
+    }
+
+    private fun notifyCloudRequired() {
+        _statusBanner.value = "Connect Google to save & sync this data to Firebase."
+        _cloudConnectPromptCounter.value += 1
+    }
 
     private fun <T> Flow<T>.toUiStateFlow(tagLabel: String): StateFlow<UiState<T>> =
         map<T, UiState<T>> { UiState.Success(it) }
@@ -215,24 +238,32 @@ class MainViewModel(
         }
     }
 
-    private fun launchMutation(successMessage: String? = null, block: suspend (WeAppRepository) -> Result<Unit>) {
+    private fun launchMutation(
+        actionKey: String,
+        successMessage: String? = null,
+        block: suspend (WeAppRepository) -> Result<Unit>
+    ) {
         val repo = repository
         if (repo == null) {
-            _statusBanner.value = "Sign in with Google to sync cloud actions."
+            notifyCloudRequired()
             return
         }
+        if (actionKey in _loadingActions.value) return
         viewModelScope.launch {
-            _isSubmitting.value = true
-            val result = block(repo)
-            _isSubmitting.value = false
-            result.fold(
-                onSuccess = {
-                    if (successMessage != null) _statusBanner.value = successMessage
-                },
-                onFailure = { error ->
-                    _statusBanner.value = error.localizedMessage ?: "Action failed"
-                }
-            )
+            beginAction(actionKey)
+            try {
+                val result = block(repo)
+                result.fold(
+                    onSuccess = {
+                        if (successMessage != null) _statusBanner.value = successMessage
+                    },
+                    onFailure = { error ->
+                        _statusBanner.value = error.localizedMessage ?: "Action failed"
+                    }
+                )
+            } finally {
+                endAction(actionKey)
+            }
         }
     }
 
@@ -259,25 +290,32 @@ class MainViewModel(
         emailVerified: Boolean = false,
         onError: (String) -> Unit = {}
     ) {
-        val repo = repository ?: return
+        val repo = repository
+        if (repo == null) {
+            notifyCloudRequired()
+            return
+        }
         viewModelScope.launch {
-            _isSubmitting.value = true
-            val result = repo.createUserProfile(
-                username, displayName, email, phone, country, state, city, bio,
-                dateOfBirth, gender, photoUrl, themeMode, language,
-                passwordHash, passwordSalt, passwordLockEnabled, emailVerified
-            )
-            _isSubmitting.value = false
-            result.fold(
-                onSuccess = {
-                    _statusBanner.value = "Welcome to WeApp! +100 Coins awarded"
-                },
-                onFailure = { error ->
-                    val msg = error.localizedMessage ?: "Failed to create account"
-                    _statusBanner.value = msg
-                    onError(msg)
-                }
-            )
+            beginAction(ACTION_COMPLETE_PROFILE)
+            try {
+                val result = repo.createUserProfile(
+                    username, displayName, email, phone, country, state, city, bio,
+                    dateOfBirth, gender, photoUrl, themeMode, language,
+                    passwordHash, passwordSalt, passwordLockEnabled, emailVerified
+                )
+                result.fold(
+                    onSuccess = {
+                        _statusBanner.value = "Welcome to WeApp! Account synced to Firebase (+100 Coins)"
+                    },
+                    onFailure = { error ->
+                        val msg = error.localizedMessage ?: "Failed to create account"
+                        _statusBanner.value = msg
+                        onError(msg)
+                    }
+                )
+            } finally {
+                endAction(ACTION_COMPLETE_PROFILE)
+            }
         }
     }
 
@@ -301,52 +339,66 @@ class MainViewModel(
         emailVerified: Boolean? = null,
         onDone: () -> Unit = {}
     ) {
-        val repo = repository ?: return
+        val repo = repository
+        if (repo == null) {
+            notifyCloudRequired()
+            return
+        }
         viewModelScope.launch {
-            _isSubmitting.value = true
-            val res = repo.updateAccountDetails(
-                displayName = displayName,
-                username = username,
-                email = email,
-                phone = phone,
-                dateOfBirth = dateOfBirth,
-                gender = gender,
-                country = country,
-                state = state,
-                city = city,
-                bio = bio,
-                website = website,
-                work = work,
-                education = education,
-                relationshipStatus = relationshipStatus,
-                photoUrl = photoUrl,
-                coverPhotoUrl = coverPhotoUrl,
-                emailVerified = emailVerified
-            )
-            _isSubmitting.value = false
-            res.fold(
-                onSuccess = {
-                    _statusBanner.value = "Account settings saved"
-                    onDone()
-                },
-                onFailure = { e -> _statusBanner.value = e.localizedMessage ?: "Failed to save" }
-            )
+            beginAction(ACTION_SAVE_ACCOUNT)
+            try {
+                val res = repo.updateAccountDetails(
+                    displayName = displayName,
+                    username = username,
+                    email = email,
+                    phone = phone,
+                    dateOfBirth = dateOfBirth,
+                    gender = gender,
+                    country = country,
+                    state = state,
+                    city = city,
+                    bio = bio,
+                    website = website,
+                    work = work,
+                    education = education,
+                    relationshipStatus = relationshipStatus,
+                    photoUrl = photoUrl,
+                    coverPhotoUrl = coverPhotoUrl,
+                    emailVerified = emailVerified
+                )
+                res.fold(
+                    onSuccess = {
+                        _statusBanner.value = "Account settings saved to Firebase"
+                        onDone()
+                    },
+                    onFailure = { e -> _statusBanner.value = e.localizedMessage ?: "Failed to save" }
+                )
+            } finally {
+                endAction(ACTION_SAVE_ACCOUNT)
+            }
         }
     }
 
     fun markEmailVerified(email: String, onDone: () -> Unit = {}) {
-        val repo = repository ?: return
+        val repo = repository
+        if (repo == null) {
+            notifyCloudRequired()
+            return
+        }
         viewModelScope.launch {
-            _isSubmitting.value = true
-            val res = repo.markEmailVerified(email)
-            _isSubmitting.value = false
-            res.fold(
-                onSuccess = {
-                    _statusBanner.value = "Email verified & saved to your account!"
-                    onDone()
-                },
-                onFailure = { e -> _statusBanner.value = e.localizedMessage ?: "Failed to update verification status" }
-            )
+            beginAction(ACTION_VERIFY_EMAIL)
+            try {
+                val res = repo.markEmailVerified(email)
+                res.fold(
+                    onSuccess = {
+                        _statusBanner.value = "Email verified & saved to Firebase!"
+                        onDone()
+                    },
+                    onFailure = { e -> _statusBanner.value = e.localizedMessage ?: "Failed to update verification status" }
+                )
+            } finally {
+                endAction(ACTION_VERIFY_EMAIL)
+            }
         }
     }
 
@@ -360,12 +412,32 @@ class MainViewModel(
         privacyBirthday: String,
         searchableByEmail: Boolean,
         searchableByPhone: Boolean,
-        searchableByUsername: Boolean
-    ) = launchMutation("Privacy settings saved") { repo ->
-        repo.updatePrivacySettings(
-            privacyPosts, privacyFollow, privacyMessage, privacyFriends, privacyTag,
-            privacyContact, privacyBirthday, searchableByEmail, searchableByPhone, searchableByUsername
-        )
+        searchableByUsername: Boolean,
+        onDone: () -> Unit = {}
+    ) {
+        val repo = repository
+        if (repo == null) {
+            notifyCloudRequired()
+            return
+        }
+        viewModelScope.launch {
+            beginAction(ACTION_SAVE_PRIVACY)
+            try {
+                val res = repo.updatePrivacySettings(
+                    privacyPosts, privacyFollow, privacyMessage, privacyFriends, privacyTag,
+                    privacyContact, privacyBirthday, searchableByEmail, searchableByPhone, searchableByUsername
+                )
+                res.fold(
+                    onSuccess = {
+                        _statusBanner.value = "Privacy settings saved to Firebase"
+                        onDone()
+                    },
+                    onFailure = { e -> _statusBanner.value = e.localizedMessage ?: "Failed to save privacy settings" }
+                )
+            } finally {
+                endAction(ACTION_SAVE_PRIVACY)
+            }
+        }
     }
 
     fun updateNotificationSettings(
@@ -379,19 +451,39 @@ class MainViewModel(
         notifPush: Boolean,
         notifSound: Boolean,
         notifVibration: Boolean,
-        notifEmail: Boolean
-    ) = launchMutation("Notification preferences updated") { repo ->
-        repo.updateNotificationSettings(
-            notifLikes, notifComments, notifFollows, notifMessages, notifChallenges,
-            notifLive, notifFriendRequests, notifPush, notifSound, notifVibration, notifEmail
-        )
+        notifEmail: Boolean,
+        onDone: () -> Unit = {}
+    ) {
+        val repo = repository
+        if (repo == null) {
+            notifyCloudRequired()
+            return
+        }
+        viewModelScope.launch {
+            beginAction(ACTION_SAVE_NOTIFICATIONS)
+            try {
+                val res = repo.updateNotificationSettings(
+                    notifLikes, notifComments, notifFollows, notifMessages, notifChallenges,
+                    notifLive, notifFriendRequests, notifPush, notifSound, notifVibration, notifEmail
+                )
+                res.fold(
+                    onSuccess = {
+                        _statusBanner.value = "Notification preferences saved to Firebase"
+                        onDone()
+                    },
+                    onFailure = { e -> _statusBanner.value = e.localizedMessage ?: "Failed to save notification settings" }
+                )
+            } finally {
+                endAction(ACTION_SAVE_NOTIFICATIONS)
+            }
+        }
     }
 
     fun updateSecuritySettings(
         twoFactorEnabled: Boolean,
         loginAlertsEnabled: Boolean,
         passwordLockEnabled: Boolean = false
-    ) = launchMutation("Security preferences updated") { repo ->
+    ) = launchMutation(ACTION_SAVE_SECURITY, "Security preferences saved to Firebase") { repo ->
         repo.updateSecuritySettings(twoFactorEnabled, loginAlertsEnabled, passwordLockEnabled)
     }
 
@@ -402,25 +494,32 @@ class MainViewModel(
         bypassCurrentCheck: Boolean = false,
         onDone: () -> Unit = {}
     ) {
-        val repo = repository ?: return
+        val repo = repository
+        if (repo == null) {
+            notifyCloudRequired()
+            return
+        }
         viewModelScope.launch {
-            _isSubmitting.value = true
-            val res = repo.updateAccountPassword(
-                currentPassword = currentPassword,
-                newPassword = newPassword,
-                confirmPassword = confirmPassword,
-                bypassCurrentCheck = bypassCurrentCheck
-            )
-            _isSubmitting.value = false
-            res.fold(
-                onSuccess = {
-                    _statusBanner.value = "Password updated securely in database"
-                    onDone()
-                },
-                onFailure = { e ->
-                    _statusBanner.value = e.localizedMessage ?: "Failed to update password"
-                }
-            )
+            beginAction(ACTION_UPDATE_PASSWORD)
+            try {
+                val res = repo.updateAccountPassword(
+                    currentPassword = currentPassword,
+                    newPassword = newPassword,
+                    confirmPassword = confirmPassword,
+                    bypassCurrentCheck = bypassCurrentCheck
+                )
+                res.fold(
+                    onSuccess = {
+                        _statusBanner.value = "Password updated securely in Firebase"
+                        onDone()
+                    },
+                    onFailure = { e ->
+                        _statusBanner.value = e.localizedMessage ?: "Failed to update password"
+                    }
+                )
+            } finally {
+                endAction(ACTION_UPDATE_PASSWORD)
+            }
         }
     }
 
@@ -432,9 +531,13 @@ class MainViewModel(
         autoPlayVideos: Boolean,
         showFewerAds: Boolean
     ) {
-        val repo = repository ?: return
-        viewModelScope.launch {
-            repo.updateAppearanceAndAdsSettings(
+        val repo = repository
+        if (repo == null) {
+            notifyCloudRequired()
+            return
+        }
+        launchMutation(ACTION_SAVE_APPEARANCE) { r ->
+            r.updateAppearanceAndAdsSettings(
                 themeMode, fontSize, language, dataSaver, autoPlayVideos, showFewerAds
             )
         }
@@ -445,117 +548,123 @@ class MainViewModel(
         viewModelScope.launch { repo.registerCurrentSession(city, countryName) }
     }
 
-    fun revokeOtherSessions() = launchMutation("Logged out of other active devices") { repo ->
+    fun revokeOtherSessions() = launchMutation(ACTION_REVOKE_SESSIONS, "Logged out of other active devices") { repo ->
         repo.revokeOtherSessions()
     }
 
     fun deactivateAccount(onDone: () -> Unit) {
         val repo = repository
         if (repo == null) {
-            onDone()
+            notifyCloudRequired()
             return
         }
         viewModelScope.launch {
-            _isSubmitting.value = true
-            val res = repo.deactivateAccount()
-            _isSubmitting.value = false
-            res.fold(
-                onSuccess = {
-                    _statusBanner.value = "Account deactivated temporarily"
-                    onDone()
-                },
-                onFailure = { e -> _statusBanner.value = e.localizedMessage ?: "Failed to deactivate" }
-            )
+            beginAction(ACTION_DEACTIVATE_ACCOUNT)
+            try {
+                val res = repo.deactivateAccount()
+                res.fold(
+                    onSuccess = {
+                        _statusBanner.value = "Account deactivated temporarily"
+                        onDone()
+                    },
+                    onFailure = { e -> _statusBanner.value = e.localizedMessage ?: "Failed to deactivate" }
+                )
+            } finally {
+                endAction(ACTION_DEACTIVATE_ACCOUNT)
+            }
         }
     }
 
     fun deleteAccountData(onDone: () -> Unit) {
         val repo = repository
         if (repo == null) {
-            onDone()
+            notifyCloudRequired()
             return
         }
         viewModelScope.launch {
-            _isSubmitting.value = true
-            val res = repo.deleteAccountData()
-            _isSubmitting.value = false
-            res.fold(
-                onSuccess = {
-                    _statusBanner.value = "Account data deleted permanently"
-                    onDone()
-                },
-                onFailure = { e -> _statusBanner.value = e.localizedMessage ?: "Failed to delete account" }
-            )
+            beginAction(ACTION_DELETE_ACCOUNT)
+            try {
+                val res = repo.deleteAccountData()
+                res.fold(
+                    onSuccess = {
+                        _statusBanner.value = "Account data deleted permanently"
+                        onDone()
+                    },
+                    onFailure = { e -> _statusBanner.value = e.localizedMessage ?: "Failed to delete account" }
+                )
+            } finally {
+                endAction(ACTION_DELETE_ACCOUNT)
+            }
         }
     }
 
     fun exportUserData(user: PrivateUser, onExportReady: (String) -> Unit) {
         val repo = repository
         if (repo == null) {
-            onExportReady("{}")
+            notifyCloudRequired()
             return
         }
         viewModelScope.launch {
-            _isSubmitting.value = true
+            beginAction(ACTION_EXPORT_DATA)
             try {
                 val json = repo.buildUserDataExportJson(user)
-                _isSubmitting.value = false
                 onExportReady(json)
             } catch (e: Exception) {
-                _isSubmitting.value = false
                 _statusBanner.value = e.localizedMessage ?: "Export failed"
+            } finally {
+                endAction(ACTION_EXPORT_DATA)
             }
         }
     }
 
     fun setSafetyEntry(targetUserId: String, targetName: String, listType: String) =
-        launchMutation("Updated $listType list for $targetName") { repo ->
+        launchMutation("safety_$targetUserId", "Updated $listType list for $targetName") { repo ->
             repo.setSafetyEntry(targetUserId, targetName, listType)
         }
 
     fun removeSafetyEntry(targetUserId: String, targetName: String) =
-        launchMutation("Removed $targetName from safety list") { repo ->
+        launchMutation("safety_$targetUserId", "Removed $targetName from safety list") { repo ->
             repo.removeSafetyEntry(targetUserId)
         }
 
-    fun hidePost(postId: String) = launchMutation("Post hidden from your feed") { repo ->
+    fun hidePost(postId: String) = launchMutation("hide_post_$postId", "Post hidden from your feed") { repo ->
         repo.hidePost(postId)
     }
 
     fun submitReport(targetType: String, targetId: String, reason: String, details: String) =
-        launchMutation("Report submitted ($reason). Thank you for keeping WeApp safe.") { repo ->
+        launchMutation("report_$targetId", "Report submitted ($reason). Thank you for keeping WeApp safe.") { repo ->
             repo.submitReport(targetType, targetId, reason, details)
         }
 
-    fun markAllNotificationsRead() {
-        val repo = repository ?: return
-        viewModelScope.launch { repo.markAllNotificationsRead() }
-    }
+    fun markAllNotificationsRead() =
+        launchMutation(ACTION_MARK_ALL_READ, "All notifications marked read") { repo ->
+            repo.markAllNotificationsRead()
+        }
 
     fun createStory(user: PrivateUser, caption: String, accentStyle: String) =
-        launchMutation("Story posted!") { repo ->
+        launchMutation(ACTION_CREATE_STORY, "Story posted to Firebase!") { repo ->
             repo.createStory(user, caption, accentStyle)
         }
 
     fun createPost(user: PrivateUser, content: String, category: String) =
-        launchMutation("Post published! +10 Coins") { repo ->
+        launchMutation(ACTION_CREATE_POST, "Post published! +10 Coins") { repo ->
             repo.createPost(user, content, category)
         }
 
     fun toggleLikePost(postId: String) {
         val liked = postId in likedPostIds.value
-        launchMutation { repo -> repo.toggleLikePost(postId, liked) }
+        launchMutation("like_post_$postId") { repo -> repo.toggleLikePost(postId, liked) }
     }
 
     fun addPostComment(postId: String, authorName: String, text: String) =
-        launchMutation { repo -> repo.addPostComment(postId, authorName, text) }
+        launchMutation("comment_post_$postId") { repo -> repo.addPostComment(postId, authorName, text) }
 
     fun sharePost(postId: String) =
-        launchMutation { repo -> repo.sharePost(postId) }
+        launchMutation("share_post_$postId") { repo -> repo.sharePost(postId) }
 
     fun toggleFollow(targetUserId: String, targetName: String) {
         val following = targetUserId in followingIds.value
-        launchMutation { repo -> repo.toggleFollowUser(targetUserId, targetName, following) }
+        launchMutation("follow_$targetUserId") { repo -> repo.toggleFollowUser(targetUserId, targetName, following) }
     }
 
     fun createVideoReel(
@@ -565,20 +674,20 @@ class MainViewModel(
         category: String,
         durationLabel: String,
         accentTheme: String
-    ) = launchMutation("Reel uploaded! +15 Coins") { repo ->
+    ) = launchMutation(ACTION_CREATE_VIDEO, "Reel uploaded to Firebase! +15 Coins") { repo ->
         repo.createVideoReel(user, title, caption, category, durationLabel, accentTheme)
     }
 
     fun toggleLikeVideo(videoId: String) {
         val liked = videoId in likedVideoIds.value
-        launchMutation { repo -> repo.toggleLikeVideo(videoId, liked) }
+        launchMutation("like_video_$videoId") { repo -> repo.toggleLikeVideo(videoId, liked) }
     }
 
     fun addVideoComment(videoId: String, authorName: String, text: String) =
-        launchMutation { repo -> repo.addVideoComment(videoId, authorName, text) }
+        launchMutation("comment_video_$videoId") { repo -> repo.addVideoComment(videoId, authorName, text) }
 
     fun shareVideo(videoId: String) =
-        launchMutation { repo -> repo.shareVideo(videoId) }
+        launchMutation("share_video_$videoId") { repo -> repo.shareVideo(videoId) }
 
     fun createGameChallenge(
         user: PrivateUser,
@@ -586,51 +695,60 @@ class MainViewModel(
         mode: String,
         note: String,
         stakeCoins: Long
-    ) = launchMutation("$mode created for $gameName!") { repo ->
+    ) = launchMutation(ACTION_CREATE_CHALLENGE, "$mode created for $gameName!") { repo ->
         repo.createGameChallenge(user, gameName, mode, note, stakeCoins)
     }
 
     fun acceptChallenge(challengeId: String, myName: String) =
-        launchMutation("Challenge accepted!") { repo ->
+        launchMutation("accept_challenge_$challengeId", "Challenge accepted!") { repo ->
             repo.acceptGameChallenge(challengeId, myName)
         }
 
     fun completeChallenge(challengeId: String) =
-        launchMutation("Match completed! +50 Coins & +25 Rank Points") { repo ->
+        launchMutation("complete_challenge_$challengeId", "Match completed! +50 Coins & +25 Rank Points") { repo ->
             repo.completeGameChallenge(challengeId)
         }
 
     fun startChatWith(myName: String, peerId: String, peerName: String, onReady: (String) -> Unit) {
-        val repo = repository ?: return
+        val repo = repository
+        if (repo == null) {
+            notifyCloudRequired()
+            return
+        }
+        val key = "start_chat_$peerId"
+        if (key in _loadingActions.value) return
         viewModelScope.launch {
-            _isSubmitting.value = true
-            val res = repo.startOrGetChat(myName, peerId, peerName)
-            _isSubmitting.value = false
-            res.fold(
-                onSuccess = { chatId ->
-                    _activeChatId.value = chatId
-                    onReady(chatId)
-                },
-                onFailure = { err ->
-                    _statusBanner.value = err.localizedMessage ?: "Unable to start chat"
-                }
-            )
+            beginAction(key)
+            try {
+                val res = repo.startOrGetChat(myName, peerId, peerName)
+                res.fold(
+                    onSuccess = { chatId ->
+                        _activeChatId.value = chatId
+                        onReady(chatId)
+                    },
+                    onFailure = { err ->
+                        _statusBanner.value = err.localizedMessage ?: "Unable to start chat"
+                    }
+                )
+            } finally {
+                endAction(key)
+            }
         }
     }
 
     fun sendChatMessage(chatId: String, participantIds: List<String>, senderName: String, text: String) =
-        launchMutation { repo -> repo.sendChatMessage(chatId, participantIds, senderName, text) }
+        launchMutation(ACTION_SEND_CHAT) { repo -> repo.sendChatMessage(chatId, participantIds, senderName, text) }
 
     fun setTyping(chatId: String, typing: Boolean) {
         val repo = repository ?: return
         viewModelScope.launch { repo.setTypingStatus(chatId, typing) }
     }
 
-    fun claimDailyBonus() = launchMutation("Claimed +25 Daily WeCoins!") { repo ->
+    fun claimDailyBonus() = launchMutation(ACTION_CLAIM_DAILY, "Claimed +25 Daily WeCoins!") { repo ->
         repo.claimDailyCoins()
     }
 
-    fun upgradePlan(plan: SubscriptionPlan) = launchMutation("Upgraded to ${plan.code}!") { repo ->
+    fun upgradePlan(plan: SubscriptionPlan) = launchMutation("upgrade_${plan.code}", "Upgraded to ${plan.code}!") { repo ->
         repo.upgradeSubscription(plan)
     }
 
@@ -640,37 +758,68 @@ class MainViewModel(
         description: String,
         category: String,
         priceNgn: Long
-    ) = launchMutation("Item listed on Marketplace!") { repo ->
+    ) = launchMutation(ACTION_CREATE_LISTING, "Item listed on Marketplace!") { repo ->
         repo.createMarketplaceListing(user, title, description, category, priceNgn)
     }
 
-    fun markListingSold(itemId: String) = launchMutation("Marked as sold!") { repo ->
+    fun markListingSold(itemId: String) = launchMutation("mark_sold_$itemId", "Marked as sold!") { repo ->
         repo.markListingSold(itemId)
     }
 
     fun createAndJoinLiveRoom(user: PrivateUser, title: String, topic: String) {
-        val repo = repository ?: return
+        val repo = repository
+        if (repo == null) {
+            notifyCloudRequired()
+            return
+        }
+        if (ACTION_CREATE_LIVE in _loadingActions.value) return
         viewModelScope.launch {
-            _isSubmitting.value = true
-            val res = repo.createLiveRoom(user, title, topic)
-            _isSubmitting.value = false
-            res.fold(
-                onSuccess = { roomId -> _activeLiveRoomId.value = roomId },
-                onFailure = { err -> _statusBanner.value = err.localizedMessage ?: "Failed to go live" }
-            )
+            beginAction(ACTION_CREATE_LIVE)
+            try {
+                val res = repo.createLiveRoom(user, title, topic)
+                res.fold(
+                    onSuccess = { roomId -> _activeLiveRoomId.value = roomId },
+                    onFailure = { err -> _statusBanner.value = err.localizedMessage ?: "Failed to go live" }
+                )
+            } finally {
+                endAction(ACTION_CREATE_LIVE)
+            }
         }
     }
 
     fun sendLiveMessage(roomId: String, senderName: String, text: String) =
-        launchMutation { repo -> repo.sendLiveMessage(roomId, senderName, text) }
+        launchMutation(ACTION_SEND_LIVE) { repo -> repo.sendLiveMessage(roomId, senderName, text) }
 
-    fun endLiveRoom(roomId: String) = launchMutation("Live stream ended") { repo ->
+    fun endLiveRoom(roomId: String) = launchMutation("end_live_$roomId", "Live stream ended") { repo ->
         _activeLiveRoomId.value = null
         repo.endLiveRoom(roomId)
     }
 
-    private companion object {
-        const val TAG = "MainViewModel"
-        const val STOP_TIMEOUT_MILLIS = 5000L
+    companion object {
+        private const val TAG = "MainViewModel"
+        private const val STOP_TIMEOUT_MILLIS = 5000L
+
+        const val ACTION_COMPLETE_PROFILE = "complete_profile"
+        const val ACTION_SAVE_ACCOUNT = "save_account"
+        const val ACTION_VERIFY_EMAIL = "verify_email"
+        const val ACTION_SAVE_PRIVACY = "save_privacy"
+        const val ACTION_SAVE_NOTIFICATIONS = "save_notifications"
+        const val ACTION_SAVE_SECURITY = "save_security"
+        const val ACTION_UPDATE_PASSWORD = "update_password"
+        const val ACTION_SAVE_APPEARANCE = "save_appearance"
+        const val ACTION_REVOKE_SESSIONS = "revoke_sessions"
+        const val ACTION_DEACTIVATE_ACCOUNT = "deactivate_account"
+        const val ACTION_DELETE_ACCOUNT = "delete_account"
+        const val ACTION_EXPORT_DATA = "export_data"
+        const val ACTION_MARK_ALL_READ = "mark_all_read"
+        const val ACTION_CREATE_STORY = "create_story"
+        const val ACTION_CREATE_POST = "create_post"
+        const val ACTION_CREATE_VIDEO = "create_video"
+        const val ACTION_CREATE_CHALLENGE = "create_challenge"
+        const val ACTION_SEND_CHAT = "send_chat"
+        const val ACTION_CLAIM_DAILY = "claim_daily"
+        const val ACTION_CREATE_LISTING = "create_listing"
+        const val ACTION_CREATE_LIVE = "create_live"
+        const val ACTION_SEND_LIVE = "send_live"
     }
 }

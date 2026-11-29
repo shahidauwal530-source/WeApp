@@ -1,8 +1,15 @@
 package com.example.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -11,14 +18,17 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -26,13 +36,45 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
 import com.example.localization.AppStrings
 import com.example.ui.theme.*
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 enum class MainTab {
     HOME, VIDEO, GAME, CHAT, PROFILE
+}
+
+@Composable
+internal fun rememberButtonTapLoader(
+    isLoading: Boolean,
+    autoTapLoading: Boolean,
+    onClick: () -> Unit
+): Pair<Boolean, () -> Unit> {
+    val scope = rememberCoroutineScope()
+    var tapLoading by remember { mutableStateOf(false) }
+    val latestOnClick by rememberUpdatedState(onClick)
+    val effectiveLoading = isLoading || tapLoading
+
+    val trigger: () -> Unit = {
+        if (!effectiveLoading) {
+            if (autoTapLoading) {
+                scope.launch {
+                    tapLoading = true
+                    try {
+                        delay(150L)
+                    } finally {
+                        tapLoading = false
+                    }
+                    latestOnClick()
+                }
+            } else {
+                latestOnClick()
+            }
+        }
+    }
+    return effectiveLoading to trigger
 }
 
 @Composable
@@ -41,41 +83,362 @@ fun WeAppGradientButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    isLoading: Boolean = false,
+    autoTapLoading: Boolean = true,
     icon: ImageVector? = null,
     testTag: String = ""
 ) {
+    val (effectiveLoading, handleClick) = rememberButtonTapLoader(
+        isLoading = isLoading,
+        autoTapLoading = autoTapLoading,
+        onClick = onClick
+    )
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed && enabled && !effectiveLoading) 0.97f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "gradient_btn_scale"
+    )
+    val active = enabled && !effectiveLoading
     val brush = if (enabled) WeBrandGradient else Brush.linearGradient(
-        listOf(Color.Gray.copy(alpha = 0.4f), Color.Gray.copy(alpha = 0.4f))
+        listOf(Color.Gray.copy(alpha = 0.42f), Color.Gray.copy(alpha = 0.42f))
     )
     Box(
         modifier = modifier
+            .scale(scale)
             .then(if (testTag.isNotEmpty()) Modifier.testTag(testTag) else Modifier)
             .heightIn(min = 48.dp)
+            .shadow(if (enabled) 6.dp else 0.dp, RoundedCornerShape(16.dp), ambientColor = WePurple, spotColor = WeBlue)
             .clip(RoundedCornerShape(16.dp))
             .background(brush)
-            .clickable(enabled = enabled, onClick = onClick)
+            .border(
+                width = 1.dp,
+                color = if (enabled) Color.White.copy(alpha = 0.22f) else Color.Transparent,
+                shape = RoundedCornerShape(16.dp)
+            )
+            .clickable(
+                enabled = active,
+                interactionSource = interactionSource,
+                indication = LocalIndicationOrNull(),
+                onClick = handleClick
+            )
             .padding(horizontal = 20.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(18.dp)
+        if (effectiveLoading) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    color = Color.White,
+                    strokeWidth = 2.2.dp
+                )
+                if (text.isNotBlank() && text != "...") {
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White.copy(alpha = 0.9f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        } else {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (icon != null) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelLarge,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+        }
+    }
+}
+
+@Composable
+private fun LocalIndicationOrNull() = ripple()
+
+@Composable
+fun WeAppButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    isLoading: Boolean = false,
+    autoTapLoading: Boolean = true,
+    shape: Shape = RoundedCornerShape(14.dp),
+    colors: ButtonColors = ButtonDefaults.buttonColors(containerColor = WePurple, contentColor = Color.White),
+    elevation: ButtonElevation? = ButtonDefaults.buttonElevation(defaultElevation = 3.dp),
+    contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
+    spinnerColor: Color = Color.White,
+    content: @Composable RowScope.() -> Unit
+) {
+    val (effectiveLoading, handleClick) = rememberButtonTapLoader(isLoading, autoTapLoading, onClick)
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed && enabled && !effectiveLoading) 0.97f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "button_scale"
+    )
+    Button(
+        onClick = handleClick,
+        enabled = enabled && !effectiveLoading,
+        shape = shape,
+        colors = colors,
+        elevation = elevation,
+        contentPadding = contentPadding,
+        interactionSource = interactionSource,
+        modifier = modifier
+            .scale(scale)
+            .heightIn(min = 48.dp)
+    ) {
+        if (effectiveLoading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                color = spinnerColor,
+                strokeWidth = 2.2.dp
             )
+        } else {
+            content()
+        }
+    }
+}
+
+@Composable
+fun WeAppOutlinedButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    isLoading: Boolean = false,
+    autoTapLoading: Boolean = true,
+    shape: Shape = RoundedCornerShape(14.dp),
+    border: BorderStroke? = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    colors: ButtonColors = ButtonDefaults.outlinedButtonColors(),
+    contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
+    spinnerColor: Color = WePurpleLight,
+    content: @Composable RowScope.() -> Unit
+) {
+    val (effectiveLoading, handleClick) = rememberButtonTapLoader(isLoading, autoTapLoading, onClick)
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed && enabled && !effectiveLoading) 0.97f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "outlined_btn_scale"
+    )
+    OutlinedButton(
+        onClick = handleClick,
+        enabled = enabled && !effectiveLoading,
+        shape = shape,
+        border = border,
+        colors = colors,
+        contentPadding = contentPadding,
+        interactionSource = interactionSource,
+        modifier = modifier
+            .scale(scale)
+            .heightIn(min = 48.dp)
+    ) {
+        if (effectiveLoading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                color = spinnerColor,
+                strokeWidth = 2.dp
+            )
+        } else {
+            content()
+        }
+    }
+}
+
+@Composable
+fun WeAppTextButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    isLoading: Boolean = false,
+    autoTapLoading: Boolean = true,
+    colors: ButtonColors = ButtonDefaults.textButtonColors(),
+    contentPadding: PaddingValues = ButtonDefaults.TextButtonContentPadding,
+    spinnerColor: Color = WePurpleLight,
+    content: @Composable RowScope.() -> Unit
+) {
+    val (effectiveLoading, handleClick) = rememberButtonTapLoader(isLoading, autoTapLoading, onClick)
+    TextButton(
+        onClick = handleClick,
+        enabled = enabled && !effectiveLoading,
+        colors = colors,
+        contentPadding = contentPadding,
+        modifier = modifier.heightIn(min = 48.dp)
+    ) {
+        if (effectiveLoading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                color = spinnerColor,
+                strokeWidth = 2.dp
+            )
+        } else {
+            content()
+        }
+    }
+}
+
+@Composable
+fun WeAppIconButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    isLoading: Boolean = false,
+    autoTapLoading: Boolean = true,
+    spinnerColor: Color = WePurpleLight,
+    content: @Composable () -> Unit
+) {
+    val (effectiveLoading, handleClick) = rememberButtonTapLoader(isLoading, autoTapLoading, onClick)
+    IconButton(
+        onClick = handleClick,
+        enabled = enabled && !effectiveLoading,
+        modifier = modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+    ) {
+        if (effectiveLoading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                color = spinnerColor,
+                strokeWidth = 2.dp
+            )
+        } else {
+            content()
+        }
+    }
+}
+
+@Composable
+fun FirebaseCloudStatusCard(
+    isCloudConnected: Boolean,
+    isConnecting: Boolean,
+    onConnectClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    compactWhenConnected: Boolean = true
+) {
+    if (isCloudConnected) {
+        if (compactWhenConnected) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = WeEmerald.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, WeEmerald.copy(alpha = 0.4f)),
+                modifier = modifier
+                    .fillMaxWidth()
+                    .testTag("firebase_cloud_synced_badge")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CloudDone,
+                            contentDescription = null,
+                            tint = WeEmerald,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Firebase Cloud Database Live",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = WeEmerald,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Surface(
+                        color = WeEmerald.copy(alpha = 0.2f),
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Text(
+                            text = "SYNCED",
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = WeEmerald,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
+            }
+        }
+    } else {
+        Card(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = WeBlue.copy(alpha = 0.14f)),
+            border = BorderStroke(1.dp, WeBlueLight.copy(alpha = 0.45f)),
+            modifier = modifier
+                .fillMaxWidth()
+                .testTag("firebase_cloud_connect_card")
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(WeBrandGradient),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CloudUpload,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Connect to Firebase Cloud",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Sync your profile, posts, chats, wallet & leaderboard live to Firebase.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                WeAppGradientButton(
+                    text = if (isConnecting) "Connecting..." else "Connect Google & Sync Firebase",
+                    icon = Icons.Filled.Sync,
+                    isLoading = isConnecting,
+                    autoTapLoading = false,
+                    onClick = onConnectClick,
+                    testTag = "connect_firebase_cloud_button",
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
     }
 }
@@ -132,7 +495,7 @@ fun PlanBadge(plan: String) {
     Surface(
         color = bg.copy(alpha = 0.22f),
         shape = RoundedCornerShape(8.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, bg.copy(alpha = 0.6f))
+        border = BorderStroke(1.dp, bg.copy(alpha = 0.6f))
     ) {
         Text(
             text = label,
@@ -150,6 +513,7 @@ fun WeAppEmptyState(
     title: String,
     subtitle: String,
     actionLabel: String? = null,
+    isLoading: Boolean = false,
     onAction: (() -> Unit)? = null
 ) {
     Card(
@@ -158,7 +522,7 @@ fun WeAppEmptyState(
             .padding(vertical = 12.dp),
         shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     ) {
         Column(
             modifier = Modifier
@@ -171,7 +535,7 @@ fun WeAppEmptyState(
                 modifier = Modifier
                     .size(64.dp)
                     .clip(CircleShape)
-                    .background(WeBrandGradient.let { Brush.linearGradient(listOf(WePurple.copy(0.2f), WeBlue.copy(0.2f))) }),
+                    .background(Brush.linearGradient(listOf(WePurple.copy(0.2f), WeBlue.copy(0.2f)))),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -195,7 +559,7 @@ fun WeAppEmptyState(
             )
             if (actionLabel != null && onAction != null) {
                 Spacer(Modifier.height(4.dp))
-                WeAppGradientButton(text = actionLabel, onClick = onAction)
+                WeAppGradientButton(text = actionLabel, isLoading = isLoading, onClick = onAction)
             }
         }
     }
@@ -209,89 +573,106 @@ fun WeAppBottomBar(
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-        tonalElevation = 8.dp,
-        shadowElevation = 12.dp
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
+        tonalElevation = 10.dp,
+        shadowElevation = 16.dp
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceAround,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            BottomNavItem(
-                label = strings.tabHome,
-                selected = currentTab == MainTab.HOME,
-                selectedIcon = Icons.Filled.Home,
-                unselectedIcon = Icons.Outlined.Home,
-                testTag = "nav_home",
-                onClick = { onSelectTab(MainTab.HOME) }
-            )
-            BottomNavItem(
-                label = strings.tabVideo,
-                selected = currentTab == MainTab.VIDEO,
-                selectedIcon = Icons.Filled.PlayCircle,
-                unselectedIcon = Icons.Outlined.PlayCircle,
-                testTag = "nav_video",
-                onClick = { onSelectTab(MainTab.VIDEO) }
-            )
-
-            // Big Center + Game Button
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
+        Column(modifier = Modifier.fillMaxWidth()) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f))
+            Row(
                 modifier = Modifier
-                    .testTag("nav_game_center")
-                    .minimumInteractiveComponentSize()
-                    .clickable { onSelectTab(MainTab.GAME) }
-                    .padding(horizontal = 4.dp)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceAround,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
+                BottomNavItem(
+                    label = strings.tabHome,
+                    selected = currentTab == MainTab.HOME,
+                    selectedIcon = Icons.Filled.Home,
+                    unselectedIcon = Icons.Outlined.Home,
+                    testTag = "nav_home",
+                    onClick = { onSelectTab(MainTab.HOME) }
+                )
+                BottomNavItem(
+                    label = strings.tabVideo,
+                    selected = currentTab == MainTab.VIDEO,
+                    selectedIcon = Icons.Filled.PlayCircle,
+                    unselectedIcon = Icons.Outlined.PlayCircle,
+                    testTag = "nav_video",
+                    onClick = { onSelectTab(MainTab.VIDEO) }
+                )
+
+                // Big Center + Game Button
+                val (centerLoading, handleCenterClick) = rememberButtonTapLoader(
+                    isLoading = false,
+                    autoTapLoading = true,
+                    onClick = { onSelectTab(MainTab.GAME) }
+                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
-                        .size(52.dp)
-                        .shadow(8.dp, CircleShape)
-                        .clip(CircleShape)
-                        .background(WeBrandGradient)
-                        .border(
-                            width = if (currentTab == MainTab.GAME) 2.5.dp else 1.dp,
-                            color = if (currentTab == MainTab.GAME) WeCyan else Color.White.copy(alpha = 0.35f),
-                            shape = CircleShape
-                        ),
-                    contentAlignment = Alignment.Center
+                        .testTag("nav_game_center")
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(enabled = !centerLoading, onClick = handleCenterClick)
+                        .padding(horizontal = 4.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.SportsEsports,
-                        contentDescription = strings.tabGame,
-                        tint = Color.White,
-                        modifier = Modifier.size(26.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(52.dp)
+                            .shadow(10.dp, CircleShape, ambientColor = WePurple, spotColor = WeBlue)
+                            .clip(CircleShape)
+                            .background(WeBrandGradient)
+                            .border(
+                                width = if (currentTab == MainTab.GAME) 2.5.dp else 1.dp,
+                                color = if (currentTab == MainTab.GAME) WeCyan else Color.White.copy(alpha = 0.35f),
+                                shape = CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (centerLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                color = Color.White,
+                                strokeWidth = 2.2.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.SportsEsports,
+                                contentDescription = strings.tabGame,
+                                tint = Color.White,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = strings.tabGame,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (currentTab == MainTab.GAME) WePurpleLight else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (currentTab == MainTab.GAME) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1
                     )
                 }
-                Text(
-                    text = strings.tabGame,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (currentTab == MainTab.GAME) WePurpleLight else MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = if (currentTab == MainTab.GAME) FontWeight.Bold else FontWeight.Medium,
-                    maxLines = 1
+
+                BottomNavItem(
+                    label = strings.tabChat,
+                    selected = currentTab == MainTab.CHAT,
+                    selectedIcon = Icons.Filled.ChatBubble,
+                    unselectedIcon = Icons.Outlined.ChatBubbleOutline,
+                    testTag = "nav_chat",
+                    onClick = { onSelectTab(MainTab.CHAT) }
+                )
+                BottomNavItem(
+                    label = strings.tabProfile,
+                    selected = currentTab == MainTab.PROFILE,
+                    selectedIcon = Icons.Filled.Person,
+                    unselectedIcon = Icons.Outlined.Person,
+                    testTag = "nav_profile",
+                    onClick = { onSelectTab(MainTab.PROFILE) }
                 )
             }
-
-            BottomNavItem(
-                label = strings.tabChat,
-                selected = currentTab == MainTab.CHAT,
-                selectedIcon = Icons.Filled.ChatBubble,
-                unselectedIcon = Icons.Outlined.ChatBubbleOutline,
-                testTag = "nav_chat",
-                onClick = { onSelectTab(MainTab.CHAT) }
-            )
-            BottomNavItem(
-                label = strings.tabProfile,
-                selected = currentTab == MainTab.PROFILE,
-                selectedIcon = Icons.Filled.Person,
-                unselectedIcon = Icons.Outlined.Person,
-                testTag = "nav_profile",
-                onClick = { onSelectTab(MainTab.PROFILE) }
-            )
         }
     }
 }
@@ -305,21 +686,46 @@ private fun BottomNavItem(
     testTag: String,
     onClick: () -> Unit
 ) {
+    val (isLoading, handleClick) = rememberButtonTapLoader(
+        isLoading = false,
+        autoTapLoading = true,
+        onClick = onClick
+    )
+    val pillColor by animateColorAsState(
+        targetValue = if (selected) WePurple.copy(alpha = 0.18f) else Color.Transparent,
+        label = "nav_pill_color"
+    )
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .testTag(testTag)
             .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(enabled = !isLoading, onClick = handleClick)
+            .padding(horizontal = 6.dp, vertical = 4.dp)
     ) {
-        Icon(
-            imageVector = if (selected) selectedIcon else unselectedIcon,
-            contentDescription = label,
-            tint = if (selected) WePurpleLight else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(24.dp)
-        )
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(pillColor)
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            if (isLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    color = WePurpleLight,
+                    strokeWidth = 2.dp
+                )
+            } else {
+                Icon(
+                    imageVector = if (selected) selectedIcon else unselectedIcon,
+                    contentDescription = label,
+                    tint = if (selected) WePurpleLight else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
         Spacer(Modifier.height(2.dp))
         Text(
             text = label,
@@ -338,36 +744,44 @@ fun WeSecondaryTopBar(
     onBack: () -> Unit,
     actions: @Composable RowScope.() -> Unit = {}
 ) {
-    Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 4.dp) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 8.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
+        tonalElevation = 4.dp
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                IconButton(onClick = onBack, modifier = Modifier.testTag("secondary_back_button")) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back"
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    WeAppIconButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("secondary_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back"
+                        )
+                    }
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, content = actions)
             }
-            Row(verticalAlignment = Alignment.CenterVertically, content = actions)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
         }
     }
 }
-

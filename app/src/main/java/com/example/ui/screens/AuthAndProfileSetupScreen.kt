@@ -43,6 +43,9 @@ import com.example.security.PasswordSecurity
 import com.example.ui.components.EmailVerificationCard
 import com.example.ui.components.WeAppAvatar
 import com.example.ui.components.WeAppGradientButton
+import com.example.ui.components.WeAppIconButton
+import com.example.ui.components.WeAppOutlinedButton
+import com.example.ui.components.WeAppTextButton
 import com.example.ui.theme.*
 import com.google.firebase.auth.FirebaseUser
 import java.text.SimpleDateFormat
@@ -98,7 +101,7 @@ internal fun DobDatePickerDialog(
     DatePickerDialog(
         onDismissRequest = onDismiss,
         confirmButton = {
-            TextButton(
+            WeAppTextButton(
                 onClick = {
                     val millis = datePickerState.selectedDateMillis
                     if (millis != null) {
@@ -115,7 +118,7 @@ internal fun DobDatePickerDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            WeAppTextButton(onClick = onDismiss) {
                 Text("Cancel")
             }
         }
@@ -420,7 +423,7 @@ fun ProfileSetupScreen(
                     color = MaterialTheme.colorScheme.onBackground,
                     modifier = Modifier.weight(1f)
                 )
-                TextButton(onClick = onSignOut) {
+                WeAppTextButton(onClick = onSignOut) {
                     Text(strings.logoutLabel, color = WeRose)
                 }
             }
@@ -454,18 +457,19 @@ fun ProfileSetupScreen(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            OutlinedButton(
+                            WeAppOutlinedButton(
                                 onClick = {
                                     photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                                 },
                                 enabled = !uploadingPhoto,
+                                isLoading = uploadingPhoto,
                                 modifier = Modifier.fillMaxWidth().testTag("setup_pick_photo_button")
                             ) {
                                 Icon(Icons.Filled.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text(if (photoUrl.isNotBlank()) "Change Profile Photo" else "Pick Profile Photo (Optional)")
                             }
-                            TextButton(
+                            WeAppTextButton(
                                 onClick = { showCloudinaryPanel = !showCloudinaryPanel },
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
                             ) {
@@ -607,7 +611,7 @@ fun ProfileSetupScreen(
                     placeholder = { Text("Minimum 8 chars (letters & numbers)") },
                     leadingIcon = { Icon(Icons.Filled.Lock, null) },
                     trailingIcon = {
-                        IconButton(
+                        WeAppIconButton(
                             onClick = { setupPasswordVisible = !setupPasswordVisible },
                             modifier = Modifier.testTag("setup_password_visibility")
                         ) {
@@ -648,7 +652,7 @@ fun ProfileSetupScreen(
                     placeholder = { Text("Re-enter password") },
                     leadingIcon = { Icon(Icons.Filled.VerifiedUser, null) },
                     trailingIcon = {
-                        IconButton(
+                        WeAppIconButton(
                             onClick = { setupConfirmPasswordVisible = !setupConfirmPasswordVisible },
                             modifier = Modifier.testTag("setup_confirm_password_visibility")
                         ) {
@@ -723,7 +727,7 @@ fun ProfileSetupScreen(
                 placeholder = { Text("1999-05-12") },
                 leadingIcon = { Icon(Icons.Filled.Cake, null) },
                 trailingIcon = {
-                    IconButton(
+                    WeAppIconButton(
                         onClick = { showDobPicker = true },
                         modifier = Modifier.testTag("setup_dob_calendar_button")
                     ) {
@@ -893,8 +897,10 @@ fun ProfileSetupScreen(
             Spacer(Modifier.height(6.dp))
 
             WeAppGradientButton(
-                text = if (isSubmitting) "..." else strings.createAccountBtn,
+                text = strings.createAccountBtn,
                 enabled = !isSubmitting && !uploadingPhoto && !isCheckingUsername,
+                isLoading = isSubmitting,
+                autoTapLoading = false,
                 onClick = ::validateAndSubmit,
                 modifier = Modifier.fillMaxWidth(),
                 testTag = "complete_signup_button"
@@ -1009,7 +1015,7 @@ fun CountryPickerDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
+            WeAppTextButton(onClick = onDismiss) { Text("Close") }
         }
     )
 }
@@ -1103,7 +1109,7 @@ fun StatePickerDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
+            WeAppTextButton(onClick = onDismiss) { Text("Close") }
         }
     )
 }
@@ -1214,7 +1220,7 @@ fun PasswordUnlockGate(
                         label = { Text(strings.passwordLabel) },
                         leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
                         trailingIcon = {
-                            IconButton(onClick = { showPassword = !showPassword }) {
+                            WeAppIconButton(onClick = { showPassword = !showPassword }) {
                                 Icon(
                                     if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                                     contentDescription = if (showPassword) "Hide password" else "Show password",
@@ -1252,7 +1258,7 @@ fun PasswordUnlockGate(
                         }
                     )
 
-                    TextButton(
+                    WeAppTextButton(
                         onClick = {
                             isReauthenticating = true
                             errorMsg = null
@@ -1274,7 +1280,9 @@ fun PasswordUnlockGate(
                                 }
                             )
                         },
-                        enabled = !isReauthenticating
+                        enabled = !isReauthenticating,
+                        isLoading = isReauthenticating,
+                        autoTapLoading = false
                     ) {
                         Text(
                             text = if (isReauthenticating) "Verifying Google..." else "Forgot Password? Reset with Google",
@@ -1288,7 +1296,7 @@ fun PasswordUnlockGate(
                         label = { Text(strings.newPasswordLabel) },
                         leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
                         trailingIcon = {
-                            IconButton(onClick = { showNewPwd = !showNewPwd }) {
+                            WeAppIconButton(onClick = { showNewPwd = !showNewPwd }) {
                                 Icon(
                                     if (showNewPwd) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                                     contentDescription = if (showNewPwd) "Hide password" else "Show password",
@@ -1312,7 +1320,7 @@ fun PasswordUnlockGate(
                         label = { Text(strings.confirmPasswordLabel) },
                         leadingIcon = { Icon(Icons.Filled.VerifiedUser, contentDescription = null) },
                         trailingIcon = {
-                            IconButton(onClick = { showConfirmPwd = !showConfirmPwd }) {
+                            WeAppIconButton(onClick = { showConfirmPwd = !showConfirmPwd }) {
                                 Icon(
                                     if (showConfirmPwd) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                                     contentDescription = if (showConfirmPwd) "Hide password" else "Show password",
@@ -1335,8 +1343,10 @@ fun PasswordUnlockGate(
                     }
 
                     WeAppGradientButton(
-                        text = if (isSubmitting) "..." else strings.updatePasswordBtn,
+                        text = strings.updatePasswordBtn,
                         enabled = !isSubmitting,
+                        isLoading = isSubmitting,
+                        autoTapLoading = false,
                         testTag = "reset_password_submit_button",
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
@@ -1354,7 +1364,7 @@ fun PasswordUnlockGate(
                     )
                 }
 
-                TextButton(onClick = onSignOut) {
+                WeAppTextButton(onClick = onSignOut) {
                     Text(strings.logoutLabel, color = WeRose)
                 }
             }

@@ -28,10 +28,14 @@ import com.example.data.ChatThread
 import com.example.data.PrivateUser
 import com.example.data.PublicUser
 import com.example.localization.AppStrings
+import com.example.ui.MainViewModel
 import com.example.ui.UiState
 import com.example.ui.components.WeAppAvatar
 import com.example.ui.components.WeAppEmptyState
 import com.example.ui.components.WeAppGradientButton
+import com.example.ui.components.WeAppIconButton
+import com.example.ui.components.WeAppTextButton
+import com.example.ui.components.rememberButtonTapLoader
 import com.example.ui.theme.*
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -43,6 +47,7 @@ fun ChatScreen(
     activeChatId: String?,
     activeMessages: List<ChatMessage>,
     strings: AppStrings,
+    loadingActions: Set<String> = emptySet(),
     onOpenChat: (String?) -> Unit,
     onStartChatWith: (peerId: String, peerName: String) -> Unit,
     onSendMessage: (chatId: String, participantIds: List<String>, text: String) -> Unit,
@@ -60,6 +65,7 @@ fun ChatScreen(
             currentUserId = currentUser.userId,
             thread = activeThread,
             messages = activeMessages,
+            isSending = MainViewModel.ACTION_SEND_CHAT in loadingActions,
             strings = strings,
             onBack = {
                 onSetTyping(activeChatId, false)
@@ -132,10 +138,15 @@ fun ChatScreen(
                         items(chats, key = { it.id }) { thread ->
                             val peerDisplay = if (thread.creatorId == currentUser.userId) thread.peerName else thread.creatorName
                             val isOtherTyping = thread.typingUserIds.any { it != currentUser.userId }
+                            val (threadLoading, handleThreadClick) = rememberButtonTapLoader(
+                                isLoading = false,
+                                autoTapLoading = true,
+                                onClick = { onOpenChat(thread.id) }
+                            )
                             Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onOpenChat(thread.id) },
+                                    .clickable(enabled = !threadLoading, onClick = handleThreadClick),
                                 shape = RoundedCornerShape(18.dp),
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
@@ -158,6 +169,13 @@ fun ChatScreen(
                                             color = if (isOtherTyping) WeEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (threadLoading) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            color = WePurpleLight,
+                                            strokeWidth = 2.dp
                                         )
                                     }
                                 }
@@ -185,22 +203,35 @@ fun ChatScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(creators, key = { it.userId }) { user ->
+                            val startingChat = "start_chat_${user.userId}" in loadingActions
+                            val (rowLoading, handleRowClick) = rememberButtonTapLoader(
+                                isLoading = startingChat,
+                                autoTapLoading = true,
+                                onClick = {
+                                    showNewChatDialog = false
+                                    onStartChatWith(user.userId, user.displayName.ifBlank { user.username })
+                                }
+                            )
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        showNewChatDialog = false
-                                        onStartChatWith(user.userId, user.displayName.ifBlank { user.username })
-                                    }
+                                    .clickable(enabled = !rowLoading, onClick = handleRowClick)
                                     .padding(10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 WeAppAvatar(name = user.displayName.ifBlank { user.username }, size = 38.dp)
-                                Column {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(user.displayName.ifBlank { user.username }, style = MaterialTheme.typography.titleMedium)
                                     Text("@${user.username} • ${user.city}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                if (rowLoading) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        color = WePurpleLight,
+                                        strokeWidth = 2.dp
+                                    )
                                 }
                             }
                         }
@@ -208,7 +239,7 @@ fun ChatScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showNewChatDialog = false }) { Text("Close") }
+                WeAppTextButton(onClick = { showNewChatDialog = false }) { Text("Close") }
             }
         )
     }
@@ -219,6 +250,7 @@ private fun ChatDetailView(
     currentUserId: String,
     thread: ChatThread,
     messages: List<ChatMessage>,
+    isSending: Boolean = false,
     strings: AppStrings,
     onBack: () -> Unit,
     onTypingChanged: (Boolean) -> Unit,
@@ -242,7 +274,7 @@ private fun ChatDetailView(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                IconButton(onClick = onBack, modifier = Modifier.testTag("chat_back_button")) {
+                WeAppIconButton(onClick = onBack, modifier = Modifier.testTag("chat_back_button")) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
                 WeAppAvatar(name = peerName, size = 38.dp)
@@ -322,7 +354,7 @@ private fun ChatDetailView(
                     shape = RoundedCornerShape(20.dp),
                     maxLines = 3
                 )
-                IconButton(
+                WeAppIconButton(
                     onClick = {
                         if (draft.isNotBlank()) {
                             onSend(draft)
@@ -330,6 +362,7 @@ private fun ChatDetailView(
                         }
                     },
                     enabled = draft.isNotBlank(),
+                    isLoading = isSending,
                     modifier = Modifier.testTag("chat_send_button")
                 ) {
                     Icon(Icons.Filled.Send, contentDescription = strings.send, tint = WePurpleLight)

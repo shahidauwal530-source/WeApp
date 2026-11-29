@@ -19,9 +19,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.*
 import com.example.localization.AppStrings
+import com.example.ui.MainViewModel
 import com.example.ui.UiState
+import com.example.ui.components.WeAppButton
 import com.example.ui.components.WeAppEmptyState
 import com.example.ui.components.WeAppGradientButton
+import com.example.ui.components.WeAppIconButton
+import com.example.ui.components.WeAppOutlinedButton
+import com.example.ui.components.WeAppTextButton
 import com.example.ui.components.WeSecondaryTopBar
 import com.example.ui.theme.*
 
@@ -30,6 +35,7 @@ fun WalletScreen(
     currentUser: PrivateUser,
     transactionsState: UiState<List<WalletTransaction>>,
     strings: AppStrings,
+    loadingActions: Set<String> = emptySet(),
     onClaimDaily: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -84,8 +90,10 @@ fun WalletScreen(
                                 )
                             }
                         }
-                        Button(
+                        WeAppButton(
                             onClick = onClaimDaily,
+                            isLoading = MainViewModel.ACTION_CLAIM_DAILY in loadingActions,
+                            spinnerColor = Color.Black,
                             modifier = Modifier.testTag("claim_daily_coins_button"),
                             colors = ButtonDefaults.buttonColors(containerColor = WeGold, contentColor = Color.Black),
                             shape = RoundedCornerShape(14.dp)
@@ -153,6 +161,7 @@ fun MarketplaceScreen(
     currentUser: PrivateUser,
     listingsState: UiState<List<MarketplaceListing>>,
     strings: AppStrings,
+    loadingActions: Set<String> = emptySet(),
     onCreateListing: (title: String, desc: String, category: String, priceNgn: Long) -> Unit,
     onMarkSold: (String) -> Unit,
     onMessageSeller: (sellerId: String, sellerName: String) -> Unit,
@@ -179,6 +188,7 @@ fun MarketplaceScreen(
                 WeAppGradientButton(
                     text = strings.sellItem,
                     icon = Icons.Filled.AddBusiness,
+                    isLoading = MainViewModel.ACTION_CREATE_LISTING in loadingActions,
                     modifier = Modifier.fillMaxWidth(),
                     testTag = "marketplace_sell_button",
                     onClick = { showSellDialog = true }
@@ -231,12 +241,16 @@ fun MarketplaceScreen(
                                         color = if (item.status == "sold") WeRose else WeEmerald
                                     )
                                     if (item.sellerId == currentUser.userId && item.status == "available") {
-                                        OutlinedButton(onClick = { onMarkSold(item.id) }) {
+                                        WeAppOutlinedButton(
+                                            onClick = { onMarkSold(item.id) },
+                                            isLoading = "mark_sold_${item.id}" in loadingActions
+                                        ) {
                                             Text(strings.markSold)
                                         }
                                     } else if (item.sellerId != currentUser.userId && item.status == "available") {
                                         WeAppGradientButton(
                                             text = strings.messageSeller,
+                                            isLoading = "start_chat_${item.sellerId}" in loadingActions,
                                             onClick = { onMessageSeller(item.sellerId, item.sellerName) },
                                             modifier = Modifier.fillMaxWidth()
                                         )
@@ -277,7 +291,7 @@ fun MarketplaceScreen(
                 }
             },
             confirmButton = {
-                Button(
+                WeAppButton(
                     onClick = {
                         val entered = localPriceInput.toLongOrNull() ?: 0L
                         val normalizedNgn = if (userCountry.code == "NG" || userCountry.ngnConversionRate <= 0.0) entered
@@ -287,10 +301,11 @@ fun MarketplaceScreen(
                             showSellDialog = false
                         }
                     },
-                    enabled = title.isNotBlank() && desc.isNotBlank()
+                    enabled = title.isNotBlank() && desc.isNotBlank(),
+                    isLoading = MainViewModel.ACTION_CREATE_LISTING in loadingActions
                 ) { Text(strings.postBtn) }
             },
-            dismissButton = { TextButton(onClick = { showSellDialog = false }) { Text("Cancel") } }
+            dismissButton = { WeAppTextButton(onClick = { showSellDialog = false }) { Text("Cancel") } }
         )
     }
 }
@@ -302,6 +317,7 @@ fun LiveScreen(
     activeRoomId: String?,
     liveMessages: List<LiveMessage>,
     strings: AppStrings,
+    loadingActions: Set<String> = emptySet(),
     onCreateAndJoinRoom: (title: String, topic: String) -> Unit,
     onJoinRoom: (String?) -> Unit,
     onSendLiveMessage: (roomId: String, text: String) -> Unit,
@@ -344,8 +360,9 @@ fun LiveScreen(
                             Text("Topic: ${activeRoom.topic}", style = MaterialTheme.typography.labelSmall, color = WePurpleLight)
                         }
                         if (activeRoom.hostId == currentUser.userId && activeRoom.status == "live") {
-                            Button(
+                            WeAppButton(
                                 onClick = { onEndRoom(activeRoom.id) },
+                                isLoading = "end_live_${activeRoom.id}" in loadingActions,
                                 colors = ButtonDefaults.buttonColors(containerColor = WeRose)
                             ) {
                                 Text(strings.endLive, color = Color.White)
@@ -380,14 +397,15 @@ fun LiveScreen(
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(16.dp)
                     )
-                    IconButton(
+                    WeAppIconButton(
                         onClick = {
                             if (draft.isNotBlank()) {
                                 onSendLiveMessage(activeRoom.id, draft)
                                 draft = ""
                             }
                         },
-                        enabled = draft.isNotBlank()
+                        enabled = draft.isNotBlank(),
+                        isLoading = MainViewModel.ACTION_SEND_LIVE in loadingActions
                     ) {
                         Icon(Icons.Filled.Send, contentDescription = strings.send, tint = WePurpleLight)
                     }
@@ -417,6 +435,7 @@ fun LiveScreen(
                 WeAppGradientButton(
                     text = strings.goLive,
                     icon = Icons.Filled.Podcasts,
+                    isLoading = MainViewModel.ACTION_CREATE_LIVE in loadingActions,
                     modifier = Modifier.fillMaxWidth(),
                     testTag = "go_live_button",
                     onClick = { showGoLiveDialog = true }
@@ -481,17 +500,18 @@ fun LiveScreen(
                 }
             },
             confirmButton = {
-                Button(
+                WeAppButton(
                     onClick = {
                         if (title.isNotBlank()) {
                             onCreateAndJoinRoom(title, topic)
                             showGoLiveDialog = false
                         }
                     },
-                    enabled = title.isNotBlank()
+                    enabled = title.isNotBlank(),
+                    isLoading = MainViewModel.ACTION_CREATE_LIVE in loadingActions
                 ) { Text(strings.goLive) }
             },
-            dismissButton = { TextButton(onClick = { showGoLiveDialog = false }) { Text("Cancel") } }
+            dismissButton = { WeAppTextButton(onClick = { showGoLiveDialog = false }) { Text("Cancel") } }
         )
     }
 }
@@ -501,6 +521,7 @@ fun SubscriptionScreen(
     currentPlanCode: String,
     countryCode: String,
     strings: AppStrings,
+    loadingActions: Set<String> = emptySet(),
     onSelectPlan: (SubscriptionPlan) -> Unit,
     onBack: () -> Unit
 ) {
@@ -567,6 +588,7 @@ fun SubscriptionScreen(
                         } else {
                             WeAppGradientButton(
                                 text = strings.upgradeBtn,
+                                isLoading = "upgrade_${plan.code}" in loadingActions,
                                 modifier = Modifier.fillMaxWidth(),
                                 testTag = "select_plan_${plan.code}",
                                 onClick = { onSelectPlan(plan) }

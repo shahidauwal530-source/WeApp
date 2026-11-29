@@ -25,9 +25,11 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.*
 import com.example.localization.AppStrings
+import com.example.ui.MainViewModel
 import com.example.ui.components.EmailVerificationCard
 import com.example.ui.components.WeAppAvatar
 import com.example.ui.components.WeAppGradientButton
+import com.example.ui.components.WeAppOutlinedButton
 import com.example.ui.components.WeSecondaryTopBar
 import com.example.ui.theme.*
 import kotlinx.coroutines.launch
@@ -38,6 +40,7 @@ fun EditProfileScreen(
     cloudinaryCloudName: String,
     cloudinaryUploadPreset: String,
     isSubmitting: Boolean,
+    loadingActions: Set<String> = emptySet(),
     strings: AppStrings,
     onSaveCloudinaryConfig: (cloudName: String, preset: String) -> Unit,
     onSaveAccount: (
@@ -186,22 +189,24 @@ fun EditProfileScreen(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         WeAppAvatar(name = displayName.ifBlank { username }, size = 56.dp, photoUrl = photoUrl)
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
-                            OutlinedButton(
+                            WeAppOutlinedButton(
                                 onClick = {
                                     profilePhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                                 },
                                 enabled = !uploadingMedia,
+                                isLoading = uploadingMedia,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Icon(Icons.Filled.PhotoCamera, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Pick Profile Photo")
                             }
-                            OutlinedButton(
+                            WeAppOutlinedButton(
                                 onClick = {
                                     coverPhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                                 },
                                 enabled = !uploadingMedia,
+                                isLoading = uploadingMedia,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Icon(Icons.Filled.Panorama, null, modifier = Modifier.size(16.dp))
@@ -296,9 +301,12 @@ fun EditProfileScreen(
 
             Spacer(Modifier.height(6.dp))
 
+            val savingAccount = isSubmitting || (MainViewModel.ACTION_SAVE_ACCOUNT in loadingActions)
             WeAppGradientButton(
-                text = if (isSubmitting) "..." else strings.saveChanges,
-                enabled = !isSubmitting && !uploadingMedia,
+                text = strings.saveChanges,
+                enabled = !savingAccount && !uploadingMedia,
+                isLoading = savingAccount,
+                autoTapLoading = false,
                 modifier = Modifier.fillMaxWidth(),
                 testTag = "save_account_settings_button",
                 onClick = {

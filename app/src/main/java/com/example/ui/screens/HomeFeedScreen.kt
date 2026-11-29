@@ -28,6 +28,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.*
 import com.example.localization.AppStrings
+import com.example.ui.MainViewModel
 import com.example.ui.UiState
 import com.example.ui.components.*
 import com.example.ui.theme.*
@@ -48,6 +49,10 @@ fun HomeFeedScreen(
     activeCommentPostId: String?,
     postComments: List<Comment>,
     strings: AppStrings,
+    loadingActions: Set<String> = emptySet(),
+    isCloudConnected: Boolean = true,
+    isCloudConnecting: Boolean = false,
+    onConnectToFirebase: () -> Unit = {},
     onSelectFeedFilter: (GlobalFeedFilter) -> Unit,
     onCreateStory: (caption: String, accentStyle: String) -> Unit,
     onCreatePost: (content: String, category: String) -> Unit,
@@ -122,13 +127,13 @@ fun HomeFeedScreen(
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(
+                    WeAppIconButton(
                         onClick = onOpenSearch,
                         modifier = Modifier.testTag("home_search_button")
                     ) {
                         Icon(Icons.Filled.Search, contentDescription = strings.searchTitle)
                     }
-                    IconButton(
+                    WeAppIconButton(
                         onClick = onOpenNotifications,
                         modifier = Modifier.testTag("home_notifications_button")
                     ) {
@@ -147,34 +152,47 @@ fun HomeFeedScreen(
                             Icon(Icons.Outlined.Notifications, contentDescription = strings.notificationsTitle)
                         }
                     }
-                    IconButton(
+                    WeAppIconButton(
                         onClick = onOpenLive,
                         modifier = Modifier.testTag("home_live_button")
                     ) {
                         Icon(Icons.Filled.LiveTv, contentDescription = strings.liveTitle, tint = WeRose)
                     }
+                    val (walletLoading, handleWalletClick) = rememberButtonTapLoader(
+                        isLoading = false,
+                        autoTapLoading = true,
+                        onClick = onOpenWallet
+                    )
                     Surface(
                         color = WeGold.copy(alpha = 0.18f),
                         shape = RoundedCornerShape(999.dp),
                         modifier = Modifier
                             .testTag("home_wallet_chip")
-                            .clickable(onClick = onOpenWallet)
+                            .clickable(enabled = !walletLoading, onClick = handleWalletClick)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(Icons.Filled.MonetizationOn, contentDescription = strings.walletTitle, tint = WeGold, modifier = Modifier.size(16.dp))
-                            Text(
-                                text = currentUser.coins.toString(),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = WeGold,
-                                fontWeight = FontWeight.Bold
-                            )
+                            if (walletLoading) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    color = WeGold,
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(Icons.Filled.MonetizationOn, contentDescription = strings.walletTitle, tint = WeGold, modifier = Modifier.size(16.dp))
+                                Text(
+                                    text = currentUser.coins.toString(),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = WeGold,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
-                    IconButton(
+                    WeAppIconButton(
                         onClick = onOpenSettings,
                         modifier = Modifier.testTag("home_settings_button")
                     ) {
@@ -214,6 +232,16 @@ fun HomeFeedScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // Cloud Database Status Card
+            item {
+                FirebaseCloudStatusCard(
+                    isCloudConnected = isCloudConnected,
+                    isConnecting = isCloudConnecting,
+                    onConnectClick = onConnectToFirebase,
+                    compactWhenConnected = true
+                )
+            }
+
             // Stories Row
             item {
                 Row(
@@ -226,7 +254,7 @@ fun HomeFeedScreen(
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onBackground
                     )
-                    TextButton(onClick = onOpenMarketplace) {
+                    WeAppTextButton(onClick = onOpenMarketplace) {
                         Icon(Icons.Filled.Storefront, contentDescription = null, modifier = Modifier.size(16.dp), tint = WeBlueLight)
                         Spacer(Modifier.width(4.dp))
                         Text(strings.marketplaceTitle, color = WeBlueLight)
@@ -345,6 +373,7 @@ fun HomeFeedScreen(
                                 text = strings.postBtn,
                                 icon = Icons.Filled.Send,
                                 enabled = postText.isNotBlank(),
+                                isLoading = MainViewModel.ACTION_CREATE_POST in loadingActions,
                                 testTag = "publish_post_button",
                                 onClick = {
                                     onCreatePost(postText, selectedCategory)
@@ -374,7 +403,14 @@ fun HomeFeedScreen(
                                 Text("WeApp PRO / VIP • Ad-Free", style = MaterialTheme.typography.titleSmall, color = WePurpleLight, fontWeight = FontWeight.Bold)
                                 Text("Unlock bonus WeCoins, zero ads & global priority badge.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            AssistChip(onClick = onOpenSubscription, label = { Text(strings.upgradeBtn) })
+                            WeAppOutlinedButton(
+                                onClick = onOpenSubscription,
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(1.dp, WePurpleLight.copy(alpha = 0.7f)),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                            ) {
+                                Text(strings.upgradeBtn, color = WePurpleLight, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
@@ -436,6 +472,9 @@ fun HomeFeedScreen(
                                 isSelf = post.authorId == currentUser.userId,
                                 isLiked = post.id in likedPostIds,
                                 isFollowing = post.authorId in followingIds,
+                                isLikeLoading = "like_post_${post.id}" in loadingActions,
+                                isShareLoading = "share_post_${post.id}" in loadingActions,
+                                isFollowLoading = "follow_${post.authorId}" in loadingActions,
                                 strings = strings,
                                 onLike = { onToggleLike(post.id) },
                                 onComment = { onOpenComments(post.id) },
@@ -463,6 +502,7 @@ fun HomeFeedScreen(
     if (showStoryDialog) {
         CreateStoryDialog(
             strings = strings,
+            isLoading = MainViewModel.ACTION_CREATE_STORY in loadingActions,
             onDismiss = { showStoryDialog = false },
             onPublish = { caption, style ->
                 onCreateStory(caption, style)
@@ -475,7 +515,7 @@ fun HomeFeedScreen(
         AlertDialog(
             onDismissRequest = { viewingStory = null },
             confirmButton = {
-                TextButton(onClick = { viewingStory = null }) { Text("Close") }
+                WeAppTextButton(onClick = { viewingStory = null }) { Text("Close") }
             },
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -545,6 +585,9 @@ fun PostCard(
     isSelf: Boolean,
     isLiked: Boolean,
     isFollowing: Boolean,
+    isLikeLoading: Boolean = false,
+    isShareLoading: Boolean = false,
+    isFollowLoading: Boolean = false,
     strings: AppStrings,
     onLike: () -> Unit,
     onComment: () -> Unit,
@@ -603,8 +646,10 @@ fun PostCard(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (!isSelf) {
-                        OutlinedButton(
+                        WeAppOutlinedButton(
                             onClick = onFollow,
+                            isLoading = isFollowLoading,
+                            spinnerColor = if (isFollowing) WeEmerald else WePurpleLight,
                             modifier = Modifier.testTag("follow_button_${post.authorId}"),
                             shape = RoundedCornerShape(999.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
@@ -618,7 +663,7 @@ fun PostCard(
                         }
                     }
                     Box {
-                        IconButton(onClick = { menuExpanded = true }) {
+                        WeAppIconButton(onClick = { menuExpanded = true }) {
                             Icon(Icons.Filled.MoreVert, contentDescription = "Post options")
                         }
                         DropdownMenu(
@@ -681,8 +726,10 @@ fun PostCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                TextButton(
+                WeAppTextButton(
                     onClick = onLike,
+                    isLoading = isLikeLoading,
+                    spinnerColor = if (isLiked) WeRose else WePurpleLight,
                     modifier = Modifier.testTag("like_post_${post.id}")
                 ) {
                     Icon(
@@ -698,7 +745,7 @@ fun PostCard(
                     )
                 }
 
-                TextButton(
+                WeAppTextButton(
                     onClick = onComment,
                     modifier = Modifier.testTag("comment_post_${post.id}")
                 ) {
@@ -715,8 +762,9 @@ fun PostCard(
                     )
                 }
 
-                TextButton(
+                WeAppTextButton(
                     onClick = onShare,
+                    isLoading = isShareLoading,
                     modifier = Modifier.testTag("share_post_${post.id}")
                 ) {
                     Icon(
@@ -770,20 +818,21 @@ fun ReportContentDialog(
             }
         },
         confirmButton = {
-            Button(
+            WeAppButton(
                 onClick = { onSubmit(selectedReason, details) },
                 colors = ButtonDefaults.buttonColors(containerColor = WeRose)
             ) {
                 Text("Submit Report", color = Color.White)
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+        dismissButton = { WeAppTextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }
 
 @Composable
 private fun CreateStoryDialog(
     strings: AppStrings,
+    isLoading: Boolean = false,
     onDismiss: () -> Unit,
     onPublish: (caption: String, style: String) -> Unit
 ) {
@@ -814,15 +863,16 @@ private fun CreateStoryDialog(
             }
         },
         confirmButton = {
-            Button(
+            WeAppButton(
                 onClick = { if (caption.isNotBlank()) onPublish(caption, style) },
-                enabled = caption.isNotBlank()
+                enabled = caption.isNotBlank(),
+                isLoading = isLoading
             ) {
                 Text(strings.postBtn)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            WeAppTextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
 }
@@ -887,7 +937,7 @@ fun CommentsBottomSheet(
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(14.dp)
                 )
-                IconButton(
+                WeAppIconButton(
                     onClick = {
                         if (text.isNotBlank()) {
                             onSend(text)

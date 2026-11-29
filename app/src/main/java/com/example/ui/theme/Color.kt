@@ -43,3 +43,10 @@ val WeVibrantGradient = Brush.linearGradient(
 val WeGoldGradient = Brush.linearGradient(
     colors = listOf(Color(0xFFF59E0B), Color(0xFFD97706))
 )
+
+val WeEmeraldGradient = Brush.linearGradient(
+    colors = listOf(Color(0xFF10B981), Color(0xFF059669))
+)
+
+val WeSurfaceGlass = Color(0xFF191633)
+

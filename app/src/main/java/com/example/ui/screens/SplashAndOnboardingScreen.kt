@@ -29,6 +29,7 @@ import com.example.R
 import com.example.data.GlobalLanguages
 import com.example.localization.AppStrings
 import com.example.ui.components.WeAppGradientButton
+import com.example.ui.components.WeAppTextButton
 import com.example.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -159,11 +160,11 @@ fun OnboardingScreen(
                     }
                 }
 
-                TextButton(
+                WeAppTextButton(
                     onClick = onFinishOnboarding,
                     modifier = Modifier.testTag("onboarding_skip_button")
                 ) {
-                    Text(strings.skip, color = WePurpleLight)
+                    Text(strings.skip, color = WePurpleLight, fontWeight = FontWeight.SemiBold)
                 }
             }
 

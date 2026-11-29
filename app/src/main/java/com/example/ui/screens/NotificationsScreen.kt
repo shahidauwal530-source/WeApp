@@ -20,9 +20,11 @@ import androidx.compose.ui.unit.dp
 import com.example.data.GlobalFormatters
 import com.example.data.UserNotification
 import com.example.localization.AppStrings
+import com.example.ui.MainViewModel
 import com.example.ui.UiState
 import com.example.ui.components.WeAppAvatar
 import com.example.ui.components.WeAppEmptyState
+import com.example.ui.components.WeAppTextButton
 import com.example.ui.components.WeSecondaryTopBar
 import com.example.ui.theme.*
 
@@ -30,6 +32,7 @@ import com.example.ui.theme.*
 fun NotificationsScreen(
     notificationsState: UiState<List<UserNotification>>,
     strings: AppStrings,
+    loadingActions: Set<String> = emptySet(),
     onMarkAllRead: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -45,8 +48,9 @@ fun NotificationsScreen(
             title = strings.notificationsTitle,
             onBack = onBack,
             actions = {
-                TextButton(
+                WeAppTextButton(
                     onClick = onMarkAllRead,
+                    isLoading = MainViewModel.ACTION_MARK_ALL_READ in loadingActions,
                     modifier = Modifier.testTag("notifications_mark_read_button")
                 ) {
                     Text("Mark all read", color = WePurpleLight)

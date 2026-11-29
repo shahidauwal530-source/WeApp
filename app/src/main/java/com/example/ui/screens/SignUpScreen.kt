@@ -43,6 +43,10 @@ import com.example.data.GlobalLanguages
 import com.example.localization.AppStrings
 import com.example.security.PasswordSecurity
 import com.example.ui.components.WeAppAvatar
+import com.example.ui.components.WeAppButton
+import com.example.ui.components.WeAppIconButton
+import com.example.ui.components.WeAppOutlinedButton
+import com.example.ui.components.WeAppTextButton
 import com.example.ui.theme.*
 
 @Composable
@@ -301,8 +305,9 @@ fun SignUpScreen(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        IconButton(
+                        WeAppIconButton(
                             onClick = onNavigateToSignIn,
+                            spinnerColor = Color.White,
                             modifier = Modifier
                                 .size(48.dp)
                                 .testTag("signup_back_button")
@@ -328,7 +333,7 @@ fun SignUpScreen(
                         }
                     }
 
-                    TextButton(
+                    WeAppTextButton(
                         onClick = onNavigateToSignIn,
                         modifier = Modifier
                             .heightIn(min = 48.dp)
@@ -396,7 +401,7 @@ fun SignUpScreen(
                                 size = 56.dp,
                                 photoUrl = signUpPhotoUrl
                             )
-                            OutlinedButton(
+                            WeAppOutlinedButton(
                                 onClick = {
                                     signUpPhotoPicker.launch(
                                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -404,6 +409,7 @@ fun SignUpScreen(
                                 },
                                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                                spinnerColor = Color.White,
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
@@ -482,7 +488,7 @@ fun SignUpScreen(
                             placeholder = { Text("Minimum 8 chars (letters & numbers)") },
                             leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
                             trailingIcon = {
-                                IconButton(
+                                WeAppIconButton(
                                     onClick = { signUpPasswordVisible = !signUpPasswordVisible },
                                     modifier = Modifier.testTag("signup_password_visibility")
                                 ) {
@@ -531,7 +537,7 @@ fun SignUpScreen(
                             placeholder = { Text("Re-enter password") },
                             leadingIcon = { Icon(Icons.Filled.VerifiedUser, contentDescription = null) },
                             trailingIcon = {
-                                IconButton(
+                                WeAppIconButton(
                                     onClick = { signUpConfirmPasswordVisible = !signUpConfirmPasswordVisible },
                                     modifier = Modifier.testTag("signup_confirm_password_visibility")
                                 ) {
@@ -619,7 +625,7 @@ fun SignUpScreen(
                             placeholder = { Text("1999-05-12") },
                             leadingIcon = { Icon(Icons.Filled.Cake, contentDescription = null) },
                             trailingIcon = {
-                                IconButton(
+                                WeAppIconButton(
                                     onClick = { showSignUpDobPicker = true },
                                     modifier = Modifier.testTag("signup_dob_calendar_button")
                                 ) {
@@ -862,9 +868,10 @@ fun SignUpScreen(
                     }
                 }
 
-                Button(
+                WeAppButton(
                     onClick = ::signUpWithEmailPhonePassword,
                     enabled = !isAnyLoading,
+                    isLoading = isFormSubmitting,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = WePurple,
                         contentColor = Color.White,
@@ -877,19 +884,11 @@ fun SignUpScreen(
                         .height(52.dp)
                         .testTag("inline_signup_button")
                 ) {
-                    if (isFormSubmitting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(22.dp),
-                            color = Color.White,
-                            strokeWidth = 2.5.dp
-                        )
-                    } else {
-                        Text(
-                            text = "Sign Up",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                    Text(
+                        text = "Sign Up",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))
@@ -942,9 +941,12 @@ fun SignUpScreen(
                         }
                     }
 
-                    Button(
+                    WeAppButton(
                         onClick = ::signUpWithGoogle,
                         enabled = !isAnyLoading,
+                        isLoading = isGoogleLoading,
+                        autoTapLoading = false,
+                        spinnerColor = WePurple,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(52.dp)
@@ -958,34 +960,26 @@ fun SignUpScreen(
                         ),
                         elevation = ButtonDefaults.buttonElevation(defaultElevation = 4.dp)
                     ) {
-                        if (isGoogleLoading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(22.dp),
-                                color = WePurple,
-                                strokeWidth = 2.5.dp
-                            )
-                        } else {
-                            Surface(
-                                shape = CircleShape,
-                                color = Color(0xFFF3F4F6),
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = "G",
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 16.sp,
-                                        color = WeBlue
-                                    )
-                                }
+                        Surface(
+                            shape = CircleShape,
+                            color = Color(0xFFF3F4F6),
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "G",
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 16.sp,
+                                    color = WeBlue
+                                )
                             }
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                text = strings.signUpWithGoogle,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
                         }
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = strings.signUpWithGoogle,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
 
                     Row(
@@ -999,7 +993,7 @@ fun SignUpScreen(
                             color = DarkOnSurfaceVariant
                         )
                         Spacer(Modifier.width(4.dp))
-                        TextButton(
+                        WeAppTextButton(
                             onClick = onNavigateToSignIn,
                             enabled = !isAnyLoading,
                             modifier = Modifier

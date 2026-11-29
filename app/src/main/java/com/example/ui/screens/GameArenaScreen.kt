@@ -28,10 +28,14 @@ import coil.request.ImageRequest
 import com.example.R
 import com.example.data.*
 import com.example.localization.AppStrings
+import com.example.ui.MainViewModel
 import com.example.ui.UiState
 import com.example.ui.components.WeAppAvatar
+import com.example.ui.components.WeAppButton
 import com.example.ui.components.WeAppEmptyState
 import com.example.ui.components.WeAppGradientButton
+import com.example.ui.components.WeAppOutlinedButton
+import com.example.ui.components.WeAppTextButton
 import com.example.ui.theme.*
 
 @Composable
@@ -41,6 +45,7 @@ fun GameArenaScreen(
     publicUsersState: UiState<List<PublicUser>>,
     challengesState: UiState<List<GameChallenge>>,
     strings: AppStrings,
+    loadingActions: Set<String> = emptySet(),
     onSelectGame: (String) -> Unit,
     onCreateChallenge: (gameName: String, mode: String, note: String, stakeCoins: Long) -> Unit,
     onAcceptChallenge: (String) -> Unit,
@@ -134,8 +139,9 @@ fun GameArenaScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                OutlinedButton(
+                WeAppOutlinedButton(
                     onClick = { dialogMode = "Find Team" },
+                    spinnerColor = WeBlueLight,
                     modifier = Modifier
                         .weight(1f)
                         .height(50.dp)
@@ -151,6 +157,7 @@ fun GameArenaScreen(
                 WeAppGradientButton(
                     text = strings.challengeBtn,
                     icon = Icons.Filled.Bolt,
+                    isLoading = MainViewModel.ACTION_CREATE_CHALLENGE in loadingActions,
                     modifier = Modifier.weight(1f),
                     testTag = "challenge_button",
                     onClick = { dialogMode = "Challenge" }
@@ -339,14 +346,16 @@ fun GameArenaScreen(
                                 if (ch.status == "open" && ch.creatorId != currentUser.userId) {
                                     WeAppGradientButton(
                                         text = strings.acceptChallenge,
+                                        isLoading = "accept_challenge_${ch.id}" in loadingActions,
                                         onClick = { onAcceptChallenge(ch.id) },
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                 } else if (ch.status == "accepted" &&
                                     (ch.creatorId == currentUser.userId || ch.opponentId == currentUser.userId)
                                 ) {
-                                    Button(
+                                    WeAppButton(
                                         onClick = { onCompleteChallenge(ch.id) },
+                                        isLoading = "complete_challenge_${ch.id}" in loadingActions,
                                         modifier = Modifier.fillMaxWidth(),
                                         colors = ButtonDefaults.buttonColors(containerColor = WeEmerald)
                                     ) {
@@ -365,6 +374,7 @@ fun GameArenaScreen(
         CreateChallengeDialog(
             mode = activeMode,
             defaultGame = selectedGame,
+            isLoading = MainViewModel.ACTION_CREATE_CHALLENGE in loadingActions,
             onDismiss = { dialogMode = null },
             onSubmit = { game, note, stake ->
                 onCreateChallenge(game, activeMode, note, stake)
@@ -378,6 +388,7 @@ fun GameArenaScreen(
 private fun CreateChallengeDialog(
     mode: String,
     defaultGame: String,
+    isLoading: Boolean = false,
     onDismiss: () -> Unit,
     onSubmit: (game: String, note: String, stakeCoins: Long) -> Unit
 ) {
@@ -412,13 +423,14 @@ private fun CreateChallengeDialog(
             }
         },
         confirmButton = {
-            Button(
+            WeAppButton(
+                isLoading = isLoading,
                 onClick = {
                     val stake = stakeText.toLongOrNull() ?: 0L
                     onSubmit(game, note, stake)
                 }
             ) { Text("Create") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+        dismissButton = { WeAppTextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }

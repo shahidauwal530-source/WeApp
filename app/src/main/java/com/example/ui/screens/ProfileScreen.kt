@@ -25,9 +25,12 @@ import coil.compose.AsyncImage
 import com.example.data.*
 import com.example.localization.AppStrings
 import com.example.ui.UiState
+import com.example.ui.components.FirebaseCloudStatusCard
 import com.example.ui.components.PlanBadge
 import com.example.ui.components.WeAppAvatar
 import com.example.ui.components.WeAppEmptyState
+import com.example.ui.components.WeAppIconButton
+import com.example.ui.components.rememberButtonTapLoader
 import com.example.ui.theme.*
 
 @Composable
@@ -35,6 +38,9 @@ fun ProfileScreen(
     currentUser: PrivateUser,
     postsState: UiState<List<Post>>,
     strings: AppStrings,
+    isCloudConnected: Boolean = true,
+    isCloudConnecting: Boolean = false,
+    onConnectToFirebase: () -> Unit = {},
     onOpenEditProfile: () -> Unit,
     onOpenWallet: () -> Unit,
     onOpenMarketplace: () -> Unit,
@@ -92,14 +98,16 @@ fun ProfileScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End
                     ) {
-                        IconButton(
+                        WeAppIconButton(
                             onClick = onOpenEditProfile,
+                            spinnerColor = Color.White,
                             modifier = Modifier.testTag("profile_edit_button")
                         ) {
                             Icon(Icons.Filled.Edit, contentDescription = strings.editProfile, tint = Color.White)
                         }
-                        IconButton(
+                        WeAppIconButton(
                             onClick = onOpenSettings,
+                            spinnerColor = Color.White,
                             modifier = Modifier.testTag("profile_settings_button")
                         ) {
                             Icon(Icons.Filled.Settings, contentDescription = strings.settingsTitle, tint = Color.White)
@@ -175,6 +183,17 @@ fun ProfileScreen(
                     }
                 }
             }
+        }
+
+        // Firebase Cloud Sync Status
+        item {
+            FirebaseCloudStatusCard(
+                isCloudConnected = isCloudConnected,
+                isConnecting = isCloudConnecting,
+                onConnectClick = onConnectToFirebase,
+                compactWhenConnected = true,
+                modifier = Modifier.padding(horizontal = 16.dp)
+            )
         }
 
         // Hub Shortcuts (Wallet, Marketplace, Live, Subscription)
@@ -297,11 +316,16 @@ private fun ProfileActionCard(
     testTag: String,
     onClick: () -> Unit
 ) {
+    val (isLoading, handleClick) = rememberButtonTapLoader(
+        isLoading = false,
+        autoTapLoading = true,
+        onClick = onClick
+    )
     Card(
         modifier = modifier
             .testTag(testTag)
             .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick),
+            .clickable(enabled = !isLoading, onClick = handleClick),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
@@ -311,7 +335,15 @@ private fun ProfileActionCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Icon(icon, contentDescription = title, tint = accent, modifier = Modifier.size(24.dp))
+            if (isLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(22.dp),
+                    color = accent,
+                    strokeWidth = 2.2.dp
+                )
+            } else {
+                Icon(icon, contentDescription = title, tint = accent, modifier = Modifier.size(24.dp))
+            }
             Column {
                 Text(title, style = MaterialTheme.typography.labelLarge, maxLines = 1)
                 Text(subtitle, style = MaterialTheme.typography.labelSmall, color = accent, maxLines = 1)
