@@ -13,7 +13,7 @@ android {
   compileSdk = 36
 
   defaultConfig {
-    applicationId = "com.company.weapp"
+    applicationId = "com.aistudio.weapp.knwxqz"
     minSdk = 24
     targetSdk = 36
     versionCode = 1
