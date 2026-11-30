@@ -35,9 +35,9 @@ object ApiClient {
             level = if (BuildConfig.DEBUG) HttpLoggingInterceptor.Level.BASIC else HttpLoggingInterceptor.Level.NONE
         }
         OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .writeTimeout(25, TimeUnit.SECONDS)
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
             .addInterceptor { chain ->
                 val token = currentToken
                 val requestBuilder = chain.request().newBuilder()
@@ -126,7 +126,7 @@ object ApiClient {
             }
         }
         if (error is IOException) {
-            return "Cannot reach WeApp Node.js server (${currentBaseUrl.removeSuffix("/")}). Check server status or Server URL."
+            return "Cannot reach WeApp server. Please check your internet connection and try again."
         }
         return error.localizedMessage ?: fallback
     }

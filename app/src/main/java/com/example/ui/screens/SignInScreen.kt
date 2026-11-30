@@ -32,7 +32,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -62,14 +61,12 @@ import kotlinx.coroutines.launch
 fun SignInScreen(
     strings: AppStrings,
     currentLanguage: String,
-    serverUrl: String,
     initialRememberSession: Boolean = true,
     initialSignInHint: String = "",
     initialErrorMessage: String? = null,
     onConsumeInitialError: () -> Unit = {},
     onToggleLanguage: (String) -> Unit,
     onRememberSessionChanged: (Boolean, String) -> Unit = { _, _ -> },
-    onOpenServerSettings: () -> Unit = {},
     onLoginSuccess: (token: String, user: PrivateUser, rememberSession: Boolean, signInHint: String) -> Unit,
     onNavigateToSignUp: (prefillEmailOrUser: String, prefillPhone: String, dialCountry: CountryInfo) -> Unit
 ) {
@@ -213,41 +210,6 @@ fun SignInScreen(
                             selected = currentLanguage == code,
                             onClick = { onToggleLanguage(code) },
                             label = { Text(label) }
-                        )
-                    }
-                }
-
-                // Server Endpoint Selector Chip
-                Surface(
-                    onClick = onOpenServerSettings,
-                    shape = RoundedCornerShape(999.dp),
-                    color = Color.White.copy(alpha = 0.08f),
-                    border = BorderStroke(1.dp, WeBlueLight.copy(alpha = 0.35f)),
-                    modifier = Modifier.testTag("signin_server_url_button")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Dns,
-                            contentDescription = "Server URL",
-                            tint = WeBlueLight,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = "Server: ${serverUrl.removeSuffix("/")}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color.White.copy(alpha = 0.9f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Icon(
-                            imageVector = Icons.Filled.Edit,
-                            contentDescription = null,
-                            tint = DarkOnSurfaceVariant,
-                            modifier = Modifier.size(14.dp)
                         )
                     }
                 }

@@ -17,7 +17,7 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    buildConfigField("String", "WEAPP_API_BASE_URL", "\"http://10.0.2.2:5000/\"")
+    buildConfigField("String", "WEAPP_API_BASE_URL", "\"https://weapp-ynwd.onrender.com/\"")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,

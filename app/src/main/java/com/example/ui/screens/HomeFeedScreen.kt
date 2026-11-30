@@ -51,8 +51,6 @@ fun HomeFeedScreen(
     strings: AppStrings,
     loadingActions: Set<String> = emptySet(),
     isServerReachable: Boolean = true,
-    serverUrl: String = "",
-    onConfigureServer: () -> Unit = {},
     onSelectFeedFilter: (GlobalFeedFilter) -> Unit,
     onCreateStory: (caption: String, accentStyle: String) -> Unit,
     onCreatePost: (content: String, category: String) -> Unit,
@@ -232,12 +230,10 @@ fun HomeFeedScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Node.js + MongoDB Atlas Status Card
+            // Cloud Sync Status Card
             item {
                 CloudServerStatusCard(
                     isServerReachable = isServerReachable,
-                    serverUrl = serverUrl,
-                    onConfigureServerClick = onConfigureServer,
                     compactWhenConnected = true
                 )
             }

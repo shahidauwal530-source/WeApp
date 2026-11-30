@@ -37,9 +37,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import com.example.BuildConfig
-import com.example.data.normalizeApiBaseUrl
-import com.example.data.remote.ApiClient
 import com.example.localization.AppStrings
 import com.example.ui.theme.*
 import kotlinx.coroutines.delay
@@ -333,12 +330,9 @@ fun WeAppIconButton(
 @Composable
 fun CloudServerStatusCard(
     isServerReachable: Boolean,
-    serverUrl: String,
-    onConfigureServerClick: () -> Unit,
     modifier: Modifier = Modifier,
     compactWhenConnected: Boolean = true
 ) {
-    val cleanUrl = serverUrl.removeSuffix("/")
     if (isServerReachable) {
         if (compactWhenConnected) {
             Surface(
@@ -347,8 +341,6 @@ fun CloudServerStatusCard(
                 border = BorderStroke(1.dp, WeEmerald.copy(alpha = 0.4f)),
                 modifier = modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable(onClick = onConfigureServerClick)
                     .testTag("cloud_server_synced_badge")
             ) {
                 Row(
@@ -365,27 +357,16 @@ fun CloudServerStatusCard(
                     ) {
                         Icon(
                             imageVector = Icons.Filled.CloudDone,
-                            contentDescription = "MongoDB Atlas server live",
+                            contentDescription = "Cloud sync active",
                             tint = WeEmerald,
                             modifier = Modifier.size(18.dp)
                         )
-                        Column {
-                            Text(
-                                text = "Node.js + MongoDB Atlas Live",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = WeEmerald,
-                                fontWeight = FontWeight.Bold
-                            )
-                            if (cleanUrl.isNotBlank()) {
-                                Text(
-                                    text = cleanUrl,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
+                        Text(
+                            text = "WeApp Cloud Connected",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = WeEmerald,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                     Surface(
                         color = WeEmerald.copy(alpha = 0.2f),
@@ -411,174 +392,41 @@ fun CloudServerStatusCard(
                 .fillMaxWidth()
                 .testTag("cloud_server_connect_card")
         ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(WeBrandGradient),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Dns,
-                            contentDescription = "Server connection",
-                            tint = Color.White,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Connect to Node.js + MongoDB Atlas",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = if (cleanUrl.isNotBlank()) {
-                                "Server unreachable at $cleanUrl. Tap below to change Server URL."
-                            } else {
-                                "Set your Node.js backend URL to sync your profile, posts, chats, wallet & leaderboard."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                WeAppGradientButton(
-                    text = "Configure Server URL",
-                    icon = Icons.Filled.SettingsEthernet,
-                    onClick = onConfigureServerClick,
-                    testTag = "configure_server_url_button",
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun ServerUrlDialog(
-    currentUrl: String,
-    onDismiss: () -> Unit,
-    onSaveUrl: (String) -> Unit
-) {
-    val scope = rememberCoroutineScope()
-    var urlInput by remember(currentUrl) { mutableStateOf(currentUrl.removeSuffix("/")) }
-    var isTesting by remember { mutableStateOf(false) }
-    var testResultMessage by remember { mutableStateOf<String?>(null) }
-    var testIsError by remember { mutableStateOf(false) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
             Row(
+                modifier = Modifier.padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(Icons.Filled.Dns, contentDescription = null, tint = WePurpleLight)
-                Text("Node.js + MongoDB Server")
-            }
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "Enter your WeApp Node.js API URL (use http://10.0.2.2:5000 for Android emulator localhost, or your HTTPS deployment URL for real phones).",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedTextField(
-                    value = urlInput,
-                    onValueChange = {
-                        urlInput = it
-                        testResultMessage = null
-                    },
-                    label = { Text("Server Base URL") },
-                    placeholder = { Text(BuildConfig.WEAPP_API_BASE_URL.removeSuffix("/")) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("server_url_input")
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(WeBrandGradient),
+                    contentAlignment = Alignment.Center
                 ) {
-                    WeAppOutlinedButton(
-                        onClick = {
-                            if (isTesting) return@WeAppOutlinedButton
-                            scope.launch {
-                                isTesting = true
-                                testResultMessage = null
-                                val normalized = normalizeApiBaseUrl(urlInput)
-                                try {
-                                    val health = ApiClient.buildService(normalized).getHealth()
-                                    val dbConnected = health.database.equals("connected", ignoreCase = true)
-                                    testIsError = !dbConnected
-                                    testResultMessage = if (dbConnected) {
-                                        "✓ Connected! Server online & MongoDB Atlas connected."
-                                    } else {
-                                        "Server reached, but MongoDB Atlas is '${health.database}'. Check MONGODB_URI in server/.env."
-                                    }
-                                } catch (e: Exception) {
-                                    testIsError = true
-                                    testResultMessage = ApiClient.parseErrorMessage(e)
-                                }
-                                isTesting = false
-                            }
-                        },
-                        enabled = !isTesting,
-                        isLoading = isTesting,
-                        autoTapLoading = false,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("test_server_connection_button")
-                    ) {
-                        Text("Test Health")
-                    }
-                    WeAppTextButton(
-                        onClick = {
-                            urlInput = BuildConfig.WEAPP_API_BASE_URL.removeSuffix("/")
-                            testResultMessage = null
-                        },
-                        modifier = Modifier.testTag("reset_server_url_button")
-                    ) {
-                        Text("Default")
-                    }
+                    Icon(
+                        imageVector = Icons.Filled.CloudOff,
+                        contentDescription = "Connection status",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
                 }
-                if (testResultMessage != null) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = testResultMessage ?: "",
+                        text = "Reconnecting to WeApp Cloud",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Check your internet connection. Sync will resume automatically.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (testIsError) WeRose else WeEmerald
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
-        },
-        confirmButton = {
-            WeAppButton(
-                onClick = {
-                    val normalized = normalizeApiBaseUrl(urlInput)
-                    onSaveUrl(normalized)
-                },
-                modifier = Modifier.testTag("save_server_url_button")
-            ) {
-                Text("Save URL")
-            }
-        },
-        dismissButton = {
-            WeAppTextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
         }
-    )
+    }
 }
 
 @Composable

@@ -57,8 +57,6 @@ fun SettingsHubScreen(
     strings: AppStrings,
     loadingActions: Set<String> = emptySet(),
     isServerReachable: Boolean = true,
-    serverUrl: String = "",
-    onConfigureServer: () -> Unit = {},
     onOpenAccountSettings: () -> Unit,
     onOpenPrivacySettings: () -> Unit,
     onOpenBlockedUsers: () -> Unit,
@@ -96,8 +94,6 @@ fun SettingsHubScreen(
         ) {
             CloudServerStatusCard(
                 isServerReachable = isServerReachable,
-                serverUrl = serverUrl,
-                onConfigureServerClick = onConfigureServer,
                 compactWhenConnected = true
             )
 

@@ -39,8 +39,6 @@ fun ProfileScreen(
     postsState: UiState<List<Post>>,
     strings: AppStrings,
     isServerReachable: Boolean = true,
-    serverUrl: String = "",
-    onConfigureServer: () -> Unit = {},
     onOpenEditProfile: () -> Unit,
     onOpenWallet: () -> Unit,
     onOpenMarketplace: () -> Unit,
@@ -185,12 +183,10 @@ fun ProfileScreen(
             }
         }
 
-        // Node.js + MongoDB Atlas Sync Status
+        // Cloud Sync Status
         item {
             CloudServerStatusCard(
                 isServerReachable = isServerReachable,
-                serverUrl = serverUrl,
-                onConfigureServerClick = onConfigureServer,
                 compactWhenConnected = true,
                 modifier = Modifier.padding(horizontal = 16.dp)
             )

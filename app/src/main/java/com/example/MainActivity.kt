@@ -31,7 +31,6 @@ import com.example.permissions.WeAppPermissions
 import com.example.ui.MainViewModel
 import com.example.ui.UiState
 import com.example.ui.components.MainTab
-import com.example.ui.components.ServerUrlDialog
 import com.example.ui.components.WeAppBottomBar
 import com.example.ui.components.WeAppButton
 import com.example.ui.components.WeAppOutlinedButton
@@ -88,8 +87,8 @@ fun WeAppRoot() {
     val localPrefs = loadedPrefs ?: LocalAppPrefs()
     val strings = remember(localPrefs.language) { stringsFor(localPrefs.language) }
 
-    LaunchedEffect(localPrefs.apiBaseUrl, localPrefs.authToken) {
-        ApiClient.configure(localPrefs.apiBaseUrl, localPrefs.authToken)
+    LaunchedEffect(localPrefs.authToken) {
+        ApiClient.configure(BuildConfig.WEAPP_API_BASE_URL, localPrefs.authToken)
     }
 
     var showSplash by remember { mutableStateOf(true) }
@@ -102,11 +101,10 @@ fun WeAppRoot() {
     var signUpPrefillPhone by remember { mutableStateOf("") }
     var signUpPrefillDialCountry by remember { mutableStateOf(GlobalCountries.detectDeviceCountry()) }
     var autoSignInChecked by remember { mutableStateOf(false) }
-    var showServerUrlDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(loadedPrefs, showSplash) {
         val prefs = loadedPrefs ?: return@LaunchedEffect
-        ApiClient.configure(prefs.apiBaseUrl, prefs.authToken)
+        ApiClient.configure(BuildConfig.WEAPP_API_BASE_URL, prefs.authToken)
         if (showSplash || !prefs.onboardingCompleted || activeSession != null || autoSignInChecked) {
             return@LaunchedEffect
         }
@@ -185,7 +183,6 @@ fun WeAppRoot() {
                             AuthRoute.SIGN_IN -> SignInScreen(
                                 strings = strings,
                                 currentLanguage = localPrefs.language,
-                                serverUrl = localPrefs.apiBaseUrl,
                                 initialRememberSession = localPrefs.rememberSession,
                                 initialSignInHint = localPrefs.lastSignedInHint,
                                 initialErrorMessage = signInErrorMessage,
@@ -194,9 +191,8 @@ fun WeAppRoot() {
                                 onRememberSessionChanged = { rememberMe, hint ->
                                     scope.launch { prefsStore.setRememberSession(rememberMe, hint) }
                                 },
-                                onOpenServerSettings = { showServerUrlDialog = true },
                                 onLoginSuccess = { token, user, rememberMe, hint ->
-                                    ApiClient.configure(localPrefs.apiBaseUrl, token)
+                                    ApiClient.configure(BuildConfig.WEAPP_API_BASE_URL, token)
                                     scope.launch {
                                         prefsStore.setRememberSession(rememberMe, hint)
                                         prefsStore.saveAuthSession(token, user.userId)
@@ -218,15 +214,13 @@ fun WeAppRoot() {
                             AuthRoute.SIGN_UP -> SignUpScreen(
                                 strings = strings,
                                 currentLanguage = localPrefs.language,
-                                serverUrl = localPrefs.apiBaseUrl,
                                 initialEmailOrUsername = signUpPrefillEmailOrUser,
                                 initialDisplayName = signUpPrefillDisplayName,
                                 initialPhoneDigits = signUpPrefillPhone,
                                 initialDialCountry = signUpPrefillDialCountry,
                                 onToggleLanguage = { lang -> scope.launch { prefsStore.setLanguage(lang) } },
-                                onOpenServerSettings = { showServerUrlDialog = true },
                                 onRegisterSuccess = { token, user ->
-                                    ApiClient.configure(localPrefs.apiBaseUrl, token)
+                                    ApiClient.configure(BuildConfig.WEAPP_API_BASE_URL, token)
                                     scope.launch {
                                         prefsStore.setRememberSession(true, user.email)
                                         prefsStore.saveAuthSession(token, user.userId)
@@ -253,23 +247,10 @@ fun WeAppRoot() {
                             onUnlockSession = { sessionUnlocked = true },
                             localPrefs = localPrefs,
                             prefsStore = prefsStore,
-                            onOpenServerSettings = { showServerUrlDialog = true },
                             onSignOut = { handleSignOut() }
                         )
                     }
                 }
-            }
-
-            if (showServerUrlDialog) {
-                ServerUrlDialog(
-                    currentUrl = localPrefs.apiBaseUrl,
-                    onDismiss = { showServerUrlDialog = false },
-                    onSaveUrl = { updatedUrl ->
-                        ApiClient.configure(updatedUrl, localPrefs.authToken)
-                        scope.launch { prefsStore.setApiBaseUrl(updatedUrl) }
-                        showServerUrlDialog = false
-                    }
-                )
             }
         }
     }
@@ -283,7 +264,6 @@ private fun AuthenticatedWeApp(
     onUnlockSession: () -> Unit,
     localPrefs: LocalAppPrefs,
     prefsStore: UserPreferencesDataStore,
-    onOpenServerSettings: () -> Unit,
     onSignOut: () -> Unit
 ) {
     val viewModel: MainViewModel = viewModel(
@@ -301,14 +281,6 @@ private fun AuthenticatedWeApp(
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
     val isServerReachable by viewModel.isServerReachable.collectAsStateWithLifecycle()
     val strings = remember(localPrefs.language) { stringsFor(localPrefs.language) }
-
-    var lastConfiguredUrl by remember(userId) { mutableStateOf(localPrefs.apiBaseUrl) }
-    LaunchedEffect(localPrefs.apiBaseUrl) {
-        if (localPrefs.apiBaseUrl != lastConfiguredUrl) {
-            lastConfiguredUrl = localPrefs.apiBaseUrl
-            viewModel.refreshAll()
-        }
-    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(statusBanner) {
@@ -346,12 +318,6 @@ private fun AuthenticatedWeApp(
                         modifier = Modifier.testTag("retry_server_connect_button")
                     ) {
                         Text("Retry Connection")
-                    }
-                    WeAppOutlinedButton(
-                        onClick = onOpenServerSettings,
-                        modifier = Modifier.testTag("error_configure_server_button")
-                    ) {
-                        Text("Configure Server URL")
                     }
                     WeAppOutlinedButton(onClick = onSignOut) {
                         Text(strings.logoutLabel)
@@ -403,8 +369,6 @@ private fun AuthenticatedWeApp(
                         isSubmitting = isSubmitting,
                         loadingActions = loadingActions,
                         isServerReachable = isServerReachable,
-                        serverUrl = localPrefs.apiBaseUrl,
-                        onConfigureServer = onOpenServerSettings,
                         snackbarHostState = snackbarHostState,
                         onSignOut = onSignOut
                     )
@@ -423,8 +387,6 @@ private fun MainWeAppScaffold(
     isSubmitting: Boolean,
     loadingActions: Set<String>,
     isServerReachable: Boolean,
-    serverUrl: String,
-    onConfigureServer: () -> Unit,
     snackbarHostState: SnackbarHostState,
     onSignOut: () -> Unit
 ) {
@@ -659,8 +621,6 @@ private fun MainWeAppScaffold(
                     strings = strings,
                     loadingActions = loadingActions,
                     isServerReachable = isServerReachable,
-                    serverUrl = serverUrl,
-                    onConfigureServer = onConfigureServer,
                     onOpenAccountSettings = { secondaryRoute = SecondaryRoute.EDIT_PROFILE },
                     onOpenPrivacySettings = { secondaryRoute = SecondaryRoute.PRIVACY_SETTINGS },
                     onOpenBlockedUsers = { secondaryRoute = SecondaryRoute.BLOCKED_USERS },
@@ -751,8 +711,6 @@ private fun MainWeAppScaffold(
                             strings = strings,
                             loadingActions = loadingActions,
                             isServerReachable = isServerReachable,
-                            serverUrl = serverUrl,
-                            onConfigureServer = onConfigureServer,
                             onSelectFeedFilter = { viewModel.selectFeedFilter(it) },
                             onCreateStory = { caption, style -> viewModel.createStory(caption, style) },
                             onCreatePost = { content, category -> viewModel.createPost(content, category) },
@@ -843,8 +801,6 @@ private fun MainWeAppScaffold(
                             postsState = postsState,
                             strings = strings,
                             isServerReachable = isServerReachable,
-                            serverUrl = serverUrl,
-                            onConfigureServer = onConfigureServer,
                             onOpenEditProfile = { secondaryRoute = SecondaryRoute.EDIT_PROFILE },
                             onOpenWallet = { secondaryRoute = SecondaryRoute.WALLET },
                             onOpenMarketplace = { secondaryRoute = SecondaryRoute.MARKETPLACE },
