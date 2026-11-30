@@ -4,7 +4,6 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.*
-import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
@@ -12,9 +11,8 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(
-    private val repository: WeAppRepository?,
-    private val currentUserId: String,
-    initialLocalProfile: PrivateUser? = null
+    private val repository: WeAppRepository,
+    private val currentUserId: String
 ) : ViewModel() {
 
     private val _selectedGame = MutableStateFlow(SupportedGames.all.first())
@@ -44,10 +42,7 @@ class MainViewModel(
     private val _isSubmitting = MutableStateFlow(false)
     val isSubmitting: StateFlow<Boolean> = _isSubmitting.asStateFlow()
 
-    private val _cloudConnectPromptCounter = MutableStateFlow(0)
-    val cloudConnectPromptCounter: StateFlow<Int> = _cloudConnectPromptCounter.asStateFlow()
-
-    val isCloudConnected: Boolean get() = repository != null
+    val isServerReachable: StateFlow<Boolean> = repository.isServerReachable
 
     private fun beginAction(actionKey: String) {
         _loadingActions.update { it + actionKey }
@@ -59,21 +54,12 @@ class MainViewModel(
         _isSubmitting.value = _loadingActions.value.isNotEmpty()
     }
 
-    private fun notifyCloudRequired() {
-        _statusBanner.value = "Connect Google to save & sync this data to Firebase."
-        _cloudConnectPromptCounter.value += 1
-    }
-
     private fun <T> Flow<T>.toUiStateFlow(tagLabel: String): StateFlow<UiState<T>> =
         map<T, UiState<T>> { UiState.Success(it) }
             .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                val rootError = firestoreError ?: error
-                Log.w(TAG, "Error observing $tagLabel", rootError)
-                emit(UiState.Error(rootError.localizedMessage ?: "Unable to load $tagLabel"))
+                if (error is CancellationException) throw error
+                Log.w(TAG, "Error observing $tagLabel", error)
+                emit(UiState.Error(error.localizedMessage ?: "Unable to load $tagLabel"))
             }
             .stateIn(
                 scope = viewModelScope,
@@ -81,119 +67,91 @@ class MainViewModel(
                 initialValue = UiState.Loading
             )
 
-    private val localProfileFlow = MutableStateFlow(initialLocalProfile)
-
     val privateUserState: StateFlow<UiState<PrivateUser?>> =
-        if (repository != null) {
-            repository.observePrivateUser(currentUserId).toUiStateFlow("profile")
-        } else {
-            localProfileFlow.map<PrivateUser?, UiState<PrivateUser?>> { UiState.Success(it) }
-                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(initialLocalProfile))
-        }
+        repository.observePrivateUser(currentUserId).toUiStateFlow("profile")
 
     val publicUsersState: StateFlow<UiState<List<PublicUser>>> =
-        if (repository != null) repository.observePublicUsers().toUiStateFlow("creators")
-        else MutableStateFlow(UiState.Success(emptyList()))
+        repository.observePublicUsers().toUiStateFlow("creators")
 
     val storiesState: StateFlow<UiState<List<Story>>> =
-        if (repository != null) repository.observeStories().toUiStateFlow("stories")
-        else MutableStateFlow(UiState.Success(emptyList()))
+        repository.observeStories().toUiStateFlow("stories")
 
     val postsState: StateFlow<UiState<List<Post>>> =
-        if (repository != null) repository.observePosts().toUiStateFlow("posts")
-        else MutableStateFlow(UiState.Success(emptyList()))
+        repository.observePosts().toUiStateFlow("posts")
 
     val likedPostIds: StateFlow<Set<String>> =
-        if (repository != null) {
-            repository.observeLikedPostIds(currentUserId)
-                .catch { emit(emptySet()) }
-                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptySet())
-        } else MutableStateFlow(emptySet())
+        repository.observeLikedPostIds(currentUserId)
+            .catch { emit(emptySet()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptySet())
 
     val hiddenPostIds: StateFlow<Set<String>> =
-        if (repository != null) {
-            repository.observeHiddenPostIds(currentUserId)
-                .catch { emit(emptySet()) }
-                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptySet())
-        } else MutableStateFlow(emptySet())
+        repository.observeHiddenPostIds(currentUserId)
+            .catch { emit(emptySet()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptySet())
 
     val followingIds: StateFlow<Set<String>> =
-        if (repository != null) {
-            repository.observeFollowingIds(currentUserId)
-                .catch { emit(emptySet()) }
-                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptySet())
-        } else MutableStateFlow(emptySet())
+        repository.observeFollowingIds(currentUserId)
+            .catch { emit(emptySet()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptySet())
 
     val safetyListState: StateFlow<List<SafetyListEntry>> =
-        if (repository != null) {
-            repository.observeSafetyList(currentUserId)
-                .catch { emit(emptyList()) }
-                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
-        } else MutableStateFlow(emptyList())
+        repository.observeSafetyList(currentUserId)
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
 
     val notificationsState: StateFlow<UiState<List<UserNotification>>> =
-        if (repository != null) repository.observeNotifications(currentUserId).toUiStateFlow("notifications")
-        else MutableStateFlow(UiState.Success(emptyList()))
+        repository.observeNotifications(currentUserId).toUiStateFlow("notifications")
 
     val sessionsState: StateFlow<UiState<List<LoginSession>>> =
-        if (repository != null) repository.observeSessions(currentUserId).toUiStateFlow("sessions")
-        else MutableStateFlow(UiState.Success(emptyList()))
+        repository.observeSessions(currentUserId).toUiStateFlow("sessions")
 
     val videosState: StateFlow<UiState<List<VideoReel>>> =
-        if (repository != null) repository.observeVideos().toUiStateFlow("videos")
-        else MutableStateFlow(UiState.Success(emptyList()))
+        repository.observeVideos().toUiStateFlow("videos")
 
     val likedVideoIds: StateFlow<Set<String>> =
-        if (repository != null) {
-            repository.observeLikedVideoIds(currentUserId)
-                .catch { emit(emptySet()) }
-                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptySet())
-        } else MutableStateFlow(emptySet())
+        repository.observeLikedVideoIds(currentUserId)
+            .catch { emit(emptySet()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptySet())
 
     val challengesState: StateFlow<UiState<List<GameChallenge>>> =
-        if (repository != null) repository.observeGameChallenges().toUiStateFlow("challenges")
-        else MutableStateFlow(UiState.Success(emptyList()))
+        repository.observeGameChallenges().toUiStateFlow("challenges")
 
     val chatsState: StateFlow<UiState<List<ChatThread>>> =
-        if (repository != null) repository.observeChats(currentUserId).toUiStateFlow("chats")
-        else MutableStateFlow(UiState.Success(emptyList()))
+        repository.observeChats(currentUserId).toUiStateFlow("chats")
 
     val marketplaceState: StateFlow<UiState<List<MarketplaceListing>>> =
-        if (repository != null) repository.observeMarketplace().toUiStateFlow("marketplace")
-        else MutableStateFlow(UiState.Success(emptyList()))
+        repository.observeMarketplace().toUiStateFlow("marketplace")
 
     val liveRoomsState: StateFlow<UiState<List<LiveRoom>>> =
-        if (repository != null) repository.observeLiveRooms().toUiStateFlow("live_rooms")
-        else MutableStateFlow(UiState.Success(emptyList()))
+        repository.observeLiveRooms().toUiStateFlow("live_rooms")
 
     val walletTransactionsState: StateFlow<UiState<List<WalletTransaction>>> =
-        if (repository != null) repository.observeWalletTransactions(currentUserId).toUiStateFlow("wallet")
-        else MutableStateFlow(UiState.Success(emptyList()))
+        repository.observeWalletTransactions(currentUserId).toUiStateFlow("wallet")
 
     val postComments: StateFlow<List<Comment>> = _activeCommentPostId
         .flatMapLatest { postId ->
-            if (postId == null || repository == null) flowOf(emptyList())
+            if (postId == null) flowOf(emptyList())
             else repository.observePostComments(postId).catch { emit(emptyList()) }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
 
     val videoComments: StateFlow<List<Comment>> = _activeCommentVideoId
         .flatMapLatest { videoId ->
-            if (videoId == null || repository == null) flowOf(emptyList())
+            if (videoId == null) flowOf(emptyList())
             else repository.observeVideoComments(videoId).catch { emit(emptyList()) }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
 
     val activeChatMessages: StateFlow<List<ChatMessage>> = _activeChatId
         .flatMapLatest { chatId ->
-            if (chatId == null || repository == null) flowOf(emptyList())
+            if (chatId == null) flowOf(emptyList())
             else repository.observeChatMessages(chatId, currentUserId).catch { emit(emptyList()) }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
 
     val activeLiveMessages: StateFlow<List<LiveMessage>> = _activeLiveRoomId
         .flatMapLatest { roomId ->
-            if (roomId == null || repository == null) flowOf(emptyList())
+            if (roomId == null) flowOf(emptyList())
             else repository.observeLiveMessages(roomId).catch { emit(emptyList()) }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
@@ -204,6 +162,12 @@ class MainViewModel(
 
     fun showMessage(message: String) {
         _statusBanner.value = message
+    }
+
+    fun refreshAll() {
+        launchMutation(ACTION_REFRESH_ALL, "Synced with MongoDB Atlas server") { repo ->
+            repo.refreshAll()
+        }
     }
 
     fun selectGame(game: String) {
@@ -228,13 +192,12 @@ class MainViewModel(
 
     fun openLiveRoom(roomId: String?) {
         val previous = _activeLiveRoomId.value
-        val repo = repository
-        if (repo != null && previous != null && previous != roomId) {
-            viewModelScope.launch { repo.adjustLiveViewerCount(previous, -1L) }
+        if (previous != null && previous != roomId) {
+            viewModelScope.launch { repository.adjustLiveViewerCount(previous, -1L) }
         }
         _activeLiveRoomId.value = roomId
-        if (repo != null && roomId != null && roomId != previous) {
-            viewModelScope.launch { repo.adjustLiveViewerCount(roomId, 1L) }
+        if (roomId != null && roomId != previous) {
+            viewModelScope.launch { repository.adjustLiveViewerCount(roomId, 1L) }
         }
     }
 
@@ -243,16 +206,11 @@ class MainViewModel(
         successMessage: String? = null,
         block: suspend (WeAppRepository) -> Result<Unit>
     ) {
-        val repo = repository
-        if (repo == null) {
-            notifyCloudRequired()
-            return
-        }
         if (actionKey in _loadingActions.value) return
         viewModelScope.launch {
             beginAction(actionKey)
             try {
-                val result = block(repo)
+                val result = block(repository)
                 result.fold(
                     onSuccess = {
                         if (successMessage != null) _statusBanner.value = successMessage
@@ -267,57 +225,8 @@ class MainViewModel(
         }
     }
 
-    suspend fun checkUsernameAvailable(username: String): Boolean =
-        repository?.isUsernameAvailable(username) ?: true
-
-    fun completeProfile(
-        username: String,
-        displayName: String,
-        email: String,
-        phone: String,
-        country: CountryInfo,
-        state: String = "",
-        city: String,
-        bio: String,
-        dateOfBirth: String,
-        gender: String,
-        photoUrl: String,
-        themeMode: String,
-        language: String,
-        passwordHash: String = "",
-        passwordSalt: String = "",
-        passwordLockEnabled: Boolean = false,
-        emailVerified: Boolean = false,
-        onError: (String) -> Unit = {}
-    ) {
-        val repo = repository
-        if (repo == null) {
-            notifyCloudRequired()
-            return
-        }
-        viewModelScope.launch {
-            beginAction(ACTION_COMPLETE_PROFILE)
-            try {
-                val result = repo.createUserProfile(
-                    username, displayName, email, phone, country, state, city, bio,
-                    dateOfBirth, gender, photoUrl, themeMode, language,
-                    passwordHash, passwordSalt, passwordLockEnabled, emailVerified
-                )
-                result.fold(
-                    onSuccess = {
-                        _statusBanner.value = "Welcome to WeApp! Account synced to Firebase (+100 Coins)"
-                    },
-                    onFailure = { error ->
-                        val msg = error.localizedMessage ?: "Failed to create account"
-                        _statusBanner.value = msg
-                        onError(msg)
-                    }
-                )
-            } finally {
-                endAction(ACTION_COMPLETE_PROFILE)
-            }
-        }
-    }
+    suspend fun verifyPassword(password: String): Result<Unit> =
+        repository.verifyPassword(password)
 
     fun updateAccountDetails(
         displayName: String,
@@ -339,15 +248,10 @@ class MainViewModel(
         emailVerified: Boolean? = null,
         onDone: () -> Unit = {}
     ) {
-        val repo = repository
-        if (repo == null) {
-            notifyCloudRequired()
-            return
-        }
         viewModelScope.launch {
             beginAction(ACTION_SAVE_ACCOUNT)
             try {
-                val res = repo.updateAccountDetails(
+                val res = repository.updateAccountDetails(
                     displayName = displayName,
                     username = username,
                     email = email,
@@ -368,7 +272,7 @@ class MainViewModel(
                 )
                 res.fold(
                     onSuccess = {
-                        _statusBanner.value = "Account settings saved to Firebase"
+                        _statusBanner.value = "Account settings saved to MongoDB Atlas"
                         onDone()
                     },
                     onFailure = { e -> _statusBanner.value = e.localizedMessage ?: "Failed to save" }
@@ -380,18 +284,13 @@ class MainViewModel(
     }
 
     fun markEmailVerified(email: String, onDone: () -> Unit = {}) {
-        val repo = repository
-        if (repo == null) {
-            notifyCloudRequired()
-            return
-        }
         viewModelScope.launch {
             beginAction(ACTION_VERIFY_EMAIL)
             try {
-                val res = repo.markEmailVerified(email)
+                val res = repository.markEmailVerified(email)
                 res.fold(
                     onSuccess = {
-                        _statusBanner.value = "Email verified & saved to Firebase!"
+                        _statusBanner.value = "Email verified & saved to MongoDB Atlas!"
                         onDone()
                     },
                     onFailure = { e -> _statusBanner.value = e.localizedMessage ?: "Failed to update verification status" }
@@ -415,21 +314,16 @@ class MainViewModel(
         searchableByUsername: Boolean,
         onDone: () -> Unit = {}
     ) {
-        val repo = repository
-        if (repo == null) {
-            notifyCloudRequired()
-            return
-        }
         viewModelScope.launch {
             beginAction(ACTION_SAVE_PRIVACY)
             try {
-                val res = repo.updatePrivacySettings(
+                val res = repository.updatePrivacySettings(
                     privacyPosts, privacyFollow, privacyMessage, privacyFriends, privacyTag,
                     privacyContact, privacyBirthday, searchableByEmail, searchableByPhone, searchableByUsername
                 )
                 res.fold(
                     onSuccess = {
-                        _statusBanner.value = "Privacy settings saved to Firebase"
+                        _statusBanner.value = "Privacy settings saved to MongoDB Atlas"
                         onDone()
                     },
                     onFailure = { e -> _statusBanner.value = e.localizedMessage ?: "Failed to save privacy settings" }
@@ -454,21 +348,16 @@ class MainViewModel(
         notifEmail: Boolean,
         onDone: () -> Unit = {}
     ) {
-        val repo = repository
-        if (repo == null) {
-            notifyCloudRequired()
-            return
-        }
         viewModelScope.launch {
             beginAction(ACTION_SAVE_NOTIFICATIONS)
             try {
-                val res = repo.updateNotificationSettings(
+                val res = repository.updateNotificationSettings(
                     notifLikes, notifComments, notifFollows, notifMessages, notifChallenges,
                     notifLive, notifFriendRequests, notifPush, notifSound, notifVibration, notifEmail
                 )
                 res.fold(
                     onSuccess = {
-                        _statusBanner.value = "Notification preferences saved to Firebase"
+                        _statusBanner.value = "Notification preferences saved to MongoDB Atlas"
                         onDone()
                     },
                     onFailure = { e -> _statusBanner.value = e.localizedMessage ?: "Failed to save notification settings" }
@@ -483,7 +372,7 @@ class MainViewModel(
         twoFactorEnabled: Boolean,
         loginAlertsEnabled: Boolean,
         passwordLockEnabled: Boolean = false
-    ) = launchMutation(ACTION_SAVE_SECURITY, "Security preferences saved to Firebase") { repo ->
+    ) = launchMutation(ACTION_SAVE_SECURITY, "Security preferences saved to MongoDB Atlas") { repo ->
         repo.updateSecuritySettings(twoFactorEnabled, loginAlertsEnabled, passwordLockEnabled)
     }
 
@@ -491,26 +380,19 @@ class MainViewModel(
         currentPassword: String,
         newPassword: String,
         confirmPassword: String,
-        bypassCurrentCheck: Boolean = false,
         onDone: () -> Unit = {}
     ) {
-        val repo = repository
-        if (repo == null) {
-            notifyCloudRequired()
-            return
-        }
         viewModelScope.launch {
             beginAction(ACTION_UPDATE_PASSWORD)
             try {
-                val res = repo.updateAccountPassword(
+                val res = repository.updateAccountPassword(
                     currentPassword = currentPassword,
                     newPassword = newPassword,
-                    confirmPassword = confirmPassword,
-                    bypassCurrentCheck = bypassCurrentCheck
+                    confirmPassword = confirmPassword
                 )
                 res.fold(
                     onSuccess = {
-                        _statusBanner.value = "Password updated securely in Firebase"
+                        _statusBanner.value = "Password updated securely in MongoDB Atlas"
                         onDone()
                     },
                     onFailure = { e ->
@@ -531,11 +413,6 @@ class MainViewModel(
         autoPlayVideos: Boolean,
         showFewerAds: Boolean
     ) {
-        val repo = repository
-        if (repo == null) {
-            notifyCloudRequired()
-            return
-        }
         launchMutation(ACTION_SAVE_APPEARANCE) { r ->
             r.updateAppearanceAndAdsSettings(
                 themeMode, fontSize, language, dataSaver, autoPlayVideos, showFewerAds
@@ -544,8 +421,7 @@ class MainViewModel(
     }
 
     fun registerSession(city: String, countryName: String) {
-        val repo = repository ?: return
-        viewModelScope.launch { repo.registerCurrentSession(city, countryName) }
+        viewModelScope.launch { repository.registerCurrentSession(city, countryName) }
     }
 
     fun revokeOtherSessions() = launchMutation(ACTION_REVOKE_SESSIONS, "Logged out of other active devices") { repo ->
@@ -553,15 +429,10 @@ class MainViewModel(
     }
 
     fun deactivateAccount(onDone: () -> Unit) {
-        val repo = repository
-        if (repo == null) {
-            notifyCloudRequired()
-            return
-        }
         viewModelScope.launch {
             beginAction(ACTION_DEACTIVATE_ACCOUNT)
             try {
-                val res = repo.deactivateAccount()
+                val res = repository.deactivateAccount()
                 res.fold(
                     onSuccess = {
                         _statusBanner.value = "Account deactivated temporarily"
@@ -576,15 +447,10 @@ class MainViewModel(
     }
 
     fun deleteAccountData(onDone: () -> Unit) {
-        val repo = repository
-        if (repo == null) {
-            notifyCloudRequired()
-            return
-        }
         viewModelScope.launch {
             beginAction(ACTION_DELETE_ACCOUNT)
             try {
-                val res = repo.deleteAccountData()
+                val res = repository.deleteAccountData()
                 res.fold(
                     onSuccess = {
                         _statusBanner.value = "Account data deleted permanently"
@@ -598,16 +464,11 @@ class MainViewModel(
         }
     }
 
-    fun exportUserData(user: PrivateUser, onExportReady: (String) -> Unit) {
-        val repo = repository
-        if (repo == null) {
-            notifyCloudRequired()
-            return
-        }
+    fun exportUserData(onExportReady: (String) -> Unit) {
         viewModelScope.launch {
             beginAction(ACTION_EXPORT_DATA)
             try {
-                val json = repo.buildUserDataExportJson(user)
+                val json = repository.buildUserDataExportJson()
                 onExportReady(json)
             } catch (e: Exception) {
                 _statusBanner.value = e.localizedMessage ?: "Export failed"
@@ -641,14 +502,14 @@ class MainViewModel(
             repo.markAllNotificationsRead()
         }
 
-    fun createStory(user: PrivateUser, caption: String, accentStyle: String) =
-        launchMutation(ACTION_CREATE_STORY, "Story posted to Firebase!") { repo ->
-            repo.createStory(user, caption, accentStyle)
+    fun createStory(caption: String, accentStyle: String) =
+        launchMutation(ACTION_CREATE_STORY, "Story posted!") { repo ->
+            repo.createStory(caption, accentStyle)
         }
 
-    fun createPost(user: PrivateUser, content: String, category: String) =
+    fun createPost(content: String, category: String) =
         launchMutation(ACTION_CREATE_POST, "Post published! +10 Coins") { repo ->
-            repo.createPost(user, content, category)
+            repo.createPost(content, category)
         }
 
     fun toggleLikePost(postId: String) {
@@ -656,8 +517,8 @@ class MainViewModel(
         launchMutation("like_post_$postId") { repo -> repo.toggleLikePost(postId, liked) }
     }
 
-    fun addPostComment(postId: String, authorName: String, text: String) =
-        launchMutation("comment_post_$postId") { repo -> repo.addPostComment(postId, authorName, text) }
+    fun addPostComment(postId: String, text: String) =
+        launchMutation("comment_post_$postId") { repo -> repo.addPostComment(postId, text) }
 
     fun sharePost(postId: String) =
         launchMutation("share_post_$postId") { repo -> repo.sharePost(postId) }
@@ -668,14 +529,13 @@ class MainViewModel(
     }
 
     fun createVideoReel(
-        user: PrivateUser,
         title: String,
         caption: String,
         category: String,
         durationLabel: String,
         accentTheme: String
-    ) = launchMutation(ACTION_CREATE_VIDEO, "Reel uploaded to Firebase! +15 Coins") { repo ->
-        repo.createVideoReel(user, title, caption, category, durationLabel, accentTheme)
+    ) = launchMutation(ACTION_CREATE_VIDEO, "Reel uploaded! +15 Coins") { repo ->
+        repo.createVideoReel(title, caption, category, durationLabel, accentTheme)
     }
 
     fun toggleLikeVideo(videoId: String) {
@@ -683,25 +543,24 @@ class MainViewModel(
         launchMutation("like_video_$videoId") { repo -> repo.toggleLikeVideo(videoId, liked) }
     }
 
-    fun addVideoComment(videoId: String, authorName: String, text: String) =
-        launchMutation("comment_video_$videoId") { repo -> repo.addVideoComment(videoId, authorName, text) }
+    fun addVideoComment(videoId: String, text: String) =
+        launchMutation("comment_video_$videoId") { repo -> repo.addVideoComment(videoId, text) }
 
     fun shareVideo(videoId: String) =
         launchMutation("share_video_$videoId") { repo -> repo.shareVideo(videoId) }
 
     fun createGameChallenge(
-        user: PrivateUser,
         gameName: String,
         mode: String,
         note: String,
         stakeCoins: Long
     ) = launchMutation(ACTION_CREATE_CHALLENGE, "$mode created for $gameName!") { repo ->
-        repo.createGameChallenge(user, gameName, mode, note, stakeCoins)
+        repo.createGameChallenge(gameName, mode, note, stakeCoins)
     }
 
-    fun acceptChallenge(challengeId: String, myName: String) =
+    fun acceptChallenge(challengeId: String) =
         launchMutation("accept_challenge_$challengeId", "Challenge accepted!") { repo ->
-            repo.acceptGameChallenge(challengeId, myName)
+            repo.acceptGameChallenge(challengeId)
         }
 
     fun completeChallenge(challengeId: String) =
@@ -709,18 +568,13 @@ class MainViewModel(
             repo.completeGameChallenge(challengeId)
         }
 
-    fun startChatWith(myName: String, peerId: String, peerName: String, onReady: (String) -> Unit) {
-        val repo = repository
-        if (repo == null) {
-            notifyCloudRequired()
-            return
-        }
+    fun startChatWith(peerId: String, peerName: String, onReady: (String) -> Unit) {
         val key = "start_chat_$peerId"
         if (key in _loadingActions.value) return
         viewModelScope.launch {
             beginAction(key)
             try {
-                val res = repo.startOrGetChat(myName, peerId, peerName)
+                val res = repository.startOrGetChat(peerId, peerName)
                 res.fold(
                     onSuccess = { chatId ->
                         _activeChatId.value = chatId
@@ -736,12 +590,11 @@ class MainViewModel(
         }
     }
 
-    fun sendChatMessage(chatId: String, participantIds: List<String>, senderName: String, text: String) =
-        launchMutation(ACTION_SEND_CHAT) { repo -> repo.sendChatMessage(chatId, participantIds, senderName, text) }
+    fun sendChatMessage(chatId: String, text: String) =
+        launchMutation(ACTION_SEND_CHAT) { repo -> repo.sendChatMessage(chatId, text) }
 
     fun setTyping(chatId: String, typing: Boolean) {
-        val repo = repository ?: return
-        viewModelScope.launch { repo.setTypingStatus(chatId, typing) }
+        viewModelScope.launch { repository.setTypingStatus(chatId, typing) }
     }
 
     fun claimDailyBonus() = launchMutation(ACTION_CLAIM_DAILY, "Claimed +25 Daily WeCoins!") { repo ->
@@ -753,30 +606,24 @@ class MainViewModel(
     }
 
     fun createListing(
-        user: PrivateUser,
         title: String,
         description: String,
         category: String,
         priceNgn: Long
     ) = launchMutation(ACTION_CREATE_LISTING, "Item listed on Marketplace!") { repo ->
-        repo.createMarketplaceListing(user, title, description, category, priceNgn)
+        repo.createMarketplaceListing(title, description, category, priceNgn)
     }
 
     fun markListingSold(itemId: String) = launchMutation("mark_sold_$itemId", "Marked as sold!") { repo ->
         repo.markListingSold(itemId)
     }
 
-    fun createAndJoinLiveRoom(user: PrivateUser, title: String, topic: String) {
-        val repo = repository
-        if (repo == null) {
-            notifyCloudRequired()
-            return
-        }
+    fun createAndJoinLiveRoom(title: String, topic: String) {
         if (ACTION_CREATE_LIVE in _loadingActions.value) return
         viewModelScope.launch {
             beginAction(ACTION_CREATE_LIVE)
             try {
-                val res = repo.createLiveRoom(user, title, topic)
+                val res = repository.createLiveRoom(title, topic)
                 res.fold(
                     onSuccess = { roomId -> _activeLiveRoomId.value = roomId },
                     onFailure = { err -> _statusBanner.value = err.localizedMessage ?: "Failed to go live" }
@@ -787,8 +634,8 @@ class MainViewModel(
         }
     }
 
-    fun sendLiveMessage(roomId: String, senderName: String, text: String) =
-        launchMutation(ACTION_SEND_LIVE) { repo -> repo.sendLiveMessage(roomId, senderName, text) }
+    fun sendLiveMessage(roomId: String, text: String) =
+        launchMutation(ACTION_SEND_LIVE) { repo -> repo.sendLiveMessage(roomId, text) }
 
     fun endLiveRoom(roomId: String) = launchMutation("end_live_$roomId", "Live stream ended") { repo ->
         _activeLiveRoomId.value = null
@@ -799,7 +646,7 @@ class MainViewModel(
         private const val TAG = "MainViewModel"
         private const val STOP_TIMEOUT_MILLIS = 5000L
 
-        const val ACTION_COMPLETE_PROFILE = "complete_profile"
+        const val ACTION_REFRESH_ALL = "refresh_all"
         const val ACTION_SAVE_ACCOUNT = "save_account"
         const val ACTION_VERIFY_EMAIL = "verify_email"
         const val ACTION_SAVE_PRIVACY = "save_privacy"

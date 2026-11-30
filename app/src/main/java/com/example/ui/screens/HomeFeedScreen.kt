@@ -50,9 +50,9 @@ fun HomeFeedScreen(
     postComments: List<Comment>,
     strings: AppStrings,
     loadingActions: Set<String> = emptySet(),
-    isCloudConnected: Boolean = true,
-    isCloudConnecting: Boolean = false,
-    onConnectToFirebase: () -> Unit = {},
+    isServerReachable: Boolean = true,
+    serverUrl: String = "",
+    onConfigureServer: () -> Unit = {},
     onSelectFeedFilter: (GlobalFeedFilter) -> Unit,
     onCreateStory: (caption: String, accentStyle: String) -> Unit,
     onCreatePost: (content: String, category: String) -> Unit,
@@ -232,12 +232,12 @@ fun HomeFeedScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Cloud Database Status Card
+            // Node.js + MongoDB Atlas Status Card
             item {
-                FirebaseCloudStatusCard(
-                    isCloudConnected = isCloudConnected,
-                    isConnecting = isCloudConnecting,
-                    onConnectClick = onConnectToFirebase,
+                CloudServerStatusCard(
+                    isServerReachable = isServerReachable,
+                    serverUrl = serverUrl,
+                    onConfigureServerClick = onConfigureServer,
                     compactWhenConnected = true
                 )
             }

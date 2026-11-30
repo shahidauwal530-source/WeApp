@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -25,7 +24,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -33,45 +31,45 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.credentials.CredentialManager
-import com.example.auth.GoogleAuthHelper
 import com.example.data.CountryInfo
 import com.example.data.GlobalCountries
 import com.example.data.GlobalLanguages
+import com.example.data.PrivateUser
+import com.example.data.remote.ApiClient
+import com.example.data.remote.RegisterRequest
 import com.example.localization.AppStrings
 import com.example.security.PasswordSecurity
+import com.example.security.PhoneVerificationService
 import com.example.ui.components.WeAppAvatar
 import com.example.ui.components.WeAppButton
 import com.example.ui.components.WeAppIconButton
 import com.example.ui.components.WeAppOutlinedButton
 import com.example.ui.components.WeAppTextButton
 import com.example.ui.theme.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 @Composable
 fun SignUpScreen(
     strings: AppStrings,
     currentLanguage: String,
+    serverUrl: String,
     initialEmailOrUsername: String = "",
     initialDisplayName: String = "",
     initialPhoneDigits: String = "",
     initialDialCountry: CountryInfo = GlobalCountries.detectDeviceCountry(),
     onToggleLanguage: (String) -> Unit,
-    onSignUpDraftPrepared: (PendingSignUpDraft) -> Unit = {},
-    onNavigateToVerification: () -> Unit = {},
-    onNavigateToSignIn: () -> Unit,
-    onAuthSuccess: () -> Unit
+    onOpenServerSettings: () -> Unit = {},
+    onRegisterSuccess: (token: String, user: PrivateUser) -> Unit,
+    onNavigateToSignIn: () -> Unit
 ) {
     BackHandler(onBack = onNavigateToSignIn)
 
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
 
     var isFormSubmitting by remember { mutableStateOf(false) }
-    var isGoogleLoading by remember { mutableStateOf(false) }
-    val isAnyLoading = isFormSubmitting || isGoogleLoading
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     val detectedCountry = remember { GlobalCountries.detectDeviceCountry() }
@@ -93,7 +91,7 @@ fun SignUpScreen(
     var signUpConfirmPassword by remember { mutableStateOf("") }
     var signUpPasswordVisible by remember { mutableStateOf(false) }
     var signUpConfirmPasswordVisible by remember { mutableStateOf(false) }
-    var signUpPasswordLock by remember { mutableStateOf(true) }
+    var signUpPasswordLock by remember { mutableStateOf(false) }
     var signUpDob by remember { mutableStateOf("") }
     var signUpGender by remember { mutableStateOf("Prefer not to say") }
     var signUpCountry by remember { mutableStateOf(detectedCountry) }
@@ -146,130 +144,64 @@ fun SignUpScreen(
         }
     }
 
-    fun validateQuickSignUp(): String? {
-        val n = signUpDisplayName.trim()
-        val e = signUpEmail.trim()
-        val digits = signUpPhoneDigits.filter { it.isDigit() }
-        val confirmCandidate = if (signUpConfirmPassword.isNotBlank()) signUpConfirmPassword else signUpPassword
-        val passwordErr = PasswordSecurity.validateNewPassword(signUpPassword, confirmCandidate)
-        val rawUser = signUpUsername.trim().lowercase().removePrefix("@")
-        val dob = signUpDob.trim()
-        return when {
-            n.isEmpty() -> "Full name is required."
-            !android.util.Patterns.EMAIL_ADDRESS.matcher(e).matches() ->
-                "Please enter a valid email address."
-            digits.length < 7 ->
-                "Please enter a valid phone number (at least 7 digits)."
-            passwordErr != null -> passwordErr
-            rawUser.isNotEmpty() && (rawUser.length < 3 || !rawUser.matches(Regex("^[a-z0-9_]+$"))) ->
-                "Username must be at least 3 characters (letters, numbers, underscores)."
-            dob.isNotEmpty() && !GlobalCountries.isAtLeast13YearsOld(dob) ->
-                "Enter a valid Date of Birth (YYYY-MM-DD). You must be at least 13 years old."
-            else -> null
-        }
-    }
-
-    // Separate Function 1: Purple "Sign Up" button ONLY uses entered details (Email/Phone + Password), NEVER triggers Google
-    fun signUpWithEmailPhonePassword() {
-        if (isAnyLoading) return
-        val validation = validateQuickSignUp()
+    fun submitSignUpToServer() {
+        if (isFormSubmitting) return
+        val validation = validateSignUp()
         if (validation != null) {
             errorMessage = validation
             return
         }
-        isFormSubmitting = true
-        errorMessage = null
-        val cleanUser = signUpUsername.trim().lowercase().removePrefix("@").ifBlank {
-            val base = signUpEmail.trim().substringBefore("@")
-                .lowercase()
-                .replace(Regex("[^a-z0-9_]"), "_")
-                .trim('_')
-                .take(15)
-            val prefix = if (base.length >= 3) base else "weapp"
-            "${prefix}_${(1000..9999).random()}"
-        }
-        val hashed = PasswordSecurity.hashPassword(signUpPassword)
-        onSignUpDraftPrepared(
-            PendingSignUpDraft(
-                username = cleanUser,
-                displayName = signUpDisplayName.trim(),
-                email = signUpEmail.trim(),
-                dialCountry = signUpDialCountry,
-                phoneDigits = signUpPhoneDigits.trim(),
-                dateOfBirth = signUpDob.trim().ifBlank { "2000-01-01" },
-                gender = signUpGender,
-                selectedCountry = signUpCountry,
-                state = signUpState.trim().ifBlank { signUpCountry.defaultState },
-                city = signUpCity.trim().ifBlank { signUpCountry.defaultCity },
-                bio = signUpBio.trim(),
-                photoUrl = signUpPhotoUrl,
-                passwordHash = hashed.hash,
-                passwordSalt = hashed.salt,
-                passwordLockEnabled = signUpPasswordLock,
-                emailVerified = false,
-                acceptedTerms = true,
-                autoCompleteProfile = true,
-                verificationCompleted = false
-            )
-        )
-        signUpPassword = ""
-        signUpConfirmPassword = ""
-        isFormSubmitting = false
-        onNavigateToVerification()
-    }
-
-    // Separate Function 2: White "Sign up with Google" button ONLY triggers Google Sign-Up
-    fun signUpWithGoogle() {
-        if (isAnyLoading) return
-        isGoogleLoading = true
-        errorMessage = null
-        val rawUser = signUpUsername.trim().lowercase().removePrefix("@")
-        val rawEmail = signUpEmail.trim()
-        val rawName = signUpDisplayName.trim()
-        val rawPhone = signUpPhoneDigits.trim()
-        if (rawUser.length >= 3 && rawName.isNotEmpty() && rawEmail.isNotEmpty() && rawPhone.length >= 7 && signUpPassword.length >= 8) {
-            val hashed = PasswordSecurity.hashPassword(signUpPassword)
-            onSignUpDraftPrepared(
-                PendingSignUpDraft(
-                    username = rawUser,
-                    displayName = rawName,
-                    email = rawEmail,
-                    dialCountry = signUpDialCountry,
-                    phoneDigits = rawPhone,
-                    dateOfBirth = signUpDob.trim(),
-                    gender = signUpGender,
-                    selectedCountry = signUpCountry,
-                    state = signUpState.trim(),
-                    city = signUpCity.trim(),
-                    bio = signUpBio.trim(),
-                    photoUrl = signUpPhotoUrl,
-                    passwordHash = hashed.hash,
-                    passwordSalt = hashed.salt,
-                    passwordLockEnabled = signUpPasswordLock,
-                    emailVerified = false,
-                    acceptedTerms = signUpAcceptedTerms,
-                    autoCompleteProfile = false,
-                    verificationCompleted = false
+        scope.launch {
+            isFormSubmitting = true
+            errorMessage = null
+            try {
+                val cleanUser = signUpUsername.trim().lowercase().removePrefix("@")
+                val e164Phone = PhoneVerificationService.formatE164Phone(
+                    signUpDialCountry.dialCode,
+                    signUpPhoneDigits
+                ).ifBlank {
+                    "${signUpDialCountry.dialCode}${signUpPhoneDigits.filter { it.isDigit() }}"
+                }
+                val response = ApiClient.service().register(
+                    RegisterRequest(
+                        username = cleanUser,
+                        displayName = signUpDisplayName.trim(),
+                        email = signUpEmail.trim().lowercase(),
+                        phone = e164Phone,
+                        password = signUpPassword,
+                        countryCode = signUpCountry.code,
+                        countryName = signUpCountry.name,
+                        countryFlag = signUpCountry.flag,
+                        state = signUpState.trim(),
+                        city = signUpCity.trim(),
+                        currencyCode = signUpCountry.currencyCode,
+                        bio = signUpBio.trim(),
+                        dateOfBirth = signUpDob.trim(),
+                        gender = signUpGender,
+                        photoUrl = signUpPhotoUrl,
+                        themeMode = "dark",
+                        language = currentLanguage,
+                        passwordLockEnabled = signUpPasswordLock,
+                        deviceName = ApiClient.currentDeviceName(),
+                        deviceKey = ApiClient.currentDeviceKey()
+                    )
                 )
-            )
-        }
-        GoogleAuthHelper.onGoogleSignInClicked(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = {
-                isGoogleLoading = false
-                onAuthSuccess()
-            },
-            onAuthError = { msg ->
-                isGoogleLoading = false
-                errorMessage = msg
-            },
-            scope = scope,
-            onAuthCancelled = {
-                isGoogleLoading = false
-                errorMessage = "Sign-up verification was cancelled. Please select a Google account to continue."
+                val user = response.user
+                if (response.token.isBlank() || user == null) {
+                    errorMessage = "Server returned an incomplete registration response."
+                } else {
+                    signUpPassword = ""
+                    signUpConfirmPassword = ""
+                    onRegisterSuccess(response.token, user)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                errorMessage = ApiClient.parseErrorMessage(e, "Failed to create WeApp account.")
+            } finally {
+                isFormSubmitting = false
             }
-        )
+        }
     }
 
     val genderOptions = listOf("Male", "Female", "Other", "Prefer not to say")
@@ -287,7 +219,7 @@ fun SignUpScreen(
             .testTag("sign_up_screen")
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Dedicated Sign Up Screen Top Navigation Header
+            // Top Navigation Header
             Surface(
                 color = Color(0xFF0D1128).copy(alpha = 0.92f),
                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
@@ -326,7 +258,7 @@ fun SignUpScreen(
                                 color = Color.White
                             )
                             Text(
-                                text = strings.appName + " • " + strings.slogan,
+                                text = "${strings.appName} • ${strings.slogan}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = WeBlueLight
                             )
@@ -363,6 +295,40 @@ fun SignUpScreen(
                             selected = currentLanguage == code,
                             onClick = { onToggleLanguage(code) },
                             label = { Text(label) }
+                        )
+                    }
+                }
+
+                Surface(
+                    onClick = onOpenServerSettings,
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color.White.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, WeBlueLight.copy(alpha = 0.35f)),
+                    modifier = Modifier.testTag("signup_server_url_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Dns,
+                            contentDescription = "Server URL",
+                            tint = WeBlueLight,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Server: ${serverUrl.removeSuffix("/")}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White.copy(alpha = 0.9f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Icon(
+                            imageVector = Icons.Filled.Edit,
+                            contentDescription = null,
+                            tint = DarkOnSurfaceVariant,
+                            modifier = Modifier.size(14.dp)
                         )
                     }
                 }
@@ -868,30 +834,7 @@ fun SignUpScreen(
                     }
                 }
 
-                WeAppButton(
-                    onClick = ::signUpWithEmailPhonePassword,
-                    enabled = !isAnyLoading,
-                    isLoading = isFormSubmitting,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = WePurple,
-                        contentColor = Color.White,
-                        disabledContainerColor = WePurple.copy(alpha = 0.6f),
-                        disabledContentColor = Color.White
-                    ),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .testTag("inline_signup_button")
-                ) {
-                    Text(
-                        text = "Sign Up",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(10.dp))
             }
 
             // Pinned Bottom Sign Up Action Bar + Link back to Sign In Screen
@@ -942,41 +885,26 @@ fun SignUpScreen(
                     }
 
                     WeAppButton(
-                        onClick = ::signUpWithGoogle,
-                        enabled = !isAnyLoading,
-                        isLoading = isGoogleLoading,
+                        onClick = ::submitSignUpToServer,
+                        enabled = !isFormSubmitting,
+                        isLoading = isFormSubmitting,
                         autoTapLoading = false,
-                        spinnerColor = WePurple,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = WePurple,
+                            contentColor = Color.White,
+                            disabledContainerColor = WePurple.copy(alpha = 0.6f),
+                            disabledContentColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(52.dp)
-                            .testTag("bottom_signup_button"),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color.White,
-                            contentColor = Color(0xFF1A1A2E),
-                            disabledContainerColor = Color.White.copy(alpha = 0.7f),
-                            disabledContentColor = Color(0xFF1A1A2E)
-                        ),
-                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 4.dp)
+                            .testTag("bottom_signup_button")
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = Color(0xFFF3F4F6),
-                            modifier = Modifier.size(28.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = "G",
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 16.sp,
-                                    color = WeBlue
-                                )
-                            }
-                        }
-                        Spacer(Modifier.width(10.dp))
+                        Icon(Icons.Filled.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
                         Text(
-                            text = strings.signUpWithGoogle,
+                            text = strings.createAccountBtn,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
@@ -995,7 +923,7 @@ fun SignUpScreen(
                         Spacer(Modifier.width(4.dp))
                         WeAppTextButton(
                             onClick = onNavigateToSignIn,
-                            enabled = !isAnyLoading,
+                            enabled = !isFormSubmitting,
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .testTag("go_to_signin_button")

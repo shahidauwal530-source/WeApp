@@ -1,0 +1,353 @@
+package com.example.data.remote
+
+import androidx.annotation.Keep
+import com.example.data.ChatMessage
+import com.example.data.ChatThread
+import com.example.data.Comment
+import com.example.data.GameChallenge
+import com.example.data.LiveMessage
+import com.example.data.LiveRoom
+import com.example.data.LoginSession
+import com.example.data.MarketplaceListing
+import com.example.data.Post
+import com.example.data.PrivateUser
+import com.example.data.PublicUser
+import com.example.data.SafetyListEntry
+import com.example.data.Story
+import com.example.data.UserNotification
+import com.example.data.VideoReel
+import com.example.data.WalletTransaction
+
+@Keep
+data class ApiErrorEnvelope(
+    val error: String? = null,
+    val cooldownRemainingSeconds: Int? = null,
+    val valid: Boolean? = null
+)
+
+@Keep
+data class HealthResponse(
+    val ok: Boolean = false,
+    val server: String = "",
+    val service: String = "",
+    val database: String = "disconnected",
+    val timestampMillis: Long = 0L
+)
+
+@Keep
+data class CheckUsernameResponse(val available: Boolean = false)
+
+@Keep
+data class AuthResponse(
+    val token: String = "",
+    val user: PrivateUser? = null
+)
+
+@Keep
+data class UserResponse(val user: PrivateUser? = null)
+
+@Keep
+data class OkResponse(val ok: Boolean = false)
+
+@Keep
+data class VerifyPasswordResponse(val valid: Boolean = false)
+
+@Keep
+data class SendEmailOtpResponse(
+    val sent: Boolean = false,
+    val cooldownSeconds: Int = 60,
+    val expiresMinutes: Int = 10
+)
+
+@Keep
+data class VerifyEmailOtpResponse(
+    val verified: Boolean = false,
+    val email: String = ""
+)
+
+@Keep
+data class UsersPublicResponse(val users: List<PublicUser> = emptyList())
+
+@Keep
+data class StoriesResponse(val stories: List<Story> = emptyList())
+
+@Keep
+data class StoryResponse(val story: Story? = null)
+
+@Keep
+data class PostsResponse(val posts: List<Post> = emptyList())
+
+@Keep
+data class PostResponse(val post: Post? = null)
+
+@Keep
+data class LikeResponse(val liked: Boolean = false)
+
+@Keep
+data class CommentsResponse(val comments: List<Comment> = emptyList())
+
+@Keep
+data class CommentResponse(val comment: Comment? = null)
+
+@Keep
+data class VideosResponse(val videos: List<VideoReel> = emptyList())
+
+@Keep
+data class ChallengesResponse(val challenges: List<GameChallenge> = emptyList())
+
+@Keep
+data class ChatsResponse(val chats: List<ChatThread> = emptyList())
+
+@Keep
+data class StartChatResponse(
+    val chatId: String = "",
+    val chat: ChatThread? = null
+)
+
+@Keep
+data class ChatMessagesResponse(val messages: List<ChatMessage> = emptyList())
+
+@Keep
+data class MarketplaceResponse(val listings: List<MarketplaceListing> = emptyList())
+
+@Keep
+data class LiveRoomsResponse(val rooms: List<LiveRoom> = emptyList())
+
+@Keep
+data class LiveRoomResponse(val room: LiveRoom? = null)
+
+@Keep
+data class LiveMessagesResponse(val messages: List<LiveMessage> = emptyList())
+
+@Keep
+data class WalletTransactionsResponse(val transactions: List<WalletTransaction> = emptyList())
+
+@Keep
+data class SafetyListResponse(val safetyList: List<SafetyListEntry> = emptyList())
+
+@Keep
+data class NotificationsResponse(val notifications: List<UserNotification> = emptyList())
+
+@Keep
+data class SessionsResponse(val sessions: List<LoginSession> = emptyList())
+
+@Keep
+data class FeedPrefsResponse(
+    val likedPostIds: List<String> = emptyList(),
+    val likedVideoIds: List<String> = emptyList(),
+    val hiddenPostIds: List<String> = emptyList(),
+    val followingIds: List<String> = emptyList()
+)
+
+// --- Request Bodies ---
+
+@Keep
+data class RegisterRequest(
+    val username: String,
+    val displayName: String,
+    val email: String,
+    val phone: String,
+    val password: String,
+    val countryCode: String,
+    val countryName: String,
+    val countryFlag: String,
+    val state: String,
+    val city: String,
+    val currencyCode: String,
+    val bio: String,
+    val dateOfBirth: String,
+    val gender: String,
+    val photoUrl: String,
+    val themeMode: String,
+    val language: String,
+    val passwordLockEnabled: Boolean,
+    val deviceName: String,
+    val deviceKey: String
+)
+
+@Keep
+data class LoginRequest(
+    val identifier: String,
+    val phone: String,
+    val password: String,
+    val deviceName: String,
+    val deviceKey: String
+)
+
+@Keep
+data class VerifyPasswordRequest(val password: String)
+
+@Keep
+data class UpdatePasswordRequest(
+    val currentPassword: String,
+    val newPassword: String,
+    val confirmPassword: String
+)
+
+@Keep
+data class SendEmailOtpRequest(
+    val email: String,
+    val purpose: String = "verify_email",
+    val language: String = "en"
+)
+
+@Keep
+data class VerifyEmailOtpRequest(
+    val email: String,
+    val code: String
+)
+
+@Keep
+data class ForgotPasswordResetRequest(
+    val email: String,
+    val code: String,
+    val newPassword: String,
+    val confirmPassword: String
+)
+
+@Keep
+data class UpdateAccountRequest(
+    val displayName: String,
+    val username: String,
+    val email: String,
+    val phone: String,
+    val dateOfBirth: String,
+    val gender: String,
+    val countryCode: String,
+    val countryName: String,
+    val countryFlag: String,
+    val currencyCode: String,
+    val state: String,
+    val city: String,
+    val bio: String,
+    val website: String,
+    val work: String,
+    val education: String,
+    val relationshipStatus: String,
+    val photoUrl: String,
+    val coverPhotoUrl: String,
+    val emailVerified: Boolean? = null
+)
+
+@Keep
+data class MarkEmailVerifiedRequest(val email: String)
+
+@Keep
+data class UpdatePrivacyRequest(
+    val privacyPosts: String,
+    val privacyFollow: String,
+    val privacyMessage: String,
+    val privacyFriends: String,
+    val privacyTag: String,
+    val privacyContact: String,
+    val privacyBirthday: String,
+    val searchableByEmail: Boolean,
+    val searchableByPhone: Boolean,
+    val searchableByUsername: Boolean
+)
+
+@Keep
+data class UpdateNotificationsRequest(
+    val notifLikes: Boolean,
+    val notifComments: Boolean,
+    val notifFollows: Boolean,
+    val notifMessages: Boolean,
+    val notifChallenges: Boolean,
+    val notifLive: Boolean,
+    val notifFriendRequests: Boolean,
+    val notifPush: Boolean,
+    val notifSound: Boolean,
+    val notifVibration: Boolean,
+    val notifEmail: Boolean
+)
+
+@Keep
+data class UpdateSecurityRequest(
+    val twoFactorEnabled: Boolean,
+    val loginAlertsEnabled: Boolean,
+    val passwordLockEnabled: Boolean
+)
+
+@Keep
+data class UpdateAppearanceRequest(
+    val themeMode: String,
+    val fontSize: String,
+    val language: String,
+    val dataSaver: Boolean,
+    val autoPlayVideos: Boolean,
+    val showFewerAds: Boolean
+)
+
+@Keep
+data class SessionRegisterRequest(
+    val deviceName: String,
+    val deviceKey: String,
+    val city: String,
+    val countryName: String
+)
+
+@Keep
+data class FollowUserRequest(val targetName: String)
+
+@Keep
+data class CreateStoryRequest(val caption: String, val accentStyle: String)
+
+@Keep
+data class CreatePostRequest(val content: String, val category: String)
+
+@Keep
+data class CreateCommentRequest(val text: String)
+
+@Keep
+data class CreateVideoRequest(
+    val title: String,
+    val caption: String,
+    val category: String,
+    val durationLabel: String,
+    val accentTheme: String
+)
+
+@Keep
+data class CreateChallengeRequest(
+    val gameName: String,
+    val mode: String,
+    val note: String,
+    val stakeCoins: Long
+)
+
+@Keep
+data class StartChatRequest(val peerId: String, val peerName: String)
+
+@Keep
+data class SendMessageRequest(val text: String)
+
+@Keep
+data class TypingStatusRequest(val typing: Boolean)
+
+@Keep
+data class CreateListingRequest(
+    val title: String,
+    val description: String,
+    val category: String,
+    val priceNgn: Long
+)
+
+@Keep
+data class CreateLiveRoomRequest(val title: String, val topic: String)
+
+@Keep
+data class AdjustViewerRequest(val delta: Int)
+
+@Keep
+data class UpgradePlanRequest(val plan: String)
+
+@Keep
+data class SafetyEntryRequest(val targetName: String, val listType: String)
+
+@Keep
+data class ContentReportRequest(
+    val targetType: String,
+    val targetId: String,
+    val reason: String,
+    val details: String
+)

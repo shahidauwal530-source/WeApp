@@ -1,21 +1,16 @@
 package com.example.data
 
 import androidx.annotation.Keep
-import com.google.firebase.Timestamp
-import com.google.firebase.firestore.DocumentId
-import com.google.firebase.firestore.IgnoreExtraProperties
-import com.google.firebase.firestore.ServerTimestamp
 
 @Keep
-@IgnoreExtraProperties
 data class PrivateUser(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val userId: String = "",
     val username: String = "",
     val displayName: String = "",
     val email: String = "",
     val emailVerified: Boolean = false,
-    val emailVerifiedAt: Timestamp? = null,
+    val emailVerifiedAt: Long? = null,
     val phone: String = "",
     val countryCode: String = "US",
     val countryName: String = "United States",
@@ -48,9 +43,10 @@ data class PrivateUser(
     val twoFactorEnabled: Boolean = false,
     val loginAlertsEnabled: Boolean = true,
     val passwordLockEnabled: Boolean = false,
+    val hasPassword: Boolean = false,
     val passwordHash: String = "",
     val passwordSalt: String = "",
-    val passwordUpdatedAt: Timestamp? = null,
+    val passwordUpdatedAt: Long? = null,
     val accountStatus: String = "active",
     val privacyPosts: String = "Everyone",
     val privacyFollow: String = "Everyone",
@@ -73,14 +69,13 @@ data class PrivateUser(
     val notifSound: Boolean = true,
     val notifVibration: Boolean = true,
     val notifEmail: Boolean = false,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAt: Long? = null,
+    val updatedAt: Long? = null
 )
 
 @Keep
-@IgnoreExtraProperties
 data class PublicUser(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val userId: String = "",
     val username: String = "",
     val displayName: String = "",
@@ -107,28 +102,26 @@ data class PublicUser(
     val searchableByUsername: Boolean = true,
     val accountStatus: String = "active",
     val visibility: String = "public",
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAt: Long? = null,
+    val updatedAt: Long? = null
 )
 
 @Keep
-@IgnoreExtraProperties
 data class Story(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val authorId: String = "",
     val authorName: String = "",
     val authorCity: String = "",
     val caption: String = "",
     val accentStyle: String = "purple",
     val visibility: String = "public",
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAt: Long? = null,
+    val updatedAt: Long? = null
 )
 
 @Keep
-@IgnoreExtraProperties
 data class Post(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val authorId: String = "",
     val authorName: String = "",
     val authorCity: String = "",
@@ -142,26 +135,24 @@ data class Post(
     val likesCount: Long = 0L,
     val commentsCount: Long = 0L,
     val sharesCount: Long = 0L,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAt: Long? = null,
+    val updatedAt: Long? = null
 )
 
 @Keep
-@IgnoreExtraProperties
 data class Comment(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val parentId: String = "",
     val authorId: String = "",
     val authorName: String = "",
     val text: String = "",
     val visibility: String = "public",
-    @ServerTimestamp val createdAt: Timestamp? = null
+    val createdAt: Long? = null
 )
 
 @Keep
-@IgnoreExtraProperties
 data class VideoReel(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val authorId: String = "",
     val authorName: String = "",
     val authorCity: String = "",
@@ -177,14 +168,13 @@ data class VideoReel(
     val likesCount: Long = 0L,
     val commentsCount: Long = 0L,
     val sharesCount: Long = 0L,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAt: Long? = null,
+    val updatedAt: Long? = null
 )
 
 @Keep
-@IgnoreExtraProperties
 data class GameChallenge(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val gameName: String = "Free Fire",
     val mode: String = "Challenge",
     val creatorId: String = "",
@@ -197,14 +187,13 @@ data class GameChallenge(
     val opponentName: String? = null,
     val winnerId: String? = null,
     val visibility: String = "public",
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAt: Long? = null,
+    val updatedAt: Long? = null
 )
 
 @Keep
-@IgnoreExtraProperties
 data class ChatThread(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val participantIds: List<String> = emptyList(),
     val creatorId: String = "",
     val creatorName: String = "",
@@ -213,26 +202,24 @@ data class ChatThread(
     val lastMessage: String = "",
     val lastSenderId: String = "",
     val typingUserIds: List<String> = emptyList(),
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAt: Long? = null,
+    val updatedAt: Long? = null
 )
 
 @Keep
-@IgnoreExtraProperties
 data class ChatMessage(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val chatId: String = "",
     val participantIds: List<String> = emptyList(),
     val senderId: String = "",
     val senderName: String = "",
     val text: String = "",
-    @ServerTimestamp val createdAt: Timestamp? = null
+    val createdAt: Long? = null
 )
 
 @Keep
-@IgnoreExtraProperties
 data class MarketplaceListing(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val sellerId: String = "",
     val sellerName: String = "",
     val sellerCity: String = "",
@@ -245,14 +232,13 @@ data class MarketplaceListing(
     val priceNgn: Long = 0L,
     val status: String = "available",
     val visibility: String = "public",
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAt: Long? = null,
+    val updatedAt: Long? = null
 )
 
 @Keep
-@IgnoreExtraProperties
 data class LiveRoom(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val hostId: String = "",
     val hostName: String = "",
     val title: String = "",
@@ -260,48 +246,44 @@ data class LiveRoom(
     val status: String = "live",
     val viewerCount: Long = 1L,
     val visibility: String = "public",
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAt: Long? = null,
+    val updatedAt: Long? = null
 )
 
 @Keep
-@IgnoreExtraProperties
 data class LiveMessage(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val roomId: String = "",
     val senderId: String = "",
     val senderName: String = "",
     val text: String = "",
     val visibility: String = "public",
-    @ServerTimestamp val createdAt: Timestamp? = null
+    val createdAt: Long? = null
 )
 
 @Keep
-@IgnoreExtraProperties
 data class WalletTransaction(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val userId: String = "",
     val title: String = "",
     val txType: String = "earn",
     val amount: Long = 0L,
-    @ServerTimestamp val createdAt: Timestamp? = null
+    val createdAt: Long? = null
 )
 
 @Keep
-@IgnoreExtraProperties
 data class SafetyListEntry(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val userId: String = "",
     val targetUserId: String = "",
     val targetName: String = "",
     val listType: String = "blocked",
-    @ServerTimestamp val createdAt: Timestamp? = null
+    val createdAt: Long? = null
 )
 
 @Keep
-@IgnoreExtraProperties
 data class UserNotification(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val userId: String = "",
     val actorId: String = "",
     val actorName: String = "",
@@ -309,51 +291,47 @@ data class UserNotification(
     val title: String = "",
     val body: String = "",
     val readFlag: Boolean = false,
-    @ServerTimestamp val createdAt: Timestamp? = null
+    val createdAt: Long? = null
 )
 
 @Keep
-@IgnoreExtraProperties
 data class LoginSession(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val userId: String = "",
     val deviceName: String = "",
     val city: String = "",
     val countryName: String = "",
     val activeFlag: Boolean = true,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAt: Long? = null,
+    val updatedAt: Long? = null
 )
 
 @Keep
-@IgnoreExtraProperties
 data class ContentReport(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val reporterId: String = "",
     val targetType: String = "post",
     val targetId: String = "",
     val reason: String = "Spam",
     val details: String = "",
-    @ServerTimestamp val createdAt: Timestamp? = null
+    val createdAt: Long? = null
 )
 
 @Keep
-@IgnoreExtraProperties
 data class UserLike(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val userId: String = "",
     val targetId: String = "",
-    @ServerTimestamp val createdAt: Timestamp? = null
+    val createdAt: Long? = null
 )
 
 @Keep
-@IgnoreExtraProperties
 data class UserFollow(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val userId: String = "",
     val targetUserId: String = "",
     val targetName: String = "",
-    @ServerTimestamp val createdAt: Timestamp? = null
+    val createdAt: Long? = null
 )
 
 enum class SubscriptionPlan(val code: String, val priceNgn: Long, val bonusCoins: Long) {

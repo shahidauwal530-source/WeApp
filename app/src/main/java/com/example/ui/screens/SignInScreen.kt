@@ -32,50 +32,51 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.credentials.CredentialManager
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.R
-import com.example.auth.GoogleAuthHelper
 import com.example.data.CountryInfo
 import com.example.data.GlobalCountries
 import com.example.data.GlobalLanguages
-import com.example.data.LocalCredentialAuthResult
-import com.example.data.LocalCredentialAuthenticator
 import com.example.data.PrivateUser
-import com.example.data.SavedAccountRecord
+import com.example.data.remote.ApiClient
+import com.example.data.remote.ForgotPasswordResetRequest
+import com.example.data.remote.LoginRequest
 import com.example.localization.AppStrings
+import com.example.security.EmailSendResult
+import com.example.security.EmailVerificationService
+import com.example.security.PasswordSecurity
+import com.example.security.PhoneVerificationService
 import com.example.ui.components.WeAppButton
 import com.example.ui.components.WeAppIconButton
 import com.example.ui.components.WeAppOutlinedButton
 import com.example.ui.components.WeAppTextButton
 import com.example.ui.theme.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 @Composable
 fun SignInScreen(
     strings: AppStrings,
     currentLanguage: String,
+    serverUrl: String,
     initialRememberSession: Boolean = true,
     initialSignInHint: String = "",
     initialErrorMessage: String? = null,
-    savedAccounts: List<SavedAccountRecord> = emptyList(),
     onConsumeInitialError: () -> Unit = {},
     onToggleLanguage: (String) -> Unit,
     onRememberSessionChanged: (Boolean, String) -> Unit = { _, _ -> },
-    onSignInHintPrepared: (PendingSignInHint) -> Unit = {},
-    onCredentialsSignInSuccess: (PrivateUser) -> Unit = {},
-    onNavigateToSignUp: (prefillEmailOrUser: String, prefillPhone: String, dialCountry: CountryInfo) -> Unit,
-    onAuthSuccess: () -> Unit
+    onOpenServerSettings: () -> Unit = {},
+    onLoginSuccess: (token: String, user: PrivateUser, rememberSession: Boolean, signInHint: String) -> Unit,
+    onNavigateToSignUp: (prefillEmailOrUser: String, prefillPhone: String, dialCountry: CountryInfo) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
 
-    var isCredentialsLoading by remember { mutableStateOf(false) }
-    var isGoogleLoading by remember { mutableStateOf(false) }
-    val isAnyLoading = isCredentialsLoading || isGoogleLoading
+    var isSigningIn by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf(initialErrorMessage) }
 
     LaunchedEffect(initialErrorMessage) {
@@ -94,6 +95,7 @@ fun SignInScreen(
     var rememberSession by remember(initialRememberSession) { mutableStateOf(initialRememberSession) }
     var usePhoneSignIn by remember { mutableStateOf(false) }
     var showSignInDialPicker by remember { mutableStateOf(false) }
+    var showForgotPasswordDialog by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
 
     BackHandler(enabled = usePhoneSignIn) {
@@ -103,11 +105,11 @@ fun SignInScreen(
 
     val darkFieldColors = weAppDarkAuthFieldColors()
 
-    fun validateStrictCredentialsSignIn(): String? {
+    fun validateSignInInputs(): String? {
         if (!usePhoneSignIn) {
             val id = signInIdentifier.trim()
             if (id.isEmpty()) {
-                return "Please enter your email address."
+                return "Please enter your email address or @username."
             }
             val cleanUser = id.removePrefix("@")
             val validEmail = android.util.Patterns.EMAIL_ADDRESS.matcher(id).matches()
@@ -133,75 +135,50 @@ fun SignInScreen(
         return null
     }
 
-    // Separate Function 1: Purple "Sign In" button ONLY uses Email/Phone + Password (NEVER triggers Google)
-    fun signInWithCredentials() {
-        if (isAnyLoading) return
-        val validation = validateStrictCredentialsSignIn()
+    fun signInWithServer() {
+        if (isSigningIn) return
+        val validation = validateSignInInputs()
         if (validation != null) {
             errorMessage = validation
             return
         }
-        isCredentialsLoading = true
-        errorMessage = null
-        val activeIdentifier = if (!usePhoneSignIn) signInIdentifier.trim() else ""
-        val activePhone = if (usePhoneSignIn) signInPhoneDigits.trim() else ""
-        when (
-            val match = LocalCredentialAuthenticator.authenticate(
-                savedAccounts = savedAccounts,
-                identifier = activeIdentifier,
-                phoneDigits = activePhone,
-                dialCode = signInDialCountry.dialCode,
-                password = signInPassword
-            )
-        ) {
-            is LocalCredentialAuthResult.Success -> {
-                onRememberSessionChanged(rememberSession, activeIdentifier.ifBlank { match.user.email })
-                signInPassword = ""
-                isCredentialsLoading = false
-                onCredentialsSignInSuccess(match.user)
-            }
-            is LocalCredentialAuthResult.Failure -> {
-                isCredentialsLoading = false
-                errorMessage = match.message
+        scope.launch {
+            isSigningIn = true
+            errorMessage = null
+            try {
+                val activeIdentifier = if (!usePhoneSignIn) signInIdentifier.trim() else ""
+                val activePhone = if (usePhoneSignIn) {
+                    PhoneVerificationService.formatE164Phone(signInDialCountry.dialCode, signInPhoneDigits)
+                        .ifBlank { "${signInDialCountry.dialCode}${signInPhoneDigits.filter { it.isDigit() }}" }
+                } else {
+                    ""
+                }
+                val response = ApiClient.service().login(
+                    LoginRequest(
+                        identifier = activeIdentifier,
+                        phone = activePhone,
+                        password = signInPassword,
+                        deviceName = ApiClient.currentDeviceName(),
+                        deviceKey = ApiClient.currentDeviceKey()
+                    )
+                )
+                val user = response.user
+                if (response.token.isBlank() || user == null) {
+                    errorMessage = "Server returned an invalid login session."
+                } else {
+                    val savedHint = activeIdentifier.ifBlank { user.email }
+                    signInPassword = ""
+                    onRememberSessionChanged(rememberSession, savedHint)
+                    onLoginSuccess(response.token, user, rememberSession, savedHint)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                errorMessage = ApiClient.parseErrorMessage(e, "Failed to sign in to WeApp server.")
+            } finally {
+                isSigningIn = false
             }
         }
-    }
-
-    // Separate Function 2: White "Sign in with Google" button ONLY triggers Google Sign-In
-    fun signInWithGoogle() {
-        if (isAnyLoading) return
-        isGoogleLoading = true
-        errorMessage = null
-        val activeIdentifier = if (!usePhoneSignIn) signInIdentifier.trim() else ""
-        val activePhone = if (usePhoneSignIn) signInPhoneDigits.trim() else ""
-        onRememberSessionChanged(rememberSession, activeIdentifier)
-        onSignInHintPrepared(
-            PendingSignInHint(
-                identifier = activeIdentifier,
-                dialCountry = signInDialCountry,
-                phoneDigits = activePhone,
-                enteredPassword = "",
-                rememberSession = rememberSession,
-                verifyCredentialsStrictly = false
-            )
-        )
-        GoogleAuthHelper.onGoogleSignInClicked(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = {
-                isGoogleLoading = false
-                onAuthSuccess()
-            },
-            onAuthError = { msg ->
-                isGoogleLoading = false
-                errorMessage = msg
-            },
-            scope = scope,
-            onAuthCancelled = {
-                isGoogleLoading = false
-                errorMessage = "Sign-in was cancelled. Please select a Google account to continue."
-            }
-        )
     }
 
     Box(
@@ -223,8 +200,8 @@ fun SignInScreen(
                     .widthIn(max = 560.dp)
                     .align(Alignment.CenterHorizontally)
                     .verticalScroll(scrollState)
-                    .padding(horizontal = 20.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 LazyRow(
@@ -236,6 +213,41 @@ fun SignInScreen(
                             selected = currentLanguage == code,
                             onClick = { onToggleLanguage(code) },
                             label = { Text(label) }
+                        )
+                    }
+                }
+
+                // Server Endpoint Selector Chip
+                Surface(
+                    onClick = onOpenServerSettings,
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color.White.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, WeBlueLight.copy(alpha = 0.35f)),
+                    modifier = Modifier.testTag("signin_server_url_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Dns,
+                            contentDescription = "Server URL",
+                            tint = WeBlueLight,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Server: ${serverUrl.removeSuffix("/")}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White.copy(alpha = 0.9f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Icon(
+                            imageVector = Icons.Filled.Edit,
+                            contentDescription = null,
+                            tint = DarkOnSurfaceVariant,
+                            modifier = Modifier.size(14.dp)
                         )
                     }
                 }
@@ -286,7 +298,7 @@ fun SignInScreen(
                         textAlign = TextAlign.Center
                     )
                     Text(
-                        text = strings.slogan + " • " + strings.tagline,
+                        text = "${strings.slogan} • ${strings.tagline}",
                         style = MaterialTheme.typography.labelLarge,
                         color = WePurpleLight,
                         textAlign = TextAlign.Center
@@ -313,7 +325,7 @@ fun SignInScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Text(
-                            text = "Sign In Details",
+                            text = "Account Credentials",
                             style = MaterialTheme.typography.titleMedium,
                             color = Color.White,
                             fontWeight = FontWeight.Bold
@@ -326,8 +338,8 @@ fun SignInScreen(
                                     signInIdentifier = it
                                     errorMessage = null
                                 },
-                                label = { Text(strings.emailLabel) },
-                                placeholder = { Text("you@gmail.com") },
+                                label = { Text(strings.emailOrUsernameLabel) },
+                                placeholder = { Text("you@gmail.com or @username") },
                                 leadingIcon = { Icon(Icons.Filled.Email, contentDescription = null) },
                                 keyboardOptions = KeyboardOptions(
                                     keyboardType = KeyboardType.Email,
@@ -436,7 +448,8 @@ fun SignInScreen(
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.Start
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (!usePhoneSignIn) {
                                 WeAppTextButton(
@@ -444,13 +457,13 @@ fun SignInScreen(
                                         usePhoneSignIn = true
                                         errorMessage = null
                                     },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                                     modifier = Modifier
                                         .defaultMinSize(minHeight = 48.dp)
                                         .testTag("other_ways_to_sign_in_button")
                                 ) {
                                     Text(
-                                        text = "Other ways to sign in",
+                                        text = "Use Phone Number",
                                         style = MaterialTheme.typography.labelLarge,
                                         color = WeBlueLight,
                                         fontWeight = FontWeight.SemiBold
@@ -462,7 +475,7 @@ fun SignInScreen(
                                         usePhoneSignIn = false
                                         errorMessage = null
                                     },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                                     modifier = Modifier
                                         .defaultMinSize(minHeight = 48.dp)
                                         .testTag("use_email_instead_button")
@@ -473,14 +486,29 @@ fun SignInScreen(
                                         tint = WeBlueLight,
                                         modifier = Modifier.size(16.dp)
                                     )
-                                    Spacer(Modifier.width(6.dp))
+                                    Spacer(Modifier.width(4.dp))
                                     Text(
-                                        text = "Use Email instead",
+                                        text = "Use Email",
                                         style = MaterialTheme.typography.labelLarge,
                                         color = WeBlueLight,
                                         fontWeight = FontWeight.SemiBold
                                     )
                                 }
+                            }
+
+                            WeAppTextButton(
+                                onClick = { showForgotPasswordDialog = true },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("forgot_password_button")
+                            ) {
+                                Text(
+                                    text = "Forgot Password?",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = WePurpleLight,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                         }
 
@@ -518,33 +546,10 @@ fun SignInScreen(
                     }
                 }
 
-                WeAppButton(
-                    onClick = ::signInWithCredentials,
-                    enabled = !isAnyLoading,
-                    isLoading = isCredentialsLoading,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = WePurple,
-                        contentColor = Color.White,
-                        disabledContainerColor = WePurple.copy(alpha = 0.6f),
-                        disabledContentColor = Color.White
-                    ),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .testTag("inline_signin_button")
-                ) {
-                    Text(
-                        text = "Sign In",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(10.dp))
             }
 
-            // Pinned Bottom Sign In Action Bar + Link to separate Sign Up Screen
+            // Pinned Bottom Sign In Action Bar + Link to Sign Up Screen
             Surface(
                 color = Color(0xFF0E0C22).copy(alpha = 0.96f),
                 tonalElevation = 8.dp,
@@ -591,64 +596,26 @@ fun SignInScreen(
                         }
                     }
 
-                    WeAppButton(
-                        onClick = ::signInWithGoogle,
-                        enabled = !isAnyLoading,
-                        isLoading = isGoogleLoading,
-                        autoTapLoading = false,
-                        spinnerColor = WePurple,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .testTag("google_sign_in_button"),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color.White,
-                            contentColor = Color(0xFF1A1A2E),
-                            disabledContainerColor = Color.White.copy(alpha = 0.7f),
-                            disabledContentColor = Color(0xFF1A1A2E)
-                        ),
-                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 4.dp)
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = Color(0xFFF3F4F6),
-                            modifier = Modifier.size(28.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = "G",
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 16.sp,
-                                    color = WeBlue
-                                )
-                            }
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = strings.signInWithGoogle,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         WeAppButton(
-                            onClick = ::signInWithCredentials,
-                            enabled = !isAnyLoading,
-                            isLoading = isCredentialsLoading,
+                            onClick = ::signInWithServer,
+                            enabled = !isSigningIn,
+                            isLoading = isSigningIn,
+                            autoTapLoading = false,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = WePurple,
-                                contentColor = Color.White
+                                contentColor = Color.White,
+                                disabledContainerColor = WePurple.copy(alpha = 0.6f),
+                                disabledContentColor = Color.White
                             ),
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
+                                .weight(1.2f)
+                                .height(50.dp)
                                 .testTag("bottom_signin_button")
                         ) {
                             Icon(Icons.Filled.Login, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -664,13 +631,13 @@ fun SignInScreen(
                                     signInDialCountry
                                 )
                             },
-                            enabled = !isAnyLoading,
+                            enabled = !isSigningIn,
                             border = BorderStroke(1.dp, WeBlueLight.copy(alpha = 0.65f)),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(48.dp)
+                                .height(50.dp)
                                 .testTag("go_to_signup_button")
                         ) {
                             Icon(Icons.Filled.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -681,9 +648,9 @@ fun SignInScreen(
 
                     Text(
                         text = if (currentLanguage == "ha") {
-                            "Sabon shiga ne? Danna Sign Up don buɗe sabon shafin rajista."
+                            "Sabon shiga ne? Danna Sign Up don buɗe sabon asusun MongoDB Atlas."
                         } else {
-                            "New to WeApp? Tap Sign Up to open the registration screen."
+                            "New to WeApp? Tap Sign Up to create your global account."
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = DarkOnSurfaceVariant,
@@ -705,4 +672,184 @@ fun SignInScreen(
             }
         )
     }
+
+    if (showForgotPasswordDialog) {
+        ForgotPasswordResetDialog(
+            initialEmail = signInIdentifier.trim().takeIf { it.contains("@") && !it.startsWith("@") } ?: "",
+            currentLanguage = currentLanguage,
+            onDismiss = { showForgotPasswordDialog = false },
+            onResetComplete = { resetEmail ->
+                showForgotPasswordDialog = false
+                if (!usePhoneSignIn) {
+                    signInIdentifier = resetEmail
+                }
+                errorMessage = null
+            }
+        )
+    }
+}
+
+@Composable
+internal fun ForgotPasswordResetDialog(
+    initialEmail: String,
+    currentLanguage: String,
+    onDismiss: () -> Unit,
+    onResetComplete: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var emailInput by remember { mutableStateOf(initialEmail) }
+    var codeSent by remember { mutableStateOf(false) }
+    var codeInput by remember { mutableStateOf("") }
+    var newPassword by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var isSending by remember { mutableStateOf(false) }
+    var isResetting by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var isError by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Reset Password via Email OTP") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = emailInput,
+                    onValueChange = { emailInput = it; message = null },
+                    label = { Text("Account Email") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                WeAppOutlinedButton(
+                    onClick = {
+                        if (isSending) return@WeAppOutlinedButton
+                        scope.launch {
+                            isSending = true
+                            message = null
+                            isError = false
+                            when (
+                                val res = EmailVerificationService.sendVerification(
+                                    email = emailInput.trim(),
+                                    language = currentLanguage,
+                                    purpose = "reset_password"
+                                )
+                            ) {
+                                is EmailSendResult.OtpCodeSent -> {
+                                    codeSent = true
+                                    isError = false
+                                    message = "6-digit reset code sent to ${res.email}."
+                                }
+                                is EmailSendResult.AlreadyVerified -> {
+                                    codeSent = true
+                                }
+                                is EmailSendResult.Error -> {
+                                    isError = true
+                                    message = res.message
+                                }
+                            }
+                            isSending = false
+                        }
+                    },
+                    enabled = !isSending,
+                    isLoading = isSending,
+                    autoTapLoading = false,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (codeSent) "Resend Reset Code" else "Send Reset Code")
+                }
+
+                if (codeSent) {
+                    OutlinedTextField(
+                        value = codeInput,
+                        onValueChange = { codeInput = it.filter { ch -> ch.isDigit() }.take(6); message = null },
+                        label = { Text("6-Digit Code") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = newPassword,
+                        onValueChange = { newPassword = it.take(128); message = null },
+                        label = { Text("New Password") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = confirmPassword,
+                        onValueChange = { confirmPassword = it.take(128); message = null },
+                        label = { Text("Confirm Password") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                if (message != null) {
+                    Text(
+                        text = message ?: "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isError) WeRose else WeEmerald
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (codeSent) {
+                WeAppButton(
+                    onClick = {
+                        if (isResetting) return@WeAppButton
+                        val pwdErr = PasswordSecurity.validateNewPassword(newPassword, confirmPassword)
+                        if (pwdErr != null) {
+                            isError = true
+                            message = pwdErr
+                            return@WeAppButton
+                        }
+                        if (codeInput.length != 6) {
+                            isError = true
+                            message = "Enter the 6-digit code sent to your email."
+                            return@WeAppButton
+                        }
+                        scope.launch {
+                            isResetting = true
+                            try {
+                                ApiClient.service().forgotPasswordReset(
+                                    ForgotPasswordResetRequest(
+                                        email = emailInput.trim().lowercase(),
+                                        code = codeInput.trim(),
+                                        newPassword = newPassword,
+                                        confirmPassword = confirmPassword
+                                    )
+                                )
+                                onResetComplete(emailInput.trim())
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                isError = true
+                                message = ApiClient.parseErrorMessage(e, "Failed to reset password.")
+                            } finally {
+                                isResetting = false
+                            }
+                        }
+                    },
+                    enabled = !isResetting,
+                    isLoading = isResetting,
+                    autoTapLoading = false
+                ) {
+                    Text("Reset Password")
+                }
+            }
+        },
+        dismissButton = {
+            WeAppTextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }

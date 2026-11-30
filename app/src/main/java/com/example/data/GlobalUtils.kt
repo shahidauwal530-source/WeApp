@@ -2,7 +2,6 @@ package com.example.data
 
 import android.content.Context
 import android.net.Uri
-import com.google.firebase.Timestamp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -11,6 +10,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
@@ -344,8 +344,9 @@ object GlobalLanguages {
 }
 
 object GlobalFormatters {
-    fun formatRelativeTime(timestamp: Timestamp?): String {
-        val date = timestamp?.toDate() ?: return "Just now"
+    fun formatRelativeTime(timestampMillis: Long?): String {
+        if (timestampMillis == null || timestampMillis <= 0L) return "Just now"
+        val date = Date(timestampMillis)
         val now = System.currentTimeMillis()
         val diffMs = (now - date.time).coerceAtLeast(0L)
         val mins = TimeUnit.MILLISECONDS.toMinutes(diffMs)

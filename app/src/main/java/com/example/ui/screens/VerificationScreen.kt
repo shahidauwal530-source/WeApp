@@ -22,7 +22,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -33,24 +32,17 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.credentials.CredentialManager
-import com.example.auth.GoogleAuthHelper
 import com.example.localization.AppStrings
 import com.example.security.EmailSendResult
 import com.example.security.EmailVerificationService
 import com.example.security.EmailVerifyResult
 import com.example.security.PhoneSendEvent
 import com.example.security.PhoneVerificationService
-import com.example.security.PhoneVerificationService.findActivity
 import com.example.ui.components.WeAppButton
 import com.example.ui.components.WeAppIconButton
-import com.example.ui.components.WeAppOutlinedButton
 import com.example.ui.components.WeAppTextButton
 import com.example.ui.components.rememberButtonTapLoader
 import com.example.ui.theme.*
-import com.google.firebase.Firebase
-import com.google.firebase.auth.PhoneAuthProvider
-import com.google.firebase.auth.auth
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -67,14 +59,12 @@ fun VerificationScreen(
     strings: AppStrings,
     currentLanguage: String,
     onVerified: (method: VerificationMethod) -> Unit,
-    onBackToSignUp: () -> Unit
+    onBack: () -> Unit
 ) {
-    BackHandler(onBack = onBackToSignUp)
+    BackHandler(onBack = onBack)
 
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
 
     val normalizedEmail = remember(email) { email.trim().lowercase() }
     val e164Phone = remember(dialCode, phoneDigits) {
@@ -88,18 +78,8 @@ fun VerificationScreen(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
 
-    // Email state
-    var emailCooldown by remember {
-        mutableIntStateOf(EmailVerificationService.otpCoordinator.cooldownRemainingSeconds(normalizedEmail))
-    }
+    var emailCooldown by remember { mutableIntStateOf(0) }
     var emailAutoSent by remember { mutableStateOf(false) }
-    var emailUsesFirebaseLink by remember { mutableStateOf(false) }
-    var emailNeedsGoogleToSend by remember { mutableStateOf(false) }
-    var emailOtpVerified by remember { mutableStateOf(false) }
-
-    // Phone SMS state
-    var smsVerificationId by remember { mutableStateOf("") }
-    var smsResendToken by remember { mutableStateOf<PhoneAuthProvider.ForceResendingToken?>(null) }
     var phoneCooldown by remember { mutableIntStateOf(0) }
     var phoneAutoSent by remember { mutableStateOf(false) }
 
@@ -123,10 +103,14 @@ fun VerificationScreen(
             isSending = true
             errorMessage = null
             infoMessage = null
-            emailNeedsGoogleToSend = false
-            when (val res = EmailVerificationService.sendVerification(normalizedEmail, currentLanguage)) {
+            when (
+                val res = EmailVerificationService.sendVerification(
+                    email = normalizedEmail,
+                    language = currentLanguage,
+                    purpose = "verify_email"
+                )
+            ) {
                 is EmailSendResult.OtpCodeSent -> {
-                    emailUsesFirebaseLink = false
                     emailCooldown = res.cooldownSeconds
                     infoMessage = if (currentLanguage == "ha") {
                         "An tura lambar tabbatarwa ta lambobi 6 zuwa $normalizedEmail."
@@ -134,23 +118,9 @@ fun VerificationScreen(
                         "A 6-digit verification code was sent to $normalizedEmail."
                     }
                 }
-                is EmailSendResult.FirebaseEmailSent -> {
-                    emailUsesFirebaseLink = true
-                    emailCooldown = 60
-                    infoMessage = if (currentLanguage == "ha") {
-                        "An tura saƙon tabbatarwa zuwa $normalizedEmail. Buɗe akwatin imel sannan ka danna Tabbatar ko ka yi amfani da Lambar Waya (SMS)."
-                    } else {
-                        "Verification email sent to $normalizedEmail. Confirm the email link, then tap Verify — or switch to Phone Number for a 6-digit SMS code."
-                    }
-                }
                 is EmailSendResult.AlreadyVerified -> {
                     infoMessage = "Your email $normalizedEmail is verified!"
                     onVerified(VerificationMethod.EMAIL)
-                }
-                is EmailSendResult.NeedsGoogleSignInOrResendKey -> {
-                    emailUsesFirebaseLink = false
-                    emailNeedsGoogleToSend = true
-                    errorMessage = "Configure RESEND_API_KEY in AI Studio Secrets to email 6-digit codes directly, connect with Google below to send Firebase email verification, or switch to the Phone Number tab for SMS."
                 }
                 is EmailSendResult.Error -> {
                     if (res.cooldownRemainingSeconds > 0) {
@@ -165,46 +135,19 @@ fun VerificationScreen(
 
     fun sendPhoneSmsCode(isResend: Boolean = false) {
         if (isSending || (isResend && phoneCooldown > 0)) return
-        val activity = context.findActivity()
-        if (activity == null) {
-            errorMessage = "Activity context required to send SMS verification."
-            return
-        }
         if (e164Phone.isBlank()) {
-            errorMessage = "Invalid phone number entered during Sign Up."
+            errorMessage = "Invalid phone number."
             return
         }
         isSending = true
         errorMessage = null
         infoMessage = null
-        PhoneVerificationService.sendSmsVerificationCode(
-            activity = activity,
-            e164Phone = e164Phone,
-            resendToken = if (isResend) smsResendToken else null
-        ) { event ->
+        PhoneVerificationService.sendSmsVerificationCode(e164Phone = e164Phone) { event ->
             when (event) {
                 is PhoneSendEvent.CodeSent -> {
-                    smsVerificationId = event.verificationId
-                    smsResendToken = event.resendToken
                     phoneCooldown = 60
                     isSending = false
-                    infoMessage = if (currentLanguage == "ha") {
-                        "An tura lambar SMS ta lambobi 6 zuwa ${event.e164Phone}."
-                    } else {
-                        "A 6-digit SMS verification code was sent to ${event.e164Phone}."
-                    }
-                }
-                is PhoneSendEvent.AutoVerified -> {
-                    scope.launch {
-                        isVerifying = true
-                        val res = PhoneVerificationService.verifyPhoneCredential(event.credential)
-                        isSending = false
-                        isVerifying = false
-                        res.fold(
-                            onSuccess = { onVerified(VerificationMethod.PHONE) },
-                            onFailure = { err -> errorMessage = err.localizedMessage }
-                        )
-                    }
+                    infoMessage = "A 6-digit SMS code was sent to ${event.e164Phone}."
                 }
                 is PhoneSendEvent.Failed -> {
                     isSending = false
@@ -226,65 +169,28 @@ fun VerificationScreen(
         }
     }
 
-    fun completeEmailVerificationSession() {
-        onVerified(VerificationMethod.EMAIL)
-    }
-
     fun submitCodeVerification() {
         if (isVerifying) return
         if (selectedTab == VerificationMethod.EMAIL) {
-            if (emailOtpVerified) {
-                completeEmailVerificationSession()
-                return
-            }
-            if (emailUsesFirebaseLink && codeInput.length < 6) {
-                scope.launch {
-                    isVerifying = true
-                    errorMessage = null
-                    when (val res = EmailVerificationService.checkFirebaseEmailVerified(normalizedEmail)) {
-                        is EmailVerifyResult.Verified -> {
-                            isVerifying = false
-                            completeEmailVerificationSession()
-                        }
-                        is EmailVerifyResult.Invalid -> {
-                            isVerifying = false
-                            errorMessage = res.message
-                        }
-                    }
-                }
-                return
-            }
             if (codeInput.length != 6) {
                 errorMessage = "Please enter the full 6-digit verification code."
-                return
-            }
-            when (val res = EmailVerificationService.verifyOtpCode(normalizedEmail, codeInput)) {
-                is EmailVerifyResult.Verified -> {
-                    errorMessage = null
-                    emailOtpVerified = true
-                    completeEmailVerificationSession()
-                }
-                is EmailVerifyResult.Invalid -> {
-                    errorMessage = res.message
-                }
-            }
-        } else {
-            if (codeInput.length != 6) {
-                errorMessage = "Please enter the full 6-digit SMS code."
                 return
             }
             scope.launch {
                 isVerifying = true
                 errorMessage = null
-                val res = PhoneVerificationService.verifySmsCode(smsVerificationId, codeInput)
-                isVerifying = false
-                res.fold(
-                    onSuccess = { onVerified(VerificationMethod.PHONE) },
-                    onFailure = { err ->
-                        errorMessage = err.localizedMessage ?: "Incorrect 6-digit verification code."
+                when (val res = EmailVerificationService.verifyOtpViaServer(normalizedEmail, codeInput)) {
+                    is EmailVerifyResult.Verified -> {
+                        onVerified(VerificationMethod.EMAIL)
                     }
-                )
+                    is EmailVerifyResult.Invalid -> {
+                        errorMessage = res.message
+                    }
+                }
+                isVerifying = false
             }
+        } else {
+            errorMessage = "Please verify via Email on the Email tab."
         }
     }
 
@@ -305,7 +211,6 @@ fun VerificationScreen(
             .testTag("verification_screen")
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top App Bar with Back button to Sign Up
             Surface(
                 color = Color(0xFF0D1128).copy(alpha = 0.92f),
                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
@@ -318,7 +223,7 @@ fun VerificationScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     WeAppIconButton(
-                        onClick = onBackToSignUp,
+                        onClick = onBack,
                         spinnerColor = Color.White,
                         modifier = Modifier
                             .size(48.dp)
@@ -326,7 +231,7 @@ fun VerificationScreen(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back to Sign Up",
+                            contentDescription = "Back",
                             tint = Color.White
                         )
                     }
@@ -338,7 +243,7 @@ fun VerificationScreen(
                         modifier = Modifier.weight(1f)
                     )
                     WeAppTextButton(
-                        onClick = onBackToSignUp,
+                        onClick = onBack,
                         modifier = Modifier
                             .defaultMinSize(minHeight = 48.dp)
                             .testTag("verification_back_text_button")
@@ -362,7 +267,6 @@ fun VerificationScreen(
                 verticalArrangement = Arrangement.spacedBy(18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Two Tabs Choice at Top: [ Email ] [ Phone Number ]
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = Color.White.copy(alpha = 0.06f),
@@ -396,7 +300,6 @@ fun VerificationScreen(
                     }
                 }
 
-                // Header Icon & Target Destination
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -422,11 +325,7 @@ fun VerificationScreen(
                     }
 
                     Text(
-                        text = if (selectedTab == VerificationMethod.EMAIL) {
-                            "Check your Email"
-                        } else {
-                            "Check your SMS"
-                        },
+                        text = if (selectedTab == VerificationMethod.EMAIL) "Check your Email" else "Check your SMS",
                         style = MaterialTheme.typography.headlineSmall,
                         color = Color.White,
                         fontWeight = FontWeight.ExtraBold,
@@ -439,7 +338,7 @@ fun VerificationScreen(
                             "We sent a 6-digit verification code to\n$normalizedEmail"
                         } else {
                             val displayPhone = e164Phone.ifBlank { "$dialCode$phoneDigits" }
-                            "We sent a 6-digit verification code via SMS to\n$displayPhone"
+                            "Verification SMS for $displayPhone"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = DarkOnSurfaceVariant,
@@ -447,7 +346,6 @@ fun VerificationScreen(
                     )
                 }
 
-                // 6-Box OTP Card in the middle
                 Surface(
                     shape = RoundedCornerShape(22.dp),
                     color = Color(0xFF14122B).copy(alpha = 0.94f),
@@ -532,48 +430,6 @@ fun VerificationScreen(
                             }
                         }
 
-                        if (selectedTab == VerificationMethod.EMAIL && emailNeedsGoogleToSend) {
-                            WeAppOutlinedButton(
-                                onClick = {
-                                    isSending = true
-                                    errorMessage = null
-                                    GoogleAuthHelper.onGoogleSignInClicked(
-                                        context = context,
-                                        credentialManager = credentialManager,
-                                        onAuthSuccess = {
-                                            isSending = false
-                                            emailNeedsGoogleToSend = false
-                                            sendEmailCode()
-                                        },
-                                        onAuthError = { msg ->
-                                            isSending = false
-                                            errorMessage = msg
-                                        },
-                                        scope = scope,
-                                        onAuthCancelled = {
-                                            isSending = false
-                                        }
-                                    )
-                                },
-                                isLoading = isSending,
-                                autoTapLoading = false,
-                                spinnerColor = WeBlueLight,
-                                border = BorderStroke(1.dp, WeBlueLight.copy(alpha = 0.6f)),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .testTag("verification_google_email_fallback_button")
-                            ) {
-                                Text(
-                                    text = "Connect Google to Send Verification Email",
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-
-                        // Below 6 boxes: Resend Code button + Countdown timer
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -591,11 +447,7 @@ fun VerificationScreen(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
-                                    text = if (activeCooldown > 0) {
-                                        "Resend in $formattedCountdown"
-                                    } else {
-                                        "00:00 • Ready"
-                                    },
+                                    text = if (activeCooldown > 0) "Resend in $formattedCountdown" else "00:00 • Ready",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = if (activeCooldown > 0) Color.White else WeEmerald,
                                     fontWeight = FontWeight.SemiBold
@@ -618,7 +470,7 @@ fun VerificationScreen(
                                     .testTag("verification_resend_button")
                             ) {
                                 Text(
-                                    text = "Resend Code",
+                                    text = strings.resendCodeBtn,
                                     color = if (!isSending && activeCooldown == 0) WeBlueLight else DarkOnSurfaceVariant,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -627,11 +479,11 @@ fun VerificationScreen(
                     }
                 }
 
-                // Purple "Verify" button
                 WeAppButton(
                     onClick = ::submitCodeVerification,
                     enabled = !isVerifying,
                     isLoading = isVerifying,
+                    autoTapLoading = false,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = WePurple,
                         contentColor = Color.White,
@@ -651,7 +503,7 @@ fun VerificationScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "Verify",
+                        text = strings.verifyCodeBtn,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )

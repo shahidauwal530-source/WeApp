@@ -33,7 +33,6 @@ fun EmailVerificationCard(
     currentLanguage: String = "en",
     darkSurface: Boolean = true,
     onVerified: (String) -> Unit,
-    onNeedGoogleSignIn: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val normalizedEmail = email.trim().lowercase()
@@ -43,11 +42,9 @@ fun EmailVerificationCard(
     val scope = rememberCoroutineScope()
     var isSending by remember(normalizedEmail) { mutableStateOf(false) }
     var isChecking by remember(normalizedEmail) { mutableStateOf(false) }
-    var activeFlow by remember(normalizedEmail) { mutableStateOf<String?>(null) } // "otp", "firebase", "needs_auth"
+    var codeRequested by remember(normalizedEmail) { mutableStateOf(false) }
     var codeInput by remember(normalizedEmail) { mutableStateOf("") }
-    var cooldownSeconds by remember(normalizedEmail) {
-        mutableIntStateOf(EmailVerificationService.otpCoordinator.cooldownRemainingSeconds(normalizedEmail))
-    }
+    var cooldownSeconds by remember(normalizedEmail) { mutableIntStateOf(0) }
     var statusMessage by remember(normalizedEmail) { mutableStateOf<String?>(null) }
     var statusIsError by remember(normalizedEmail) { mutableStateOf(false) }
 
@@ -93,9 +90,15 @@ fun EmailVerificationCard(
             isSending = true
             statusMessage = null
             statusIsError = false
-            when (val res = EmailVerificationService.sendVerification(normalizedEmail, currentLanguage)) {
+            when (
+                val res = EmailVerificationService.sendVerification(
+                    email = normalizedEmail,
+                    language = currentLanguage,
+                    purpose = "verify_email"
+                )
+            ) {
                 is EmailSendResult.OtpCodeSent -> {
-                    activeFlow = "otp"
+                    codeRequested = true
                     cooldownSeconds = res.cooldownSeconds
                     statusIsError = false
                     statusMessage = if (currentLanguage == "ha") {
@@ -104,30 +107,11 @@ fun EmailVerificationCard(
                         "A 6-digit verification code was sent to ${res.email}. Expires in ${res.expiresMinutes} min."
                     }
                 }
-                is EmailSendResult.FirebaseEmailSent -> {
-                    activeFlow = "firebase"
-                    cooldownSeconds = 30
-                    statusIsError = false
-                    statusMessage = if (currentLanguage == "ha") {
-                        "An tura saƙon tabbatar da imel zuwa ${res.email}. Duba akwatin imel sannan ka danna Bincika Matsayi."
-                    } else {
-                        "Verification email sent to ${res.email}. Open your inbox link, then tap Check Status."
-                    }
-                }
                 is EmailSendResult.AlreadyVerified -> {
-                    activeFlow = null
+                    codeRequested = false
                     statusIsError = false
                     statusMessage = null
                     onVerified(res.email)
-                }
-                is EmailSendResult.NeedsGoogleSignInOrResendKey -> {
-                    activeFlow = "needs_auth"
-                    statusIsError = false
-                    statusMessage = if (currentLanguage == "ha") {
-                        "Don tura lambar OTP kafin shiga Google, saita RESEND_API_KEY a AI Studio Secrets — ko ci gaba da Google don tura saƙon tabbatarwa ta Firebase zuwa ${res.email}."
-                    } else {
-                        "Add RESEND_API_KEY in AI Studio Secrets to email a 6-digit code before Google Sign-In, or verify with Google below to send a Firebase verification email to ${res.email}."
-                    }
                 }
                 is EmailSendResult.Error -> {
                     if (res.cooldownRemainingSeconds > 0) {
@@ -204,7 +188,7 @@ fun EmailVerificationCard(
                         Text(
                             text = when {
                                 cooldownSeconds > 0 -> "${strings.resendCodeBtn} (${cooldownSeconds}s)"
-                                activeFlow != null -> strings.resendCodeBtn
+                                codeRequested -> strings.resendCodeBtn
                                 else -> strings.sendCodeBtn
                             },
                             style = MaterialTheme.typography.labelMedium,
@@ -214,40 +198,43 @@ fun EmailVerificationCard(
                 }
             }
 
-            AnimatedVisibility(visible = !isVerified && activeFlow == "otp") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = codeInput,
-                            onValueChange = { raw ->
-                                codeInput = raw.filter { it.isDigit() }.take(6)
-                                statusIsError = false
-                            },
-                            label = { Text(strings.verificationCodeLabel) },
-                            placeholder = { Text("123456") },
-                            leadingIcon = { Icon(Icons.Filled.Pin, contentDescription = null) },
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Number,
-                                imeAction = ImeAction.Done
-                            ),
-                            singleLine = true,
-                            colors = fieldColors,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("email_otp_code_input")
-                        )
-                        WeAppButton(
-                            onClick = {
-                                when (val check = EmailVerificationService.verifyOtpCode(normalizedEmail, codeInput)) {
+            AnimatedVisibility(visible = !isVerified && codeRequested) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = codeInput,
+                        onValueChange = { raw ->
+                            codeInput = raw.filter { it.isDigit() }.take(6)
+                            statusIsError = false
+                        },
+                        label = { Text(strings.verificationCodeLabel) },
+                        placeholder = { Text("123456") },
+                        leadingIcon = { Icon(Icons.Filled.Pin, contentDescription = null) },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction = ImeAction.Done
+                        ),
+                        singleLine = true,
+                        colors = fieldColors,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("email_otp_code_input")
+                    )
+                    WeAppButton(
+                        onClick = {
+                            if (isChecking) return@WeAppButton
+                            scope.launch {
+                                isChecking = true
+                                when (val check = EmailVerificationService.verifyOtpViaServer(normalizedEmail, codeInput)) {
                                     is EmailVerifyResult.Verified -> {
                                         statusIsError = false
                                         statusMessage = null
                                         codeInput = ""
+                                        codeRequested = false
                                         onVerified(check.email)
                                     }
                                     is EmailVerifyResult.Invalid -> {
@@ -255,84 +242,23 @@ fun EmailVerificationCard(
                                         statusMessage = check.message
                                     }
                                 }
-                            },
-                            enabled = codeInput.length == 6,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = WeEmerald,
-                                contentColor = Color.White
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .height(54.dp)
-                                .testTag("verify_email_code_button")
-                        ) {
-                            Text(strings.verifyCodeBtn, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-
-            AnimatedVisibility(visible = !isVerified && activeFlow == "firebase") {
-                WeAppOutlinedButton(
-                    onClick = {
-                        scope.launch {
-                            isChecking = true
-                            when (val res = EmailVerificationService.checkFirebaseEmailVerified(normalizedEmail)) {
-                                is EmailVerifyResult.Verified -> {
-                                    statusIsError = false
-                                    statusMessage = null
-                                    onVerified(res.email)
-                                }
-                                is EmailVerifyResult.Invalid -> {
-                                    statusIsError = true
-                                    statusMessage = res.message
-                                }
+                                isChecking = false
                             }
-                            isChecking = false
-                        }
-                    },
-                    enabled = !isChecking,
-                    isLoading = isChecking,
-                    autoTapLoading = false,
-                    spinnerColor = WeEmerald,
-                    border = BorderStroke(1.dp, WeEmerald.copy(alpha = 0.6f)),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = WeEmerald),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("check_email_verified_button")
-                ) {
-                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = if (currentLanguage == "ha") "Bincika Matsayin Imel" else "I Verified My Email (Check Status)",
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-
-            AnimatedVisibility(visible = !isVerified && activeFlow == "needs_auth" && onNeedGoogleSignIn != null) {
-                WeAppOutlinedButton(
-                    onClick = { onNeedGoogleSignIn?.invoke() },
-                    border = BorderStroke(1.dp, WePurpleLight.copy(alpha = 0.6f)),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = if (darkSurface) Color.White else WePurple
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("verify_email_google_button")
-                ) {
-                    Icon(Icons.Filled.VerifiedUser, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = if (currentLanguage == "ha") {
-                            "Tabbatar da Google & Tura Imel"
-                        } else {
-                            "Verify with Google & Send Email"
                         },
-                        fontWeight = FontWeight.SemiBold
-                    )
+                        enabled = codeInput.length == 6 && !isChecking,
+                        isLoading = isChecking,
+                        autoTapLoading = false,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = WeEmerald,
+                            contentColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .height(54.dp)
+                            .testTag("verify_email_code_button")
+                    ) {
+                        Text(strings.verifyCodeBtn, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
 

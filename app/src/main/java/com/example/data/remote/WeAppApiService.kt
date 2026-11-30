@@ -1,0 +1,270 @@
+package com.example.data.remote
+
+import okhttp3.ResponseBody
+import retrofit2.http.Body
+import retrofit2.http.DELETE
+import retrofit2.http.GET
+import retrofit2.http.POST
+import retrofit2.http.PUT
+import retrofit2.http.Path
+import retrofit2.http.Query
+
+interface WeAppApiService {
+
+    @GET("api/health")
+    suspend fun getHealth(): HealthResponse
+
+    // --- Auth ---
+
+    @GET("api/auth/check-username/{username}")
+    suspend fun checkUsername(
+        @Path("username") username: String,
+        @Query("excludeUserId") excludeUserId: String? = null
+    ): CheckUsernameResponse
+
+    @POST("api/auth/register")
+    suspend fun register(@Body body: RegisterRequest): AuthResponse
+
+    @POST("api/auth/login")
+    suspend fun login(@Body body: LoginRequest): AuthResponse
+
+    @GET("api/auth/me")
+    suspend fun getMe(): UserResponse
+
+    @POST("api/auth/verify-password")
+    suspend fun verifyPassword(@Body body: VerifyPasswordRequest): VerifyPasswordResponse
+
+    @PUT("api/auth/password")
+    suspend fun updatePassword(@Body body: UpdatePasswordRequest): OkResponse
+
+    @POST("api/auth/send-email-otp")
+    suspend fun sendEmailOtp(@Body body: SendEmailOtpRequest): SendEmailOtpResponse
+
+    @POST("api/auth/verify-email-otp")
+    suspend fun verifyEmailOtp(@Body body: VerifyEmailOtpRequest): VerifyEmailOtpResponse
+
+    @POST("api/auth/forgot-password/reset")
+    suspend fun forgotPasswordReset(@Body body: ForgotPasswordResetRequest): OkResponse
+
+    // --- Users & Settings ---
+
+    @GET("api/users/public")
+    suspend fun getPublicUsers(): UsersPublicResponse
+
+    @PUT("api/users/me")
+    suspend fun updateAccountDetails(@Body body: UpdateAccountRequest): UserResponse
+
+    @PUT("api/users/me/email-verified")
+    suspend fun markEmailVerified(@Body body: MarkEmailVerifiedRequest): UserResponse
+
+    @PUT("api/users/me/privacy")
+    suspend fun updatePrivacy(@Body body: UpdatePrivacyRequest): UserResponse
+
+    @PUT("api/users/me/notifications")
+    suspend fun updateNotifications(@Body body: UpdateNotificationsRequest): UserResponse
+
+    @PUT("api/users/me/security")
+    suspend fun updateSecurity(@Body body: UpdateSecurityRequest): UserResponse
+
+    @PUT("api/users/me/appearance")
+    suspend fun updateAppearance(@Body body: UpdateAppearanceRequest): UserResponse
+
+    @GET("api/users/me/sessions")
+    suspend fun getSessions(): SessionsResponse
+
+    @POST("api/users/me/sessions")
+    suspend fun registerSession(@Body body: SessionRegisterRequest): OkResponse
+
+    @DELETE("api/users/me/sessions/others")
+    suspend fun revokeOtherSessions(@Query("deviceKey") deviceKey: String): OkResponse
+
+    @POST("api/users/me/deactivate")
+    suspend fun deactivateAccount(): OkResponse
+
+    @DELETE("api/users/me")
+    suspend fun deleteAccount(): OkResponse
+
+    @GET("api/users/me/export")
+    suspend fun exportUserData(): ResponseBody
+
+    @POST("api/users/{targetId}/follow")
+    suspend fun followUser(
+        @Path("targetId") targetId: String,
+        @Body body: FollowUserRequest
+    ): OkResponse
+
+    @DELETE("api/users/{targetId}/follow")
+    suspend fun unfollowUser(@Path("targetId") targetId: String): OkResponse
+
+    // --- Feed & Stories ---
+
+    @GET("api/feed/stories")
+    suspend fun getStories(): StoriesResponse
+
+    @POST("api/feed/stories")
+    suspend fun createStory(@Body body: CreateStoryRequest): StoryResponse
+
+    @GET("api/feed/posts")
+    suspend fun getPosts(): PostsResponse
+
+    @POST("api/feed/posts")
+    suspend fun createPost(@Body body: CreatePostRequest): PostResponse
+
+    @POST("api/feed/posts/{postId}/like")
+    suspend fun likePost(@Path("postId") postId: String): LikeResponse
+
+    @DELETE("api/feed/posts/{postId}/like")
+    suspend fun unlikePost(@Path("postId") postId: String): LikeResponse
+
+    @GET("api/feed/posts/{postId}/comments")
+    suspend fun getPostComments(@Path("postId") postId: String): CommentsResponse
+
+    @POST("api/feed/posts/{postId}/comments")
+    suspend fun addPostComment(
+        @Path("postId") postId: String,
+        @Body body: CreateCommentRequest
+    ): CommentResponse
+
+    @POST("api/feed/posts/{postId}/share")
+    suspend fun sharePost(@Path("postId") postId: String): OkResponse
+
+    @POST("api/feed/posts/{postId}/hide")
+    suspend fun hidePost(@Path("postId") postId: String): OkResponse
+
+    @GET("api/feed/me/preferences")
+    suspend fun getFeedPreferences(): FeedPrefsResponse
+
+    // --- Videos ---
+
+    @GET("api/videos")
+    suspend fun getVideos(): VideosResponse
+
+    @POST("api/videos")
+    suspend fun createVideo(@Body body: CreateVideoRequest): OkResponse
+
+    @POST("api/videos/{videoId}/like")
+    suspend fun likeVideo(@Path("videoId") videoId: String): OkResponse
+
+    @DELETE("api/videos/{videoId}/like")
+    suspend fun unlikeVideo(@Path("videoId") videoId: String): OkResponse
+
+    @GET("api/videos/{videoId}/comments")
+    suspend fun getVideoComments(@Path("videoId") videoId: String): CommentsResponse
+
+    @POST("api/videos/{videoId}/comments")
+    suspend fun addVideoComment(
+        @Path("videoId") videoId: String,
+        @Body body: CreateCommentRequest
+    ): OkResponse
+
+    @POST("api/videos/{videoId}/share")
+    suspend fun shareVideo(@Path("videoId") videoId: String): OkResponse
+
+    // --- Games ---
+
+    @GET("api/games/challenges")
+    suspend fun getChallenges(): ChallengesResponse
+
+    @POST("api/games/challenges")
+    suspend fun createChallenge(@Body body: CreateChallengeRequest): OkResponse
+
+    @POST("api/games/challenges/{challengeId}/accept")
+    suspend fun acceptChallenge(@Path("challengeId") challengeId: String): OkResponse
+
+    @POST("api/games/challenges/{challengeId}/complete")
+    suspend fun completeChallenge(@Path("challengeId") challengeId: String): OkResponse
+
+    // --- Chats ---
+
+    @GET("api/chats")
+    suspend fun getChats(): ChatsResponse
+
+    @POST("api/chats/start")
+    suspend fun startChat(@Body body: StartChatRequest): StartChatResponse
+
+    @GET("api/chats/{chatId}/messages")
+    suspend fun getChatMessages(@Path("chatId") chatId: String): ChatMessagesResponse
+
+    @POST("api/chats/{chatId}/messages")
+    suspend fun sendChatMessage(
+        @Path("chatId") chatId: String,
+        @Body body: SendMessageRequest
+    ): OkResponse
+
+    @POST("api/chats/{chatId}/typing")
+    suspend fun setTypingStatus(
+        @Path("chatId") chatId: String,
+        @Body body: TypingStatusRequest
+    ): OkResponse
+
+    // --- Marketplace ---
+
+    @GET("api/marketplace")
+    suspend fun getMarketplace(): MarketplaceResponse
+
+    @POST("api/marketplace")
+    suspend fun createListing(@Body body: CreateListingRequest): OkResponse
+
+    @POST("api/marketplace/{itemId}/sold")
+    suspend fun markListingSold(@Path("itemId") itemId: String): OkResponse
+
+    // --- Live ---
+
+    @GET("api/live")
+    suspend fun getLiveRooms(): LiveRoomsResponse
+
+    @POST("api/live")
+    suspend fun createLiveRoom(@Body body: CreateLiveRoomRequest): LiveRoomResponse
+
+    @POST("api/live/{roomId}/viewer")
+    suspend fun adjustLiveViewer(
+        @Path("roomId") roomId: String,
+        @Body body: AdjustViewerRequest
+    ): OkResponse
+
+    @GET("api/live/{roomId}/messages")
+    suspend fun getLiveMessages(@Path("roomId") roomId: String): LiveMessagesResponse
+
+    @POST("api/live/{roomId}/messages")
+    suspend fun sendLiveMessage(
+        @Path("roomId") roomId: String,
+        @Body body: SendMessageRequest
+    ): OkResponse
+
+    @POST("api/live/{roomId}/end")
+    suspend fun endLiveRoom(@Path("roomId") roomId: String): OkResponse
+
+    // --- Wallet ---
+
+    @GET("api/wallet/transactions")
+    suspend fun getWalletTransactions(): WalletTransactionsResponse
+
+    @POST("api/wallet/claim-daily")
+    suspend fun claimDailyCoins(): UserResponse
+
+    @POST("api/wallet/upgrade-plan")
+    suspend fun upgradePlan(@Body body: UpgradePlanRequest): UserResponse
+
+    // --- Safety & Notifications ---
+
+    @GET("api/safety/list")
+    suspend fun getSafetyList(): SafetyListResponse
+
+    @PUT("api/safety/list/{targetUserId}")
+    suspend fun setSafetyEntry(
+        @Path("targetUserId") targetUserId: String,
+        @Body body: SafetyEntryRequest
+    ): OkResponse
+
+    @DELETE("api/safety/list/{targetUserId}")
+    suspend fun removeSafetyEntry(@Path("targetUserId") targetUserId: String): OkResponse
+
+    @POST("api/safety/reports")
+    suspend fun submitReport(@Body body: ContentReportRequest): OkResponse
+
+    @GET("api/safety/notifications")
+    suspend fun getNotifications(): NotificationsResponse
+
+    @POST("api/safety/notifications/read-all")
+    suspend fun markAllNotificationsRead(): OkResponse
+}

@@ -37,8 +37,8 @@ import com.example.permissions.WeAppPermissions
 import com.example.security.PasswordSecurity
 import com.example.ui.MainViewModel
 import com.example.ui.UiState
+import com.example.ui.components.CloudServerStatusCard
 import com.example.ui.components.EmailVerificationCard
-import com.example.ui.components.FirebaseCloudStatusCard
 import com.example.ui.components.WeAppAvatar
 import com.example.ui.components.WeAppButton
 import com.example.ui.components.WeAppEmptyState
@@ -56,9 +56,9 @@ fun SettingsHubScreen(
     localPrefs: LocalAppPrefs,
     strings: AppStrings,
     loadingActions: Set<String> = emptySet(),
-    isCloudConnected: Boolean = true,
-    isCloudConnecting: Boolean = false,
-    onConnectToFirebase: () -> Unit = {},
+    isServerReachable: Boolean = true,
+    serverUrl: String = "",
+    onConfigureServer: () -> Unit = {},
     onOpenAccountSettings: () -> Unit,
     onOpenPrivacySettings: () -> Unit,
     onOpenBlockedUsers: () -> Unit,
@@ -94,10 +94,10 @@ fun SettingsHubScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            FirebaseCloudStatusCard(
-                isCloudConnected = isCloudConnected,
-                isConnecting = isCloudConnecting,
-                onConnectClick = onConnectToFirebase,
+            CloudServerStatusCard(
+                isServerReachable = isServerReachable,
+                serverUrl = serverUrl,
+                onConfigureServerClick = onConfigureServer,
                 compactWhenConnected = true
             )
 
@@ -647,7 +647,8 @@ fun SecuritySettingsScreen(
     var twoFactor by remember(currentUser.userId) { mutableStateOf(currentUser.twoFactorEnabled) }
     var loginAlerts by remember(currentUser.userId) { mutableStateOf(currentUser.loginAlertsEnabled) }
     var passwordLock by remember(currentUser.userId) { mutableStateOf(currentUser.passwordLockEnabled) }
-    val hasExistingPassword = currentUser.passwordHash.isNotBlank() && currentUser.passwordSalt.isNotBlank()
+    val hasExistingPassword = currentUser.hasPassword ||
+        (currentUser.passwordHash.isNotBlank() && currentUser.passwordSalt.isNotBlank())
 
     var currentPasswordInput by remember { mutableStateOf("") }
     var newPasswordInput by remember { mutableStateOf("") }
@@ -688,7 +689,7 @@ fun SecuritySettingsScreen(
                 )
             }
 
-            // Update / Set Password Card (writes salted PBKDF2 hash to Firestore)
+            // Update / Set Password Card (hashed securely with bcrypt on Node.js + MongoDB Atlas)
             Card(
                 shape = RoundedCornerShape(18.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -868,7 +869,7 @@ fun SecuritySettingsScreen(
                 }
             }
 
-            // Password & Google Sign-In Security Controls
+            // Password & Account Protection Controls
             Card(
                 shape = RoundedCornerShape(18.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -877,7 +878,7 @@ fun SecuritySettingsScreen(
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Account Authentication & Protection", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(
-                        "Your WeApp account combines Google Identity (${currentUser.email}) with salted PBKDF2 password verification.",
+                        "Your WeApp account (${currentUser.email}) is secured in MongoDB Atlas with bcrypt & JWT authentication.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

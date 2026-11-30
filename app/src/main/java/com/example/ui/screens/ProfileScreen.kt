@@ -25,7 +25,7 @@ import coil.compose.AsyncImage
 import com.example.data.*
 import com.example.localization.AppStrings
 import com.example.ui.UiState
-import com.example.ui.components.FirebaseCloudStatusCard
+import com.example.ui.components.CloudServerStatusCard
 import com.example.ui.components.PlanBadge
 import com.example.ui.components.WeAppAvatar
 import com.example.ui.components.WeAppEmptyState
@@ -38,9 +38,9 @@ fun ProfileScreen(
     currentUser: PrivateUser,
     postsState: UiState<List<Post>>,
     strings: AppStrings,
-    isCloudConnected: Boolean = true,
-    isCloudConnecting: Boolean = false,
-    onConnectToFirebase: () -> Unit = {},
+    isServerReachable: Boolean = true,
+    serverUrl: String = "",
+    onConfigureServer: () -> Unit = {},
     onOpenEditProfile: () -> Unit,
     onOpenWallet: () -> Unit,
     onOpenMarketplace: () -> Unit,
@@ -185,12 +185,12 @@ fun ProfileScreen(
             }
         }
 
-        // Firebase Cloud Sync Status
+        // Node.js + MongoDB Atlas Sync Status
         item {
-            FirebaseCloudStatusCard(
-                isCloudConnected = isCloudConnected,
-                isConnecting = isCloudConnecting,
-                onConnectClick = onConnectToFirebase,
+            CloudServerStatusCard(
+                isServerReachable = isServerReachable,
+                serverUrl = serverUrl,
+                onConfigureServerClick = onConfigureServer,
                 compactWhenConnected = true,
                 modifier = Modifier.padding(horizontal = 16.dp)
             )

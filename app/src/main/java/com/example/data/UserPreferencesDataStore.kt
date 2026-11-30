@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.BuildConfig
 import com.example.security.PasswordSecurity
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -21,6 +22,17 @@ private val Context.weAppDataStore: DataStore<Preferences> by preferencesDataSto
     name = "weapp_prefs",
     corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
 )
+
+fun normalizeApiBaseUrl(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isBlank()) return BuildConfig.WEAPP_API_BASE_URL
+    val withScheme = if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+        trimmed
+    } else {
+        "https://$trimmed"
+    }
+    return if (withScheme.endsWith("/")) withScheme else "$withScheme/"
+}
 
 data class SavedAccountRecord(
     val userId: String,
@@ -76,6 +88,7 @@ data class SavedAccountRecord(
         fontSize = fontSize,
         language = language,
         passwordLockEnabled = passwordLockEnabled,
+        hasPassword = passwordHash.isNotBlank() || true,
         passwordHash = passwordHash,
         passwordSalt = passwordSalt
     )
@@ -209,7 +222,7 @@ object LocalCredentialAuthenticator {
     ): LocalCredentialAuthResult {
         if (savedAccounts.isEmpty()) {
             return LocalCredentialAuthResult.Failure(
-                "No account found for these credentials. Please Sign Up first or use Sign in with Google."
+                "No account found for these credentials. Please Sign Up first."
             )
         }
         val usingPhone = phoneDigits.isNotBlank() && identifier.isBlank()
@@ -229,7 +242,7 @@ object LocalCredentialAuthenticator {
 
         if (matchingAccount.passwordHash.isBlank() || matchingAccount.passwordSalt.isBlank()) {
             return LocalCredentialAuthResult.Failure(
-                "This account has no password set yet. Use Sign in with Google or set a password in Security Settings."
+                "This account has no local password set yet. Set a password in Security Settings."
             )
         }
 
@@ -248,6 +261,9 @@ data class LocalAppPrefs(
     val permissionsPrompted: Boolean = false,
     val rememberSession: Boolean = true,
     val lastSignedInHint: String = "",
+    val authToken: String = "",
+    val authUserId: String = "",
+    val apiBaseUrl: String = BuildConfig.WEAPP_API_BASE_URL,
     val themeMode: String = "dark",
     val fontSize: String = "medium",
     val language: String = GlobalLanguages.detectDeviceLanguage(),
@@ -267,6 +283,9 @@ class UserPreferencesDataStore(context: Context) {
         val PERMISSIONS_PROMPTED = booleanPreferencesKey("permissions_prompted")
         val REMEMBER_SESSION = booleanPreferencesKey("remember_session")
         val LAST_SIGN_IN_HINT = stringPreferencesKey("last_sign_in_hint")
+        val AUTH_TOKEN = stringPreferencesKey("auth_token")
+        val AUTH_USER_ID = stringPreferencesKey("auth_user_id")
+        val API_BASE_URL = stringPreferencesKey("api_base_url")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val FONT_SIZE = stringPreferencesKey("font_size")
         val LANGUAGE = stringPreferencesKey("language")
@@ -292,6 +311,9 @@ class UserPreferencesDataStore(context: Context) {
                 permissionsPrompted = prefs[Keys.PERMISSIONS_PROMPTED] ?: false,
                 rememberSession = prefs[Keys.REMEMBER_SESSION] ?: true,
                 lastSignedInHint = prefs[Keys.LAST_SIGN_IN_HINT] ?: "",
+                authToken = prefs[Keys.AUTH_TOKEN] ?: "",
+                authUserId = prefs[Keys.AUTH_USER_ID] ?: "",
+                apiBaseUrl = normalizeApiBaseUrl(prefs[Keys.API_BASE_URL] ?: BuildConfig.WEAPP_API_BASE_URL),
                 themeMode = prefs[Keys.THEME_MODE] ?: "dark",
                 fontSize = prefs[Keys.FONT_SIZE] ?: "medium",
                 language = prefs[Keys.LANGUAGE] ?: GlobalLanguages.detectDeviceLanguage(),
@@ -303,6 +325,26 @@ class UserPreferencesDataStore(context: Context) {
                 savedAccounts = SavedAccountRecord.decodeList(prefs[Keys.SAVED_ACCOUNTS_JSON].orEmpty())
             )
         }
+
+    suspend fun saveAuthSession(token: String, userId: String) {
+        dataStore.edit { prefs ->
+            prefs[Keys.AUTH_TOKEN] = token.trim()
+            prefs[Keys.AUTH_USER_ID] = userId.trim()
+        }
+    }
+
+    suspend fun clearAuthSession() {
+        dataStore.edit { prefs ->
+            prefs.remove(Keys.AUTH_TOKEN)
+            prefs.remove(Keys.AUTH_USER_ID)
+        }
+    }
+
+    suspend fun setApiBaseUrl(url: String) {
+        dataStore.edit { prefs ->
+            prefs[Keys.API_BASE_URL] = normalizeApiBaseUrl(url)
+        }
+    }
 
     suspend fun saveAccountSnapshot(profile: PrivateUser) {
         val uid = profile.userId.ifBlank { profile.id }
