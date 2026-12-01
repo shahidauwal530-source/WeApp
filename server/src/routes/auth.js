@@ -94,49 +94,90 @@ async function verifyGoogleIdToken(idToken) {
   };
 }
 
-async function sendTwilioSmsOtp(toPhone, code) {
-  const accountSid = (process.env.TWILIO_ACCOUNT_SID || '').trim();
-  const authToken = (process.env.TWILIO_AUTH_TOKEN || '').trim();
-  const fromPhone = (process.env.TWILIO_PHONE_NUMBER || '').trim();
+let cachedFirebaseCerts = { certs: null, expiresAt: 0 };
 
-  if (
-    !accountSid ||
-    !authToken ||
-    !fromPhone ||
-    accountSid.startsWith('YOUR_') ||
-    authToken.startsWith('YOUR_')
-  ) {
-    return {
-      sent: false,
-      reason: 'Twilio SMS is not configured on the server. Set TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and TWILIO_PHONE_NUMBER.'
-    };
+async function getFirebasePublicCerts() {
+  if (cachedFirebaseCerts.certs && Date.now() < cachedFirebaseCerts.expiresAt) {
+    return cachedFirebaseCerts.certs;
+  }
+  const resp = await fetch('https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com');
+  if (!resp.ok) {
+    throw new Error('Unable to fetch Firebase verification certificates.');
+  }
+  const certs = await resp.json();
+  const cacheControl = resp.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const ttlMs = (maxAgeMatch ? Number(maxAgeMatch[1]) : 3600) * 1000;
+  cachedFirebaseCerts = { certs, expiresAt: Date.now() + ttlMs };
+  return certs;
+}
+
+function decodeBase64UrlJson(segment) {
+  const padded = segment.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(segment.length / 4) * 4, '=');
+  return JSON.parse(Buffer.from(padded, 'base64').toString('utf8'));
+}
+
+async function verifyFirebasePhoneIdToken(idToken) {
+  const token = typeof idToken === 'string' ? idToken.trim() : '';
+  if (!token) {
+    return { ok: false, error: 'Firebase verification token is required.' };
+  }
+  const parts = token.split('.');
+  if (parts.length !== 3) {
+    return { ok: false, error: 'Invalid Firebase token format.' };
   }
 
-  const params = new URLSearchParams({
-    To: toPhone,
-    From: fromPhone,
-    Body: `Your WeApp verification code is ${code}. Valid for 5 minutes. Never share this code.`
-  });
+  let header;
+  let payload;
+  try {
+    header = decodeBase64UrlJson(parts[0]);
+    payload = decodeBase64UrlJson(parts[1]);
+  } catch (_) {
+    return { ok: false, error: 'Malformed Firebase authentication token.' };
+  }
 
-  const authHeader = Buffer.from(`${accountSid}:${authToken}`).toString('base64');
-  const resp = await fetch(
-    `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(accountSid)}/Messages.json`,
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Basic ${authHeader}`,
-        'Content-Type': 'application/x-www-form-urlencoded'
-      },
-      body: params.toString()
-    }
+  if (header.alg !== 'RS256' || !header.kid) {
+    return { ok: false, error: 'Unsupported Firebase token algorithm.' };
+  }
+
+  const certs = await getFirebasePublicCerts();
+  const certPem = certs[header.kid];
+  if (!certPem) {
+    return { ok: false, error: 'Firebase signing certificate not found.' };
+  }
+
+  const sigBuf = Buffer.from(
+    parts[2].replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(parts[2].length / 4) * 4, '='),
+    'base64'
+  );
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${parts[0]}.${parts[1]}`);
+  if (!verifier.verify(certPem, sigBuf)) {
+    return { ok: false, error: 'Invalid Firebase token signature.' };
+  }
+
+  const allowedProjects = (process.env.FIREBASE_PROJECT_ID || 'weapp-b149e')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const nowMs = Date.now();
+  const expMs = Number(payload.exp || 0) * 1000;
+  const iatMs = Number(payload.iat || 0) * 1000;
+  const projectMatched = allowedProjects.some(
+    (pid) => payload.aud === pid && payload.iss === `https://securetoken.google.com/${pid}`
   );
 
-  if (!resp.ok) {
-    const errBody = await resp.json().catch(() => null);
-    const errMsg = errBody && errBody.message ? errBody.message : `Twilio SMS failed (${resp.status}).`;
-    return { sent: false, reason: errMsg };
+  if (!projectMatched || expMs <= nowMs || iatMs > nowMs + 60_000 || !payload.sub) {
+    return { ok: false, error: 'Expired or invalid Firebase authentication session.' };
   }
-  return { sent: true };
+
+  const verifiedPhone = normalizePhone(payload.phone_number);
+  if (!E164_PHONE_REGEX.test(verifiedPhone)) {
+    return { ok: false, error: 'Firebase account does not contain a verified phone number.' };
+  }
+
+  return { ok: true, phone: verifiedPhone, uid: String(payload.sub) };
 }
 
 async function sendResendEmailOtp(toEmail, code, purpose, language) {
@@ -571,87 +612,25 @@ router.post('/google', requireDatabase, authLimiter, async (req, res, next) => {
 });
 
 // POST /api/auth/send-phone-otp
-router.post('/send-phone-otp', requireDatabase, authLimiter, async (req, res, next) => {
-  try {
-    const phone = normalizePhone(req.body.phone);
-    if (!E164_PHONE_REGEX.test(phone)) {
-      return res.status(400).json({ error: 'Enter a valid international phone number (e.g. +2348012345678).' });
-    }
-
-    const existing = await VerificationCode.findOne({ target: phone, purpose: 'phone_auth' });
-    if (existing) {
-      const elapsedMs = Date.now() - existing.lastSentAt.getTime();
-      if (elapsedMs < 60_000) {
-        const remaining = Math.ceil((60_000 - elapsedMs) / 1000);
-        return res.status(429).json({
-          error: `Please wait ${remaining}s before requesting another SMS code.`,
-          cooldownRemainingSeconds: remaining
-        });
-      }
-    }
-
-    const code = String(crypto.randomInt(100000, 1000000));
-    const codeHash = await bcrypt.hash(`${phone}:${code}`, 10);
-    const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
-
-    const delivery = await sendTwilioSmsOtp(phone, code);
-    if (!delivery.sent) {
-      return res.status(503).json({
-        error: delivery.reason || 'SMS delivery is unavailable right now.'
-      });
-    }
-
-    await VerificationCode.findOneAndUpdate(
-      { target: phone, purpose: 'phone_auth' },
-      { $set: { codeHash, attemptsLeft: 5, expiresAt, lastSentAt: new Date() } },
-      { upsert: true, new: true }
-    );
-
-    return res.json({ sent: true, cooldownSeconds: 60, expiresMinutes: 5 });
-  } catch (err) {
-    return next(err);
-  }
+router.post('/send-phone-otp', authLimiter, (_req, res) => {
+  return res.status(410).json({
+    error: 'Phone SMS OTP is handled directly via Firebase Authentication.'
+  });
 });
 
 // POST /api/auth/verify-phone-otp
 router.post('/verify-phone-otp', requireDatabase, authLimiter, async (req, res, next) => {
   try {
-    const phone = normalizePhone(req.body.phone);
-    const code = cleanString(req.body.code, 10);
-    if (!E164_PHONE_REGEX.test(phone) || !/^\d{6}$/.test(code)) {
-      return res.status(400).json({ error: 'Enter a valid phone number and 6-digit SMS code.' });
+    const firebaseVerification = await verifyFirebasePhoneIdToken(req.body.firebaseIdToken);
+    if (!firebaseVerification.ok) {
+      return res.status(401).json({ error: firebaseVerification.error });
     }
 
-    const challenge = await VerificationCode.findOne({ target: phone, purpose: 'phone_auth' });
-    if (!challenge) {
-      return res.status(400).json({ error: 'No active SMS code found. Please request a new code.' });
+    const requestedPhone = normalizePhone(req.body.phone);
+    if (requestedPhone && requestedPhone !== firebaseVerification.phone) {
+      return res.status(400).json({ error: 'Verified phone number does not match request.' });
     }
-    if (challenge.expiresAt.getTime() < Date.now()) {
-      await challenge.deleteOne();
-      return res.status(400).json({ error: 'SMS verification code expired. Please request a new code.' });
-    }
-    if (challenge.attemptsLeft <= 0) {
-      await challenge.deleteOne();
-      return res.status(400).json({ error: 'Too many incorrect attempts. Please request a new SMS code.' });
-    }
-
-    const matches = await bcrypt.compare(`${phone}:${code}`, challenge.codeHash);
-    if (!matches) {
-      const remaining = challenge.attemptsLeft - 1;
-      if (remaining <= 0) {
-        await challenge.deleteOne();
-      } else {
-        challenge.attemptsLeft = remaining;
-        await challenge.save();
-      }
-      return res.status(400).json({
-        error: remaining <= 0
-          ? 'Incorrect SMS code. Maximum attempts reached; request a new code.'
-          : `Incorrect SMS code. ${remaining} attempt(s) left.`
-      });
-    }
-
-    await challenge.deleteOne();
+    const phone = firebaseVerification.phone;
 
     const countryCode = cleanString(req.body.countryCode, 5, 'US').toUpperCase();
     const countryName = cleanString(req.body.countryName, 60, 'United States');

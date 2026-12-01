@@ -16,6 +16,10 @@ import com.example.data.remote.GoogleAuthRequest
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
+import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 
 sealed class GoogleAuthOutcome {
@@ -77,6 +81,14 @@ object GoogleAuthService {
                 credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
             ) {
                 val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
+                runCatching {
+                    if (FirebaseApp.getApps(activity.applicationContext).isEmpty()) {
+                        FirebaseApp.initializeApp(activity.applicationContext)
+                    }
+                    Firebase.auth.signInWithCredential(
+                        GoogleAuthProvider.getCredential(googleIdTokenCredential.idToken, null)
+                    )
+                }
                 val authResponse = ApiClient.service().googleAuth(
                     GoogleAuthRequest(
                         idToken = googleIdTokenCredential.idToken,

@@ -22,6 +22,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -65,6 +66,7 @@ fun VerificationScreen(
 ) {
     BackHandler(onBack = onBack)
 
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
 
@@ -145,10 +147,13 @@ fun VerificationScreen(
             isSending = true
             errorMessage = null
             infoMessage = null
-            when (val event = PhoneVerificationService.sendPhoneOtp(e164Phone)) {
+            when (val event = PhoneVerificationService.sendPhoneOtp(context, e164Phone)) {
                 is PhoneSendEvent.CodeSent -> {
                     phoneCooldown = event.cooldownSeconds
                     infoMessage = "A 6-digit SMS code was sent to ${event.e164Phone}."
+                }
+                is PhoneSendEvent.AutoVerified -> {
+                    onVerified(VerificationMethod.PHONE)
                 }
                 is PhoneSendEvent.Failed -> {
                     if (event.cooldownSeconds != null && event.cooldownSeconds > 0) {
@@ -190,6 +195,7 @@ fun VerificationScreen(
             } else {
                 when (
                     val res = PhoneVerificationService.verifyPhoneOtp(
+                        context = context,
                         e164Phone = e164Phone,
                         code = codeInput,
                         country = GlobalCountries.detectDeviceCountry(),

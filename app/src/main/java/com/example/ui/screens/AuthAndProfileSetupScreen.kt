@@ -19,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -298,6 +299,7 @@ internal fun PhoneOtpAuthDialog(
     onDismiss: () -> Unit,
     onAuthSuccess: (token: String, user: PrivateUser) -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var dialCountry by remember { mutableStateOf(initialDialCountry) }
     var showDialPicker by remember { mutableStateOf(false) }
@@ -341,7 +343,7 @@ internal fun PhoneOtpAuthDialog(
             isSending = true
             isError = false
             statusMessage = null
-            when (val ev = PhoneVerificationService.sendPhoneOtp(formatted)) {
+            when (val ev = PhoneVerificationService.sendPhoneOtp(context, formatted)) {
                 is PhoneSendEvent.CodeSent -> {
                     codeSent = true
                     sentE164 = ev.e164Phone
@@ -349,6 +351,23 @@ internal fun PhoneOtpAuthDialog(
                     expirySeconds = ev.expiresMinutes * 60
                     isError = false
                     statusMessage = "6-digit SMS code sent to ${PhoneVerificationService.maskPhoneNumber(ev.e164Phone)}"
+                }
+                is PhoneSendEvent.AutoVerified -> {
+                    when (
+                        val outcome = PhoneVerificationService.completePhoneAuthWithFirebaseToken(
+                            e164Phone = ev.e164Phone,
+                            firebaseIdToken = ev.firebaseIdToken,
+                            displayName = fullNameInput,
+                            country = dialCountry,
+                            language = currentLanguage
+                        )
+                    ) {
+                        is PhoneVerifyOutcome.Verified -> onAuthSuccess(outcome.token, outcome.user)
+                        is PhoneVerifyOutcome.Failed -> {
+                            isError = true
+                            statusMessage = outcome.message
+                        }
+                    }
                 }
                 is PhoneSendEvent.Failed -> {
                     isError = true
@@ -531,6 +550,7 @@ internal fun PhoneOtpAuthDialog(
                             }
                             when (
                                 val outcome = PhoneVerificationService.verifyPhoneOtp(
+                                    context = context,
                                     e164Phone = targetPhone,
                                     code = otpCode,
                                     displayName = fullNameInput,

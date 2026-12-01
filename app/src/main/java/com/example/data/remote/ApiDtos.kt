@@ -204,7 +204,8 @@ data class SendPhoneOtpRequest(
 @Keep
 data class VerifyPhoneOtpRequest(
     val phone: String,
-    val code: String,
+    val code: String = "",
+    val firebaseIdToken: String = "",
     val displayName: String = "",
     val countryCode: String,
     val countryName: String,
