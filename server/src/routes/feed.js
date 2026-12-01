@@ -64,7 +64,22 @@ router.post('/posts', requireDatabase, requireAuth, async (req, res, next) => {
   try {
     const content = cleanString(req.body.content, 1000);
     const category = cleanString(req.body.category, 40, 'Social') || 'Social';
-    if (!content) return res.status(400).json({ error: 'Post content cannot be empty.' });
+    const rawMediaUrl = typeof req.body.mediaUrl === 'string' ? req.body.mediaUrl.trim() : '';
+    const mediaType = ['image', 'video'].includes(req.body.mediaType) ? req.body.mediaType : 'none';
+    const safeMediaUrl =
+      mediaType !== 'none' &&
+      rawMediaUrl.length <= 2_500_000 &&
+      (rawMediaUrl.startsWith('https://') ||
+        rawMediaUrl.startsWith('http://') ||
+        rawMediaUrl.startsWith('data:image/') ||
+        rawMediaUrl.startsWith('content://'))
+        ? rawMediaUrl
+        : '';
+    const effectiveMediaType = safeMediaUrl ? mediaType : 'none';
+
+    if (!content && !safeMediaUrl) {
+      return res.status(400).json({ error: 'Post content or media cannot be empty.' });
+    }
 
     const doc = await Post.create({
       authorId: req.userId,
@@ -74,6 +89,8 @@ router.post('/posts', requireDatabase, requireAuth, async (req, res, next) => {
       authorCountryFlag: req.user.countryFlag || '🇺🇸',
       authorPlan: req.user.plan || 'FREE',
       content,
+      mediaUrl: safeMediaUrl,
+      mediaType: effectiveMediaType,
       category,
       postPrivacy: req.user.privacyPosts || 'Everyone',
       visibility: 'public'

@@ -2,10 +2,14 @@ package com.example
 
 import com.example.data.remote.ApiClient
 import com.example.data.remote.CreateCommentRequest
+import com.example.data.remote.CreateGroupChatRequest
 import com.example.data.remote.CreatePostRequest
 import com.example.data.remote.CreateStoryRequest
+import com.example.data.remote.GoogleAuthRequest
 import com.example.data.remote.LoginRequest
 import com.example.data.remote.RegisterRequest
+import com.example.data.remote.SendPhoneOtpRequest
+import com.example.data.remote.VerifyPhoneOtpRequest
 import com.example.data.remote.WeAppApiService
 import kotlinx.coroutines.test.runTest
 import okhttp3.Interceptor
@@ -239,5 +243,133 @@ class WeAppApiServiceTest {
         assertEquals(listOf("p1"), prefs.likedPostIds)
         assertEquals(listOf("u_02"), prefs.followingIds)
         assertEquals(9, recorded.size)
+    }
+
+    @Test
+    fun `google auth phone otp group chat and media post serialize properly`() = runTest {
+        val (service, recorded) = createMockService(tokenProvider = { "jwt_social_999" }) { req ->
+            when {
+                req.method == "POST" && req.path == "/api/auth/google" -> 200 to """
+                    {
+                      "token": "jwt_google_1",
+                      "isNewUser": true,
+                      "user": {
+                        "id": "u_g1",
+                        "userId": "u_g1",
+                        "username": "google_user",
+                        "displayName": "Google User",
+                        "email": "googleuser@example.com",
+                        "emailVerified": true
+                      }
+                    }
+                """.trimIndent()
+                req.method == "POST" && req.path == "/api/auth/send-phone-otp" -> 200 to """
+                    {"sent":true,"cooldownSeconds":60,"expiresMinutes":5}
+                """.trimIndent()
+                req.method == "POST" && req.path == "/api/auth/verify-phone-otp" -> 200 to """
+                    {
+                      "token": "jwt_phone_1",
+                      "isNewUser": false,
+                      "user": {
+                        "id": "u_p1",
+                        "userId": "u_p1",
+                        "username": "phone_user",
+                        "displayName": "Phone User",
+                        "phone": "+2348012345678"
+                      }
+                    }
+                """.trimIndent()
+                req.method == "POST" && req.path == "/api/chats/group" -> 201 to """
+                    {
+                      "chatId": "grp_123",
+                      "chat": {
+                        "id": "grp_123",
+                        "participantIds": ["u_p1", "u_02", "u_03"],
+                        "creatorId": "u_p1",
+                        "creatorName": "Phone User",
+                        "isGroup": true,
+                        "groupName": "Creators Hub"
+                      }
+                    }
+                """.trimIndent()
+                req.method == "POST" && req.path == "/api/feed/posts" -> 201 to """
+                    {
+                      "post": {
+                        "id": "p_media",
+                        "authorId": "u_p1",
+                        "authorName": "Phone User",
+                        "content": "Photo post",
+                        "mediaUrl": "data:image/jpeg;base64,abc",
+                        "mediaType": "image",
+                        "category": "Social"
+                      }
+                    }
+                """.trimIndent()
+                else -> 404 to """{"error":"Not found"}"""
+            }
+        }
+
+        val googleRes = service.googleAuth(
+            GoogleAuthRequest(
+                idToken = "google_id_token_xyz",
+                countryCode = "NG",
+                countryName = "Nigeria",
+                countryFlag = "🇳🇬",
+                state = "Lagos",
+                city = "Lagos",
+                currencyCode = "NGN",
+                language = "en",
+                deviceName = "Pixel",
+                deviceKey = "pixel_key"
+            )
+        )
+        assertEquals("jwt_google_1", googleRes.token)
+        assertTrue(googleRes.isNewUser)
+        assertEquals("u_g1", googleRes.user?.userId)
+
+        val otpSendRes = service.sendPhoneOtp(SendPhoneOtpRequest(phone = "+2348012345678"))
+        assertTrue(otpSendRes.sent)
+        assertEquals(60, otpSendRes.cooldownSeconds)
+        assertEquals(5, otpSendRes.expiresMinutes)
+
+        val otpVerifyRes = service.verifyPhoneOtp(
+            VerifyPhoneOtpRequest(
+                phone = "+2348012345678",
+                code = "123456",
+                displayName = "Phone User",
+                countryCode = "NG",
+                countryName = "Nigeria",
+                countryFlag = "🇳🇬",
+                state = "Lagos",
+                city = "Lagos",
+                currencyCode = "NGN",
+                language = "en",
+                deviceName = "Pixel",
+                deviceKey = "pixel_key"
+            )
+        )
+        assertEquals("jwt_phone_1", otpVerifyRes.token)
+        assertFalse(otpVerifyRes.isNewUser)
+        assertEquals("+2348012345678", otpVerifyRes.user?.phone)
+
+        val groupRes = service.createGroupChat(
+            CreateGroupChatRequest(groupName = "Creators Hub", participantIds = listOf("u_02", "u_03"))
+        )
+        assertEquals("grp_123", groupRes.chatId)
+        assertTrue(groupRes.chat?.isGroup == true)
+        assertEquals("Creators Hub", groupRes.chat?.groupName)
+        assertEquals(3, groupRes.chat?.participantIds?.size)
+
+        val mediaPost = service.createPost(
+            CreatePostRequest(
+                content = "Photo post",
+                category = "Social",
+                mediaUrl = "data:image/jpeg;base64,abc",
+                mediaType = "image"
+            )
+        ).post
+        assertEquals("image", mediaPost?.mediaType)
+        assertEquals("data:image/jpeg;base64,abc", mediaPost?.mediaUrl)
+        assertEquals(5, recorded.size)
     }
 }

@@ -165,7 +165,7 @@ class MainViewModel(
     }
 
     fun refreshAll() {
-        launchMutation(ACTION_REFRESH_ALL, "Synced with MongoDB Atlas server") { repo ->
+        launchMutation(ACTION_REFRESH_ALL, "Feed & profile refreshed") { repo ->
             repo.refreshAll()
         }
     }
@@ -272,7 +272,7 @@ class MainViewModel(
                 )
                 res.fold(
                     onSuccess = {
-                        _statusBanner.value = "Account settings saved to MongoDB Atlas"
+                        _statusBanner.value = "Account settings saved"
                         onDone()
                     },
                     onFailure = { e -> _statusBanner.value = e.localizedMessage ?: "Failed to save" }
@@ -290,7 +290,7 @@ class MainViewModel(
                 val res = repository.markEmailVerified(email)
                 res.fold(
                     onSuccess = {
-                        _statusBanner.value = "Email verified & saved to MongoDB Atlas!"
+                        _statusBanner.value = "Email verified!"
                         onDone()
                     },
                     onFailure = { e -> _statusBanner.value = e.localizedMessage ?: "Failed to update verification status" }
@@ -323,7 +323,7 @@ class MainViewModel(
                 )
                 res.fold(
                     onSuccess = {
-                        _statusBanner.value = "Privacy settings saved to MongoDB Atlas"
+                        _statusBanner.value = "Privacy settings saved"
                         onDone()
                     },
                     onFailure = { e -> _statusBanner.value = e.localizedMessage ?: "Failed to save privacy settings" }
@@ -357,7 +357,7 @@ class MainViewModel(
                 )
                 res.fold(
                     onSuccess = {
-                        _statusBanner.value = "Notification preferences saved to MongoDB Atlas"
+                        _statusBanner.value = "Notification preferences saved"
                         onDone()
                     },
                     onFailure = { e -> _statusBanner.value = e.localizedMessage ?: "Failed to save notification settings" }
@@ -372,7 +372,7 @@ class MainViewModel(
         twoFactorEnabled: Boolean,
         loginAlertsEnabled: Boolean,
         passwordLockEnabled: Boolean = false
-    ) = launchMutation(ACTION_SAVE_SECURITY, "Security preferences saved to MongoDB Atlas") { repo ->
+    ) = launchMutation(ACTION_SAVE_SECURITY, "Security preferences saved") { repo ->
         repo.updateSecuritySettings(twoFactorEnabled, loginAlertsEnabled, passwordLockEnabled)
     }
 
@@ -392,7 +392,7 @@ class MainViewModel(
                 )
                 res.fold(
                     onSuccess = {
-                        _statusBanner.value = "Password updated securely in MongoDB Atlas"
+                        _statusBanner.value = "Password updated securely"
                         onDone()
                     },
                     onFailure = { e ->
@@ -507,9 +507,14 @@ class MainViewModel(
             repo.createStory(caption, accentStyle)
         }
 
-    fun createPost(content: String, category: String) =
+    fun createPost(
+        content: String,
+        category: String,
+        mediaUrl: String = "",
+        mediaType: String = "none"
+    ) =
         launchMutation(ACTION_CREATE_POST, "Post published! +10 Coins") { repo ->
-            repo.createPost(content, category)
+            repo.createPost(content, category, mediaUrl, mediaType)
         }
 
     fun toggleLikePost(postId: String) {
@@ -582,6 +587,29 @@ class MainViewModel(
                     },
                     onFailure = { err ->
                         _statusBanner.value = err.localizedMessage ?: "Unable to start chat"
+                    }
+                )
+            } finally {
+                endAction(key)
+            }
+        }
+    }
+
+    fun createGroupChat(groupName: String, participantIds: List<String>, onReady: (String) -> Unit) {
+        val key = ACTION_CREATE_GROUP_CHAT
+        if (key in _loadingActions.value) return
+        viewModelScope.launch {
+            beginAction(key)
+            try {
+                val res = repository.createGroupChat(groupName, participantIds)
+                res.fold(
+                    onSuccess = { chatId ->
+                        _activeChatId.value = chatId
+                        _statusBanner.value = "Group \"$groupName\" created!"
+                        onReady(chatId)
+                    },
+                    onFailure = { err ->
+                        _statusBanner.value = err.localizedMessage ?: "Unable to create group chat"
                     }
                 )
             } finally {
@@ -664,6 +692,7 @@ class MainViewModel(
         const val ACTION_CREATE_VIDEO = "create_video"
         const val ACTION_CREATE_CHALLENGE = "create_challenge"
         const val ACTION_SEND_CHAT = "send_chat"
+        const val ACTION_CREATE_GROUP_CHAT = "create_group_chat"
         const val ACTION_CLAIM_DAILY = "claim_daily"
         const val ACTION_CREATE_LISTING = "create_listing"
         const val ACTION_CREATE_LIVE = "create_live"

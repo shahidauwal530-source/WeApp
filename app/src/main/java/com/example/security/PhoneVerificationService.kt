@@ -3,14 +3,31 @@ package com.example.security
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import com.example.data.CountryInfo
+import com.example.data.PrivateUser
+import com.example.data.remote.ApiClient
+import com.example.data.remote.SendPhoneOtpRequest
+import com.example.data.remote.VerifyPhoneOtpRequest
+import kotlinx.coroutines.CancellationException
 
 sealed class PhoneSendEvent {
     data class CodeSent(
-        val verificationId: String,
-        val e164Phone: String
+        val e164Phone: String,
+        val cooldownSeconds: Int = 60,
+        val expiresMinutes: Int = 5
     ) : PhoneSendEvent()
 
-    data class Failed(val message: String) : PhoneSendEvent()
+    data class Failed(val message: String, val cooldownSeconds: Int? = null) : PhoneSendEvent()
+}
+
+sealed class PhoneVerifyOutcome {
+    data class Verified(
+        val token: String,
+        val user: PrivateUser,
+        val isNewUser: Boolean
+    ) : PhoneVerifyOutcome()
+
+    data class Failed(val message: String) : PhoneVerifyOutcome()
 }
 
 object PhoneVerificationService {
@@ -45,18 +62,76 @@ object PhoneVerificationService {
         return "$prefix •••• $suffix"
     }
 
-    fun sendSmsVerificationCode(
-        e164Phone: String,
-        onEvent: (PhoneSendEvent) -> Unit
-    ) {
+    suspend fun sendPhoneOtp(e164Phone: String): PhoneSendEvent {
         if (!e164Phone.matches(Regex("^\\+[1-9]\\d{6,14}$"))) {
-            onEvent(PhoneSendEvent.Failed("Enter a valid international phone number (e.g. +2348012345678)."))
-            return
+            return PhoneSendEvent.Failed("Enter a valid international phone number (e.g. +2348012345678).")
         }
-        onEvent(
+        return try {
+            val res = ApiClient.service().sendPhoneOtp(SendPhoneOtpRequest(phone = e164Phone))
+            if (res.sent) {
+                PhoneSendEvent.CodeSent(
+                    e164Phone = e164Phone,
+                    cooldownSeconds = res.cooldownSeconds.coerceAtLeast(1),
+                    expiresMinutes = res.expiresMinutes.coerceAtLeast(1)
+                )
+            } else {
+                PhoneSendEvent.Failed("Unable to send verification SMS right now.")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val envelope = ApiClient.parseErrorEnvelope(e)
             PhoneSendEvent.Failed(
-                "SMS gateway is not attached on this server yet. Please use Email verification."
+                message = ApiClient.parseErrorMessage(e, "Failed to send SMS code. Please try again."),
+                cooldownSeconds = envelope?.cooldownRemainingSeconds
             )
-        )
+        }
+    }
+
+    suspend fun verifyPhoneOtp(
+        e164Phone: String,
+        code: String,
+        displayName: String = "",
+        country: CountryInfo,
+        language: String
+    ): PhoneVerifyOutcome {
+        val cleanCode = code.filter { it.isDigit() }
+        if (cleanCode.length != 6) {
+            return PhoneVerifyOutcome.Failed("Enter the 6-digit SMS code sent to your phone.")
+        }
+        return try {
+            val res = ApiClient.service().verifyPhoneOtp(
+                VerifyPhoneOtpRequest(
+                    phone = e164Phone,
+                    code = cleanCode,
+                    displayName = displayName.trim(),
+                    countryCode = country.code,
+                    countryName = country.name,
+                    countryFlag = country.flag,
+                    state = country.defaultState,
+                    city = country.defaultCity,
+                    currencyCode = country.currencyCode,
+                    language = language,
+                    deviceName = ApiClient.currentDeviceName(),
+                    deviceKey = ApiClient.currentDeviceKey()
+                )
+            )
+            val user = res.user
+            if (res.token.isBlank() || user == null) {
+                PhoneVerifyOutcome.Failed("Could not complete phone verification.")
+            } else {
+                PhoneVerifyOutcome.Verified(
+                    token = res.token,
+                    user = user,
+                    isNewUser = res.isNewUser
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            PhoneVerifyOutcome.Failed(
+                ApiClient.parseErrorMessage(e, "Invalid or expired SMS verification code.")
+            )
+        }
     }
 }

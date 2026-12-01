@@ -35,11 +35,11 @@ private val WeLightColorScheme = lightColorScheme(
     onPrimary = Color.White,
     primaryContainer = Color(0xFFEDE9FE),
     onPrimaryContainer = Color(0xFF3B0764),
-    secondary = WeBlue,
+    secondary = WePink,
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFDBEAFE),
-    onSecondaryContainer = Color(0xFF1E3A8A),
-    tertiary = WeCyan,
+    secondaryContainer = Color(0xFFFCE7F3),
+    onSecondaryContainer = Color(0xFF831843),
+    tertiary = WeBlue,
     onTertiary = Color.White,
     background = LightBackground,
     onBackground = LightOnBackground,
@@ -54,14 +54,14 @@ private val WeLightColorScheme = lightColorScheme(
 
 @Composable
 fun WeAppTheme(
-    themeMode: String = "dark",
+    themeMode: String = "light",
     fontSize: String = "medium",
     content: @Composable () -> Unit
 ) {
     val isDark = when (themeMode) {
-        "light" -> false
+        "dark" -> true
         "system" -> isSystemInDarkTheme()
-        else -> true
+        else -> false
     }
     val colorScheme = if (isDark) WeDarkColorScheme else WeLightColorScheme
     val typography = remember(fontSize) { weAppTypography(fontSize) }

@@ -32,12 +32,14 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.GlobalCountries
 import com.example.localization.AppStrings
 import com.example.security.EmailSendResult
 import com.example.security.EmailVerificationService
 import com.example.security.EmailVerifyResult
 import com.example.security.PhoneSendEvent
 import com.example.security.PhoneVerificationService
+import com.example.security.PhoneVerifyOutcome
 import com.example.ui.components.WeAppButton
 import com.example.ui.components.WeAppIconButton
 import com.example.ui.components.WeAppTextButton
@@ -139,21 +141,23 @@ fun VerificationScreen(
             errorMessage = "Invalid phone number."
             return
         }
-        isSending = true
-        errorMessage = null
-        infoMessage = null
-        PhoneVerificationService.sendSmsVerificationCode(e164Phone = e164Phone) { event ->
-            when (event) {
+        scope.launch {
+            isSending = true
+            errorMessage = null
+            infoMessage = null
+            when (val event = PhoneVerificationService.sendPhoneOtp(e164Phone)) {
                 is PhoneSendEvent.CodeSent -> {
-                    phoneCooldown = 60
-                    isSending = false
+                    phoneCooldown = event.cooldownSeconds
                     infoMessage = "A 6-digit SMS code was sent to ${event.e164Phone}."
                 }
                 is PhoneSendEvent.Failed -> {
-                    isSending = false
+                    if (event.cooldownSeconds != null && event.cooldownSeconds > 0) {
+                        phoneCooldown = event.cooldownSeconds
+                    }
                     errorMessage = event.message
                 }
             }
+            isSending = false
         }
     }
 
@@ -171,26 +175,32 @@ fun VerificationScreen(
 
     fun submitCodeVerification() {
         if (isVerifying) return
-        if (selectedTab == VerificationMethod.EMAIL) {
-            if (codeInput.length != 6) {
-                errorMessage = "Please enter the full 6-digit verification code."
-                return
-            }
-            scope.launch {
-                isVerifying = true
-                errorMessage = null
+        if (codeInput.length != 6) {
+            errorMessage = "Please enter the full 6-digit verification code."
+            return
+        }
+        scope.launch {
+            isVerifying = true
+            errorMessage = null
+            if (selectedTab == VerificationMethod.EMAIL) {
                 when (val res = EmailVerificationService.verifyOtpViaServer(normalizedEmail, codeInput)) {
-                    is EmailVerifyResult.Verified -> {
-                        onVerified(VerificationMethod.EMAIL)
-                    }
-                    is EmailVerifyResult.Invalid -> {
-                        errorMessage = res.message
-                    }
+                    is EmailVerifyResult.Verified -> onVerified(VerificationMethod.EMAIL)
+                    is EmailVerifyResult.Invalid -> errorMessage = res.message
                 }
-                isVerifying = false
+            } else {
+                when (
+                    val res = PhoneVerificationService.verifyPhoneOtp(
+                        e164Phone = e164Phone,
+                        code = codeInput,
+                        country = GlobalCountries.detectDeviceCountry(),
+                        language = currentLanguage
+                    )
+                ) {
+                    is PhoneVerifyOutcome.Verified -> onVerified(VerificationMethod.PHONE)
+                    is PhoneVerifyOutcome.Failed -> errorMessage = res.message
+                }
             }
-        } else {
-            errorMessage = "Please verify via Email on the Email tab."
+            isVerifying = false
         }
     }
 

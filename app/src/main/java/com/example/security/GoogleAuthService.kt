@@ -1,0 +1,121 @@
+package com.example.security
+
+import android.content.Context
+import android.content.ContextWrapper
+import android.app.Activity
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.NoCredentialException
+import com.example.BuildConfig
+import com.example.data.CountryInfo
+import com.example.data.PrivateUser
+import com.example.data.remote.ApiClient
+import com.example.data.remote.GoogleAuthRequest
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
+import kotlinx.coroutines.CancellationException
+
+sealed class GoogleAuthOutcome {
+    data class Success(
+        val token: String,
+        val user: PrivateUser,
+        val isNewUser: Boolean
+    ) : GoogleAuthOutcome()
+
+    data object Cancelled : GoogleAuthOutcome()
+    data class Failure(val message: String) : GoogleAuthOutcome()
+}
+
+object GoogleAuthService {
+
+    private tailrec fun Context.findActivity(): Activity? = when (this) {
+        is Activity -> this
+        is ContextWrapper -> baseContext.findActivity()
+        else -> null
+    }
+
+    fun isConfigured(): Boolean {
+        val clientId = BuildConfig.GOOGLE_CLIENT_ID.trim()
+        return clientId.isNotEmpty() &&
+            !clientId.startsWith("YOUR_", ignoreCase = true) &&
+            !clientId.startsWith("MY_", ignoreCase = true) &&
+            clientId.endsWith(".apps.googleusercontent.com")
+    }
+
+    suspend fun signInWithGoogle(
+        context: Context,
+        country: CountryInfo,
+        language: String
+    ): GoogleAuthOutcome {
+        val clientId = BuildConfig.GOOGLE_CLIENT_ID.trim()
+        if (!isConfigured()) {
+            return GoogleAuthOutcome.Failure(
+                "Google Sign-In needs GOOGLE_CLIENT_ID configured in your app secrets."
+            )
+        }
+
+        val activity = context.findActivity()
+            ?: return GoogleAuthOutcome.Failure("Unable to launch Google Sign-In from this screen.")
+
+        return try {
+            val credentialManager = CredentialManager.create(activity)
+            val signInWithGoogleOption = GetSignInWithGoogleOption.Builder(clientId).build()
+            val request = GetCredentialRequest.Builder()
+                .addCredentialOption(signInWithGoogleOption)
+                .build()
+
+            val result = credentialManager.getCredential(
+                request = request,
+                context = activity
+            )
+
+            val credential = result.credential
+            if (credential is CustomCredential &&
+                credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+            ) {
+                val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
+                val authResponse = ApiClient.service().googleAuth(
+                    GoogleAuthRequest(
+                        idToken = googleIdTokenCredential.idToken,
+                        countryCode = country.code,
+                        countryName = country.name,
+                        countryFlag = country.flag,
+                        state = country.defaultState,
+                        city = country.defaultCity,
+                        currencyCode = country.currencyCode,
+                        language = language,
+                        deviceName = ApiClient.currentDeviceName(),
+                        deviceKey = ApiClient.currentDeviceKey()
+                    )
+                )
+                val user = authResponse.user
+                if (authResponse.token.isBlank() || user == null) {
+                    GoogleAuthOutcome.Failure("Unable to complete Google sign-in. Please try again.")
+                } else {
+                    GoogleAuthOutcome.Success(
+                        token = authResponse.token,
+                        user = user,
+                        isNewUser = authResponse.isNewUser
+                    )
+                }
+            } else {
+                GoogleAuthOutcome.Failure("Unexpected credential type received from Google.")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: GetCredentialCancellationException) {
+            GoogleAuthOutcome.Cancelled
+        } catch (_: NoCredentialException) {
+            GoogleAuthOutcome.Failure("No Google account found on this device. Please add a Google account or use Email / Phone.")
+        } catch (_: GoogleIdTokenParsingException) {
+            GoogleAuthOutcome.Failure("Could not verify Google account details. Please try again.")
+        } catch (e: Exception) {
+            GoogleAuthOutcome.Failure(
+                ApiClient.parseErrorMessage(e, "Google Sign-In failed. Please try again.")
+            )
+        }
+    }
+}

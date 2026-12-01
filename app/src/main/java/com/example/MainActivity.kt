@@ -1,5 +1,6 @@
 package com.example
 
+import android.app.Activity
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -7,15 +8,18 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -44,7 +48,8 @@ import retrofit2.HttpException
 
 private enum class AuthRoute {
     SIGN_IN,
-    SIGN_UP
+    SIGN_UP,
+    VERIFY_ACCOUNT
 }
 
 private enum class SecondaryRoute {
@@ -66,6 +71,11 @@ private enum class SecondaryRoute {
 private data class ActiveSession(
     val userId: String,
     val initialUser: PrivateUser?
+)
+
+private data class PendingVerifySession(
+    val token: String,
+    val user: PrivateUser
 )
 
 class MainActivity : ComponentActivity() {
@@ -96,6 +106,7 @@ fun WeAppRoot() {
     var sessionUnlocked by remember { mutableStateOf(true) }
     var signInErrorMessage by remember { mutableStateOf<String?>(null) }
     var authRoute by remember { mutableStateOf(AuthRoute.SIGN_IN) }
+    var pendingVerifySession by remember { mutableStateOf<PendingVerifySession?>(null) }
     var signUpPrefillEmailOrUser by remember { mutableStateOf("") }
     var signUpPrefillDisplayName by remember { mutableStateOf("") }
     var signUpPrefillPhone by remember { mutableStateOf("") }
@@ -145,12 +156,30 @@ fun WeAppRoot() {
         sessionUnlocked = true
         signInErrorMessage = errorMessage
         authRoute = AuthRoute.SIGN_IN
+        pendingVerifySession = null
         signUpPrefillEmailOrUser = ""
         signUpPrefillDisplayName = ""
         signUpPrefillPhone = ""
         ApiClient.setAuthToken(null)
         scope.launch {
             prefsStore.clearAuthSession()
+        }
+    }
+
+    val isDarkTheme = when (localPrefs.themeMode) {
+        "dark" -> true
+        "system" -> isSystemInDarkTheme()
+        else -> false
+    }
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            runCatching {
+                val window = (view.context as? Activity)?.window ?: return@SideEffect
+                val controller = WindowCompat.getInsetsController(window, view)
+                controller.isAppearanceLightStatusBars = !isDarkTheme && !showSplash
+                controller.isAppearanceLightNavigationBars = !isDarkTheme
+            }
         }
     }
 
@@ -221,19 +250,76 @@ fun WeAppRoot() {
                                 onToggleLanguage = { lang -> scope.launch { prefsStore.setLanguage(lang) } },
                                 onRegisterSuccess = { token, user ->
                                     ApiClient.configure(BuildConfig.WEAPP_API_BASE_URL, token)
-                                    scope.launch {
-                                        prefsStore.setRememberSession(true, user.email)
-                                        prefsStore.saveAuthSession(token, user.userId)
-                                        prefsStore.saveAccountSnapshot(user)
-                                    }
                                     signInErrorMessage = null
-                                    sessionUnlocked = true
-                                    activeSession = ActiveSession(userId = user.userId, initialUser = user)
+                                    if (!user.emailVerified) {
+                                        pendingVerifySession = PendingVerifySession(
+                                            token = token,
+                                            user = user
+                                        )
+                                        authRoute = AuthRoute.VERIFY_ACCOUNT
+                                    } else {
+                                        scope.launch {
+                                            prefsStore.setRememberSession(true, user.email)
+                                            prefsStore.saveAuthSession(token, user.userId)
+                                            prefsStore.saveAccountSnapshot(user)
+                                        }
+                                        sessionUnlocked = true
+                                        activeSession = ActiveSession(userId = user.userId, initialUser = user)
+                                    }
                                 },
                                 onNavigateToSignIn = {
                                     authRoute = AuthRoute.SIGN_IN
                                 }
                             )
+                            AuthRoute.VERIFY_ACCOUNT -> {
+                                val pending = pendingVerifySession
+                                if (pending == null) {
+                                    LaunchedEffect(Unit) {
+                                        authRoute = AuthRoute.SIGN_UP
+                                    }
+                                } else {
+                                    VerifyAccountScreen(
+                                        user = pending.user,
+                                        currentLanguage = localPrefs.language,
+                                        onVerifiedSuccess = { verifiedUser ->
+                                            ApiClient.configure(BuildConfig.WEAPP_API_BASE_URL, pending.token)
+                                            scope.launch {
+                                                prefsStore.setRememberSession(true, verifiedUser.email)
+                                                prefsStore.saveAuthSession(pending.token, verifiedUser.userId)
+                                                prefsStore.saveAccountSnapshot(verifiedUser)
+                                            }
+                                            pendingVerifySession = null
+                                            signInErrorMessage = null
+                                            sessionUnlocked = true
+                                            activeSession = ActiveSession(
+                                                userId = verifiedUser.userId,
+                                                initialUser = verifiedUser
+                                            )
+                                        },
+                                        onChangeContact = {
+                                            val matchedCountry = GlobalCountries.byCode(pending.user.countryCode)
+                                            val dial = matchedCountry.dialCode
+                                            val strippedPhone = if (pending.user.phone.startsWith(dial)) {
+                                                pending.user.phone.removePrefix(dial)
+                                            } else {
+                                                pending.user.phone
+                                            }
+                                            signUpPrefillEmailOrUser = pending.user.email
+                                            signUpPrefillDisplayName = pending.user.displayName
+                                            signUpPrefillPhone = strippedPhone
+                                            signUpPrefillDialCountry = matchedCountry
+                                            pendingVerifySession = null
+                                            authRoute = AuthRoute.SIGN_UP
+                                            scope.launch {
+                                                runCatching { ApiClient.service().deleteAccount() }
+                                                if (activeSession == null && pendingVerifySession == null) {
+                                                    ApiClient.setAuthToken(null)
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -279,7 +365,6 @@ private fun AuthenticatedWeApp(
     val isSubmitting by viewModel.isSubmitting.collectAsStateWithLifecycle()
     val loadingActions by viewModel.loadingActions.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
-    val isServerReachable by viewModel.isServerReachable.collectAsStateWithLifecycle()
     val strings = remember(localPrefs.language) { stringsFor(localPrefs.language) }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -338,7 +423,7 @@ private fun AuthenticatedWeApp(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Text("Profile not found on WeApp server. Please Sign In again.")
+                        Text("Unable to load your profile. Please Sign In again.")
                         WeAppButton(onClick = onSignOut) { Text(strings.logoutLabel) }
                     }
                 }
@@ -368,7 +453,6 @@ private fun AuthenticatedWeApp(
                         prefsStore = prefsStore,
                         isSubmitting = isSubmitting,
                         loadingActions = loadingActions,
-                        isServerReachable = isServerReachable,
                         snackbarHostState = snackbarHostState,
                         onSignOut = onSignOut
                     )
@@ -386,7 +470,6 @@ private fun MainWeAppScaffold(
     prefsStore: UserPreferencesDataStore,
     isSubmitting: Boolean,
     loadingActions: Set<String>,
-    isServerReachable: Boolean,
     snackbarHostState: SnackbarHostState,
     onSignOut: () -> Unit
 ) {
@@ -620,7 +703,6 @@ private fun MainWeAppScaffold(
                     localPrefs = localPrefs,
                     strings = strings,
                     loadingActions = loadingActions,
-                    isServerReachable = isServerReachable,
                     onOpenAccountSettings = { secondaryRoute = SecondaryRoute.EDIT_PROFILE },
                     onOpenPrivacySettings = { secondaryRoute = SecondaryRoute.PRIVACY_SETTINGS },
                     onOpenBlockedUsers = { secondaryRoute = SecondaryRoute.BLOCKED_USERS },
@@ -710,10 +792,11 @@ private fun MainWeAppScaffold(
                             postComments = postComments,
                             strings = strings,
                             loadingActions = loadingActions,
-                            isServerReachable = isServerReachable,
                             onSelectFeedFilter = { viewModel.selectFeedFilter(it) },
                             onCreateStory = { caption, style -> viewModel.createStory(caption, style) },
-                            onCreatePost = { content, category -> viewModel.createPost(content, category) },
+                            onCreatePost = { content, category, mediaUrl, mediaType ->
+                                viewModel.createPost(content, category, mediaUrl, mediaType)
+                            },
                             onToggleLike = { viewModel.toggleLikePost(it) },
                             onOpenComments = { viewModel.openPostComments(it) },
                             onAddComment = { postId, text ->
@@ -788,6 +871,9 @@ private fun MainWeAppScaffold(
                                     peerName = peerName
                                 ) {}
                             },
+                            onCreateGroupChat = { groupName, participantIds ->
+                                viewModel.createGroupChat(groupName, participantIds) {}
+                            },
                             onSendMessage = { chatId, _, text ->
                                 viewModel.sendChatMessage(
                                     chatId = chatId,
@@ -800,7 +886,6 @@ private fun MainWeAppScaffold(
                             currentUser = profile,
                             postsState = postsState,
                             strings = strings,
-                            isServerReachable = isServerReachable,
                             onOpenEditProfile = { secondaryRoute = SecondaryRoute.EDIT_PROFILE },
                             onOpenWallet = { secondaryRoute = SecondaryRoute.WALLET },
                             onOpenMarketplace = { secondaryRoute = SecondaryRoute.MARKETPLACE },

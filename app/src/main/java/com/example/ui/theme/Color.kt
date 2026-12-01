@@ -3,10 +3,13 @@ package com.example.ui.theme
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 
-// Core WeApp Brand Palette: Purple #7C3AED -> Blue #2563EB
+// Core WeApp Brand Palette: Purple #7C3AED -> Pink #DB2777
 val WePurple = Color(0xFF7C3AED)
 val WePurpleLight = Color(0xFFA78BFA)
 val WePurpleDark = Color(0xFF5B21B6)
+
+val WePink = Color(0xFFDB2777)
+val WePinkLight = Color(0xFFF472B6)
 
 val WeBlue = Color(0xFF2563EB)
 val WeBlueLight = Color(0xFF60A5FA)
@@ -16,7 +19,15 @@ val WeGold = Color(0xFFF59E0B)
 val WeEmerald = Color(0xFF10B981)
 val WeRose = Color(0xFFF43F5E)
 
-// Dark Theme Surfaces (Primary Aesthetic)
+// Light Theme Surfaces (Primary Clean Aesthetic)
+val LightBackground = Color(0xFFFFFFFF)
+val LightSurface = Color(0xFFFFFFFF)
+val LightSurfaceVariant = Color(0xFFF3F4F6)
+val LightOutline = Color(0xFFE2E8F0)
+val LightOnBackground = Color(0xFF0F172A)
+val LightOnSurfaceVariant = Color(0xFF475569)
+
+// Dark Theme Surfaces (Optional Dark Mode)
 val DarkBackground = Color(0xFF090814)
 val DarkSurface = Color(0xFF121024)
 val DarkSurfaceVariant = Color(0xFF1B1834)
@@ -24,20 +35,12 @@ val DarkOutline = Color(0xFF2E294E)
 val DarkOnBackground = Color(0xFFF5F3FF)
 val DarkOnSurfaceVariant = Color(0xFFA5A1C2)
 
-// Light Theme Surfaces (When Dark Mode toggled off)
-val LightBackground = Color(0xFFF8F7FF)
-val LightSurface = Color(0xFFFFFFFF)
-val LightSurfaceVariant = Color(0xFFEDE9FE)
-val LightOutline = Color(0xFFD8D0F5)
-val LightOnBackground = Color(0xFF141126)
-val LightOnSurfaceVariant = Color(0xFF585378)
-
 val WeBrandGradient = Brush.linearGradient(
-    colors = listOf(WePurple, WeBlue)
+    colors = listOf(WePurple, WePink)
 )
 
 val WeVibrantGradient = Brush.linearGradient(
-    colors = listOf(WePurple, WeBlue, WeCyan)
+    colors = listOf(WePurple, WePink, WeBlue)
 )
 
 val WeGoldGradient = Brush.linearGradient(
@@ -49,4 +52,3 @@ val WeEmeraldGradient = Brush.linearGradient(
 )
 
 val WeSurfaceGlass = Color(0xFF191633)
-

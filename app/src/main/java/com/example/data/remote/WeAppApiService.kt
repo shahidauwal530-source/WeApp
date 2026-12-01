@@ -28,6 +28,15 @@ interface WeAppApiService {
     @POST("api/auth/login")
     suspend fun login(@Body body: LoginRequest): AuthResponse
 
+    @POST("api/auth/google")
+    suspend fun googleAuth(@Body body: GoogleAuthRequest): AuthResponse
+
+    @POST("api/auth/send-phone-otp")
+    suspend fun sendPhoneOtp(@Body body: SendPhoneOtpRequest): SendPhoneOtpResponse
+
+    @POST("api/auth/verify-phone-otp")
+    suspend fun verifyPhoneOtp(@Body body: VerifyPhoneOtpRequest): AuthResponse
+
     @GET("api/auth/me")
     suspend fun getMe(): UserResponse
 
@@ -181,6 +190,9 @@ interface WeAppApiService {
 
     @POST("api/chats/start")
     suspend fun startChat(@Body body: StartChatRequest): StartChatResponse
+
+    @POST("api/chats/group")
+    suspend fun createGroupChat(@Body body: CreateGroupChatRequest): StartChatResponse
 
     @GET("api/chats/{chatId}/messages")
     suspend fun getChatMessages(@Path("chatId") chatId: String): ChatMessagesResponse

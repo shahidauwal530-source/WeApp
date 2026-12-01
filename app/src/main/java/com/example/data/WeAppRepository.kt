@@ -392,7 +392,7 @@ class WeAppRepository(
         showFewerAds: Boolean
     ): Result<Unit> = runApiMutation {
         val safeLang = if (GlobalLanguages.supported.any { it.first == language }) language else "en"
-        val safeTheme = if (themeMode in listOf("dark", "light", "system")) themeMode else "dark"
+        val safeTheme = if (themeMode in listOf("dark", "light", "system")) themeMode else "light"
         val safeFont = if (fontSize in listOf("small", "medium", "large")) fontSize else "medium"
         val res = api().updateAppearance(
             UpdateAppearanceRequest(
@@ -516,11 +516,25 @@ class WeAppRepository(
         _stories.value = api().getStories().stories
     }
 
-    suspend fun createPost(content: String, category: String): Result<Unit> = runApiMutation {
+    suspend fun createPost(
+        content: String,
+        category: String,
+        mediaUrl: String = "",
+        mediaType: String = "none"
+    ): Result<Unit> = runApiMutation {
         val cleanContent = content.trim().take(1000)
         val cleanCat = category.trim().ifBlank { "Social" }.take(40)
-        require(cleanContent.isNotEmpty()) { "Post content cannot be empty" }
-        api().createPost(CreatePostRequest(cleanContent, cleanCat)).post?.let { created ->
+        val cleanMediaUrl = mediaUrl.trim()
+        val safeMediaType = if (cleanMediaUrl.isNotEmpty() && mediaType in listOf("image", "video")) mediaType else "none"
+        require(cleanContent.isNotEmpty() || cleanMediaUrl.isNotEmpty()) { "Post content or media cannot be empty" }
+        api().createPost(
+            CreatePostRequest(
+                content = cleanContent,
+                category = cleanCat,
+                mediaUrl = if (safeMediaType == "none") "" else cleanMediaUrl,
+                mediaType = safeMediaType
+            )
+        ).post?.let { created ->
             _posts.value = listOf(created) + _posts.value.filterNot { it.id == created.id }
         }
         safeRefreshFeed()
@@ -656,6 +670,22 @@ class WeAppRepository(
         return try {
             require(peerId.isNotBlank() && peerId != userId) { "Select another registered user" }
             val res = api().startChat(StartChatRequest(peerId, peerName.take(50)))
+            _chats.value = api().getChats().chats
+            Result.success(res.chatId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
+        }
+    }
+
+    suspend fun createGroupChat(groupName: String, participantIds: List<String>): Result<String> {
+        return try {
+            val cleanName = groupName.trim().take(60)
+            val members = participantIds.filter { it.isNotBlank() && it != userId }.distinct().take(25)
+            require(cleanName.isNotEmpty()) { "Group name is required" }
+            require(members.isNotEmpty()) { "Select at least one member" }
+            val res = api().createGroupChat(CreateGroupChatRequest(cleanName, members))
             _chats.value = api().getChats().chats
             Result.success(res.chatId)
         } catch (e: CancellationException) {

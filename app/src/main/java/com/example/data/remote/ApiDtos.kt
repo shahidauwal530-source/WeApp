@@ -40,7 +40,15 @@ data class CheckUsernameResponse(val available: Boolean = false)
 @Keep
 data class AuthResponse(
     val token: String = "",
-    val user: PrivateUser? = null
+    val user: PrivateUser? = null,
+    val isNewUser: Boolean = false
+)
+
+@Keep
+data class SendPhoneOtpResponse(
+    val sent: Boolean = false,
+    val cooldownSeconds: Int = 60,
+    val expiresMinutes: Int = 5
 )
 
 @Keep
@@ -175,6 +183,41 @@ data class LoginRequest(
 )
 
 @Keep
+data class GoogleAuthRequest(
+    val idToken: String,
+    val countryCode: String,
+    val countryName: String,
+    val countryFlag: String,
+    val state: String,
+    val city: String,
+    val currencyCode: String,
+    val language: String,
+    val deviceName: String,
+    val deviceKey: String
+)
+
+@Keep
+data class SendPhoneOtpRequest(
+    val phone: String
+)
+
+@Keep
+data class VerifyPhoneOtpRequest(
+    val phone: String,
+    val code: String,
+    val displayName: String = "",
+    val countryCode: String,
+    val countryName: String,
+    val countryFlag: String,
+    val state: String,
+    val city: String,
+    val currencyCode: String,
+    val language: String,
+    val deviceName: String,
+    val deviceKey: String
+)
+
+@Keep
 data class VerifyPasswordRequest(val password: String)
 
 @Keep
@@ -293,7 +336,12 @@ data class FollowUserRequest(val targetName: String)
 data class CreateStoryRequest(val caption: String, val accentStyle: String)
 
 @Keep
-data class CreatePostRequest(val content: String, val category: String)
+data class CreatePostRequest(
+    val content: String,
+    val category: String,
+    val mediaUrl: String = "",
+    val mediaType: String = "none"
+)
 
 @Keep
 data class CreateCommentRequest(val text: String)
@@ -317,6 +365,12 @@ data class CreateChallengeRequest(
 
 @Keep
 data class StartChatRequest(val peerId: String, val peerName: String)
+
+@Keep
+data class CreateGroupChatRequest(
+    val groupName: String,
+    val participantIds: List<String>
+)
 
 @Keep
 data class SendMessageRequest(val text: String)

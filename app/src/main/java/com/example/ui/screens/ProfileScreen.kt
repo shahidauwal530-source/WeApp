@@ -25,7 +25,6 @@ import coil.compose.AsyncImage
 import com.example.data.*
 import com.example.localization.AppStrings
 import com.example.ui.UiState
-import com.example.ui.components.CloudServerStatusCard
 import com.example.ui.components.PlanBadge
 import com.example.ui.components.WeAppAvatar
 import com.example.ui.components.WeAppEmptyState
@@ -38,7 +37,6 @@ fun ProfileScreen(
     currentUser: PrivateUser,
     postsState: UiState<List<Post>>,
     strings: AppStrings,
-    isServerReachable: Boolean = true,
     onOpenEditProfile: () -> Unit,
     onOpenWallet: () -> Unit,
     onOpenMarketplace: () -> Unit,
@@ -183,15 +181,6 @@ fun ProfileScreen(
             }
         }
 
-        // Cloud Sync Status
-        item {
-            CloudServerStatusCard(
-                isServerReachable = isServerReachable,
-                compactWhenConnected = true,
-                modifier = Modifier.padding(horizontal = 16.dp)
-            )
-        }
-
         // Hub Shortcuts (Wallet, Marketplace, Live, Subscription)
         item {
             Column(
@@ -206,7 +195,7 @@ fun ProfileScreen(
                         icon = Icons.Filled.AccountBalanceWallet,
                         title = strings.walletTitle,
                         subtitle = GlobalFormatters.formatCoinsValue(currentUser.coins, country),
-                        accent = WeGold,
+                        accent = Color(0xFFD97706),
                         modifier = Modifier.weight(1f),
                         testTag = "profile_wallet_card",
                         onClick = onOpenWallet
@@ -215,7 +204,7 @@ fun ProfileScreen(
                         icon = Icons.Filled.WorkspacePremium,
                         title = strings.subscriptionTitle,
                         subtitle = currentUser.plan,
-                        accent = WePurpleLight,
+                        accent = WePurple,
                         modifier = Modifier.weight(1f),
                         testTag = "profile_subscription_card",
                         onClick = onOpenSubscription
@@ -229,7 +218,7 @@ fun ProfileScreen(
                         icon = Icons.Filled.Storefront,
                         title = strings.marketplaceTitle,
                         subtitle = country.currencyCode,
-                        accent = WeBlueLight,
+                        accent = WeBlue,
                         modifier = Modifier.weight(1f),
                         testTag = "profile_marketplace_card",
                         onClick = onOpenMarketplace
@@ -279,9 +268,22 @@ fun ProfileScreen(
                         Text(
                             "${post.category} • ${GlobalFormatters.formatRelativeTime(post.createdAt)}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = WePurpleLight
+                            color = MaterialTheme.colorScheme.primary
                         )
-                        Text(post.content, style = MaterialTheme.typography.bodyLarge)
+                        if (post.content.isNotBlank()) {
+                            Text(post.content, style = MaterialTheme.typography.bodyLarge)
+                        }
+                        if (post.mediaType == "image" && post.mediaUrl.isNotBlank()) {
+                            AsyncImage(
+                                model = post.mediaUrl,
+                                contentDescription = "Post photo",
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 140.dp, max = 240.dp)
+                                    .clip(RoundedCornerShape(12.dp)),
+                                contentScale = ContentScale.Crop
+                            )
+                        }
                         Text(
                             text = "❤️ ${post.likesCount}  •  💬 ${post.commentsCount}  •  ↗ ${post.sharesCount}",
                             style = MaterialTheme.typography.labelMedium,

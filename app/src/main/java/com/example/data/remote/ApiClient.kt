@@ -111,7 +111,7 @@ object ApiClient {
         return runCatching { errorAdapter.fromJson(raw) }.getOrNull()
     }
 
-    fun parseErrorMessage(error: Throwable, fallback: String = "Server request failed"): String {
+    fun parseErrorMessage(error: Throwable, fallback: String = "Request failed. Please try again."): String {
         val envelope = parseErrorEnvelope(error)
         if (!envelope?.error.isNullOrBlank()) {
             return envelope!!.error!!
@@ -120,13 +120,13 @@ object ApiClient {
             return when (error.code()) {
                 401 -> "Session expired or invalid credentials. Please Sign In again."
                 403 -> "You are not authorized to perform this action."
-                404 -> "Requested resource was not found on the server."
-                503 -> "Database or server service is temporarily unavailable. Check MongoDB Atlas URI."
-                else -> "Server error (HTTP ${error.code()})."
+                404 -> "Requested item was not found."
+                503 -> "Service is temporarily unavailable. Please try again shortly."
+                else -> "Request error (${error.code()}). Please try again."
             }
         }
         if (error is IOException) {
-            return "Cannot reach WeApp server. Please check your internet connection and try again."
+            return "Unable to connect. Please check your internet connection and try again."
         }
         return error.localizedMessage ?: fallback
     }

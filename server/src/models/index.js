@@ -5,12 +5,14 @@ const { Schema } = mongoose;
 const UserSchema = new Schema(
   {
     userId: { type: String, required: true, unique: true, index: true },
+    googleId: { type: String, default: undefined, unique: true, sparse: true, index: true },
     username: { type: String, required: true, unique: true, lowercase: true, trim: true, index: true },
     displayName: { type: String, required: true, trim: true },
-    email: { type: String, required: true, unique: true, lowercase: true, trim: true, index: true },
+    email: { type: String, default: undefined, unique: true, sparse: true, lowercase: true, trim: true, index: true },
     emailVerified: { type: Boolean, default: false },
     emailVerifiedAt: { type: Date, default: null },
-    phone: { type: String, required: true, trim: true, index: true },
+    phone: { type: String, default: undefined, unique: true, sparse: true, trim: true, index: true },
+    phoneVerified: { type: Boolean, default: false },
     countryCode: { type: String, default: 'US' },
     countryName: { type: String, default: 'United States' },
     countryFlag: { type: String, default: '🇺🇸' },
@@ -32,8 +34,8 @@ const UserSchema = new Schema(
     followersCount: { type: Number, default: 0 },
     followingCount: { type: Number, default: 0 },
     postsCount: { type: Number, default: 0 },
-    darkMode: { type: Boolean, default: true },
-    themeMode: { type: String, default: 'dark' },
+    darkMode: { type: Boolean, default: false },
+    themeMode: { type: String, default: 'light' },
     fontSize: { type: String, default: 'medium' },
     language: { type: String, default: 'en' },
     dataSaver: { type: Boolean, default: false },
@@ -91,7 +93,9 @@ const PostSchema = new Schema(
     authorCountryCode: { type: String, default: 'US' },
     authorCountryFlag: { type: String, default: '🇺🇸' },
     authorPlan: { type: String, default: 'FREE' },
-    content: { type: String, required: true },
+    content: { type: String, default: '' },
+    mediaUrl: { type: String, default: '' },
+    mediaType: { type: String, enum: ['none', 'image', 'video'], default: 'none' },
     category: { type: String, default: 'Social' },
     postPrivacy: { type: String, default: 'Everyone' },
     visibility: { type: String, default: 'public', index: true },
@@ -161,6 +165,8 @@ const ChatThreadSchema = new Schema(
     creatorName: { type: String, required: true },
     peerId: { type: String, required: true },
     peerName: { type: String, required: true },
+    isGroup: { type: Boolean, default: false },
+    groupName: { type: String, default: '' },
     lastMessage: { type: String, default: '' },
     lastSenderId: { type: String, default: '' },
     typingUserIds: { type: [String], default: [] }
@@ -310,8 +316,8 @@ HiddenPostSchema.index({ userId: 1, targetId: 1 }, { unique: true });
 
 const VerificationCodeSchema = new Schema(
   {
-    email: { type: String, required: true, lowercase: true, trim: true, index: true },
-    purpose: { type: String, enum: ['verify_email', 'reset_password'], default: 'verify_email' },
+    target: { type: String, required: true, lowercase: true, trim: true, index: true },
+    purpose: { type: String, enum: ['verify_email', 'reset_password', 'phone_auth'], default: 'verify_email' },
     codeHash: { type: String, required: true },
     attemptsLeft: { type: Number, default: 5 },
     expiresAt: { type: Date, required: true, index: { expireAfterSeconds: 0 } },
@@ -319,7 +325,7 @@ const VerificationCodeSchema = new Schema(
   },
   { timestamps: true }
 );
-VerificationCodeSchema.index({ email: 1, purpose: 1 }, { unique: true });
+VerificationCodeSchema.index({ target: 1, purpose: 1 }, { unique: true });
 
 function toMillis(val) {
   if (!val) return null;
@@ -340,6 +346,8 @@ function toPrivateUser(doc) {
     emailVerified: Boolean(doc.emailVerified),
     emailVerifiedAt: toMillis(doc.emailVerifiedAt),
     phone: doc.phone || '',
+    phoneVerified: Boolean(doc.phoneVerified),
+    googleLinked: Boolean(doc.googleId),
     countryCode: doc.countryCode || 'US',
     countryName: doc.countryName || 'United States',
     countryFlag: doc.countryFlag || '🇺🇸',
@@ -361,8 +369,8 @@ function toPrivateUser(doc) {
     followersCount: Number(doc.followersCount || 0),
     followingCount: Number(doc.followingCount || 0),
     postsCount: Number(doc.postsCount || 0),
-    darkMode: doc.darkMode !== false,
-    themeMode: doc.themeMode || 'dark',
+    darkMode: Boolean(doc.darkMode),
+    themeMode: doc.themeMode || 'light',
     fontSize: doc.fontSize || 'medium',
     language: doc.language || 'en',
     dataSaver: Boolean(doc.dataSaver),

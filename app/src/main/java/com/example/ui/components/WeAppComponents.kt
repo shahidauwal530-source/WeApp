@@ -5,6 +5,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,9 +25,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -108,9 +114,9 @@ fun WeAppGradientButton(
         modifier = modifier
             .scale(scale)
             .then(if (testTag.isNotEmpty()) Modifier.testTag(testTag) else Modifier)
-            .heightIn(min = 48.dp)
-            .shadow(if (enabled) 6.dp else 0.dp, RoundedCornerShape(16.dp), ambientColor = WePurple, spotColor = WeBlue)
-            .clip(RoundedCornerShape(16.dp))
+            .heightIn(min = 50.dp)
+            .shadow(if (enabled) 6.dp else 0.dp, RoundedCornerShape(14.dp), ambientColor = WePurple, spotColor = WePink)
+            .clip(RoundedCornerShape(14.dp))
             .background(brush)
             .border(
                 width = 1.dp,
@@ -328,102 +334,115 @@ fun WeAppIconButton(
 }
 
 @Composable
-fun CloudServerStatusCard(
-    isServerReachable: Boolean,
-    modifier: Modifier = Modifier,
-    compactWhenConnected: Boolean = true
-) {
-    if (isServerReachable) {
-        if (compactWhenConnected) {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = WeEmerald.copy(alpha = 0.12f),
-                border = BorderStroke(1.dp, WeEmerald.copy(alpha = 0.4f)),
-                modifier = modifier
-                    .fillMaxWidth()
-                    .testTag("cloud_server_synced_badge")
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.CloudDone,
-                            contentDescription = "Cloud sync active",
-                            tint = WeEmerald,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "WeApp Cloud Connected",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = WeEmerald,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    Surface(
-                        color = WeEmerald.copy(alpha = 0.2f),
-                        shape = RoundedCornerShape(999.dp)
-                    ) {
-                        Text(
-                            text = "SYNCED",
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = WeEmerald,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                    }
-                }
-            }
+fun GoogleLogoIcon(modifier: Modifier = Modifier.size(20.dp)) {
+    Canvas(modifier = modifier) {
+        val strokeWidth = size.minDimension * 0.20f
+        val inset = strokeWidth / 2f
+        val arcSize = Size(size.width - strokeWidth, size.height - strokeWidth)
+        val topLeft = Offset(inset, inset)
+
+        // Red top arc
+        drawArc(
+            color = Color(0xFFEA4335),
+            startAngle = -150f,
+            sweepAngle = 110f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
+        )
+        // Yellow left arc
+        drawArc(
+            color = Color(0xFFFBBC05),
+            startAngle = 135f,
+            sweepAngle = 75f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
+        )
+        // Green bottom arc
+        drawArc(
+            color = Color(0xFF34A853),
+            startAngle = 38f,
+            sweepAngle = 98f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
+        )
+        // Blue right arc
+        drawArc(
+            color = Color(0xFF4285F4),
+            startAngle = -8f,
+            sweepAngle = 52f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
+        )
+        // Blue horizontal bar of G
+        val centerY = size.height / 2f
+        val centerX = size.width / 2f
+        val barEnd = size.width - inset
+        val path = Path().apply {
+            moveTo(centerX, centerY)
+            lineTo(barEnd, centerY)
         }
-    } else {
-        Card(
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = WeBlue.copy(alpha = 0.14f)),
-            border = BorderStroke(1.dp, WeBlueLight.copy(alpha = 0.45f)),
-            modifier = modifier
+        drawPath(
+            path = path,
+            color = Color(0xFF4285F4),
+            style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
+        )
+    }
+}
+
+@Composable
+fun GoogleAuthButton(
+    text: String,
+    isLoading: Boolean = false,
+    enabled: Boolean = true,
+    testTag: String = "google_auth_button",
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = { if (!isLoading && enabled) onClick() },
+        enabled = enabled && !isLoading,
+        shape = RoundedCornerShape(14.dp),
+        color = Color.White,
+        contentColor = Color(0xFF0F172A),
+        border = BorderStroke(1.2.dp, Color(0xFFCBD5E1)),
+        shadowElevation = 1.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 50.dp)
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier
                 .fillMaxWidth()
-                .testTag("cloud_server_connect_card")
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(WeBrandGradient),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.CloudOff,
-                        contentDescription = "Connection status",
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Reconnecting to WeApp Cloud",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "Check your internet connection. Sync will resume automatically.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+            if (isLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    color = WePurple,
+                    strokeWidth = 2.2.dp
+                )
+            } else {
+                GoogleLogoIcon(modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF0F172A),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
@@ -527,7 +546,7 @@ fun WeAppEmptyState(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = WePurpleLight,
+                    tint = WePurple,
                     modifier = Modifier.size(32.dp)
                 )
             }
@@ -636,7 +655,7 @@ fun WeAppBottomBar(
                     Text(
                         text = strings.tabGame,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (currentTab == MainTab.GAME) WePurpleLight else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (currentTab == MainTab.GAME) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         fontWeight = if (currentTab == MainTab.GAME) FontWeight.Bold else FontWeight.Medium,
                         maxLines = 1
                     )
@@ -700,14 +719,14 @@ private fun BottomNavItem(
             if (isLoading) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(18.dp),
-                    color = WePurpleLight,
+                    color = MaterialTheme.colorScheme.primary,
                     strokeWidth = 2.dp
                 )
             } else {
                 Icon(
                     imageVector = if (selected) selectedIcon else unselectedIcon,
                     contentDescription = label,
-                    tint = if (selected) WePurpleLight else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(22.dp)
                 )
             }
@@ -716,7 +735,7 @@ private fun BottomNavItem(
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = if (selected) WePurpleLight else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis

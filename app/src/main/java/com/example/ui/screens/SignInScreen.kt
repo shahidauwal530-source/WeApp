@@ -6,10 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -21,7 +18,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -32,6 +28,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -39,7 +36,6 @@ import coil.request.ImageRequest
 import com.example.R
 import com.example.data.CountryInfo
 import com.example.data.GlobalCountries
-import com.example.data.GlobalLanguages
 import com.example.data.PrivateUser
 import com.example.data.remote.ApiClient
 import com.example.data.remote.ForgotPasswordResetRequest
@@ -47,9 +43,13 @@ import com.example.data.remote.LoginRequest
 import com.example.localization.AppStrings
 import com.example.security.EmailSendResult
 import com.example.security.EmailVerificationService
+import com.example.security.GoogleAuthOutcome
+import com.example.security.GoogleAuthService
 import com.example.security.PasswordSecurity
 import com.example.security.PhoneVerificationService
+import com.example.ui.components.GoogleAuthButton
 import com.example.ui.components.WeAppButton
+import com.example.ui.components.WeAppGradientButton
 import com.example.ui.components.WeAppIconButton
 import com.example.ui.components.WeAppOutlinedButton
 import com.example.ui.components.WeAppTextButton
@@ -74,6 +74,7 @@ fun SignInScreen(
     val scope = rememberCoroutineScope()
 
     var isSigningIn by remember { mutableStateOf(false) }
+    var isGoogleSigningIn by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf(initialErrorMessage) }
 
     LaunchedEffect(initialErrorMessage) {
@@ -93,6 +94,7 @@ fun SignInScreen(
     var usePhoneSignIn by remember { mutableStateOf(false) }
     var showSignInDialPicker by remember { mutableStateOf(false) }
     var showForgotPasswordDialog by remember { mutableStateOf(false) }
+    var showPhoneOtpDialog by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
 
     BackHandler(enabled = usePhoneSignIn) {
@@ -100,19 +102,20 @@ fun SignInScreen(
         errorMessage = null
     }
 
-    val darkFieldColors = weAppDarkAuthFieldColors()
+    val lightFieldColors = weAppLightAuthFieldColors()
 
     fun validateSignInInputs(): String? {
         if (!usePhoneSignIn) {
             val id = signInIdentifier.trim()
             if (id.isEmpty()) {
-                return "Please enter your email address or @username."
+                return "Please enter your email, username, or phone number."
             }
             val cleanUser = id.removePrefix("@")
             val validEmail = android.util.Patterns.EMAIL_ADDRESS.matcher(id).matches()
             val validUsername = cleanUser.length >= 3 && cleanUser.matches(Regex("^[a-zA-Z0-9_]+$"))
-            if (!validEmail && !validUsername) {
-                return "Enter a valid email address or @username (at least 3 characters)."
+            val validPhone = id.filter { it.isDigit() }.length >= 7 && !id.contains("@")
+            if (!validEmail && !validUsername && !validPhone) {
+                return "Enter a valid email, @username, or phone number."
             }
         } else {
             val phone = signInPhoneDigits.filter { it.isDigit() }
@@ -133,7 +136,7 @@ fun SignInScreen(
     }
 
     fun signInWithServer() {
-        if (isSigningIn) return
+        if (isSigningIn || isGoogleSigningIn) return
         val validation = validateSignInInputs()
         if (validation != null) {
             errorMessage = validation
@@ -161,9 +164,9 @@ fun SignInScreen(
                 )
                 val user = response.user
                 if (response.token.isBlank() || user == null) {
-                    errorMessage = "Server returned an invalid login session."
+                    errorMessage = "Unable to start login session. Please try again."
                 } else {
-                    val savedHint = activeIdentifier.ifBlank { user.email }
+                    val savedHint = activeIdentifier.ifBlank { user.email.ifBlank { user.phone } }
                     signInPassword = ""
                     onRememberSessionChanged(rememberSession, savedHint)
                     onLoginSuccess(response.token, user, rememberSession, savedHint)
@@ -171,9 +174,38 @@ fun SignInScreen(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                errorMessage = ApiClient.parseErrorMessage(e, "Failed to sign in to WeApp server.")
+                errorMessage = ApiClient.parseErrorMessage(e, "Failed to sign in. Please try again.")
             } finally {
                 isSigningIn = false
+            }
+        }
+    }
+
+    fun handleGoogleSignIn() {
+        if (isSigningIn || isGoogleSigningIn) return
+        scope.launch {
+            isGoogleSigningIn = true
+            errorMessage = null
+            try {
+                when (
+                    val outcome = GoogleAuthService.signInWithGoogle(
+                        context = context,
+                        country = signInDialCountry,
+                        language = currentLanguage
+                    )
+                ) {
+                    is GoogleAuthOutcome.Success -> {
+                        val hint = outcome.user.email.ifBlank { outcome.user.username }
+                        onRememberSessionChanged(rememberSession, hint)
+                        onLoginSuccess(outcome.token, outcome.user, rememberSession, hint)
+                    }
+                    GoogleAuthOutcome.Cancelled -> Unit
+                    is GoogleAuthOutcome.Failure -> {
+                        errorMessage = outcome.message
+                    }
+                }
+            } finally {
+                isGoogleSigningIn = false
             }
         }
     }
@@ -181,442 +213,441 @@ fun SignInScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color(0xFF090814), Color(0xFF1D1042), Color(0xFF0D1B44))
-                )
-            )
+            .background(Color.White)
             .statusBarsPadding()
+            .navigationBarsPadding()
             .imePadding()
             .testTag("sign_in_screen")
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            Column(
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 520.dp)
+                .align(Alignment.TopCenter)
+                .verticalScroll(scrollState)
+                .padding(horizontal = 24.dp, vertical = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Spacer(Modifier.height(4.dp))
+
+            // Brand Icon
+            Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .widthIn(max = 560.dp)
-                    .align(Alignment.CenterHorizontally)
-                    .verticalScroll(scrollState)
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .size(72.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(WeBrandGradient),
+                contentAlignment = Alignment.Center
             ) {
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    items(GlobalLanguages.supported) { (code, label) ->
-                        FilterChip(
-                            selected = currentLanguage == code,
-                            onClick = { onToggleLanguage(code) },
-                            label = { Text(label) }
-                        )
-                    }
-                }
-
-                // Brand Header
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(72.dp)
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(WeBrandGradient),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        AsyncImage(
-                            model = ImageRequest.Builder(context)
-                                .data(R.drawable.ic_weapp_foreground)
-                                .crossfade(true)
-                                .build(),
-                            contentDescription = strings.appName,
-                            modifier = Modifier.fillMaxSize().padding(8.dp),
-                            contentScale = ContentScale.Fit
-                        )
-                        Surface(
-                            color = Color.Black.copy(alpha = 0.25f),
-                            shape = CircleShape,
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(4.dp)
-                        ) {
-                            Text(
-                                text = "W",
-                                color = Color.White,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                            )
-                        }
-                    }
-
-                    Text(
-                        text = strings.signInTitle,
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = Color.White,
-                        fontWeight = FontWeight.ExtraBold,
-                        textAlign = TextAlign.Center
-                    )
-                    Text(
-                        text = "${strings.slogan} • ${strings.tagline}",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = WePurpleLight,
-                        textAlign = TextAlign.Center
-                    )
-                    Text(
-                        text = strings.signInSubtitle,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = DarkOnSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
-                }
-
-                // Sign In Details Form Card
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = Color(0xFF14122B).copy(alpha = 0.92f),
-                    border = BorderStroke(1.dp, WePurple.copy(alpha = 0.35f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .padding(18.dp)
-                            .animateContentSize(),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Text(
-                            text = "Account Credentials",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold
-                        )
-
-                        if (!usePhoneSignIn) {
-                            OutlinedTextField(
-                                value = signInIdentifier,
-                                onValueChange = {
-                                    signInIdentifier = it
-                                    errorMessage = null
-                                },
-                                label = { Text(strings.emailOrUsernameLabel) },
-                                placeholder = { Text("you@gmail.com or @username") },
-                                leadingIcon = { Icon(Icons.Filled.Email, contentDescription = null) },
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Email,
-                                    imeAction = ImeAction.Next
-                                ),
-                                singleLine = true,
-                                colors = darkFieldColors,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("signin_identifier_input")
-                            )
-                        } else {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                OutlinedCard(
-                                    onClick = { showSignInDialPicker = true },
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = CardDefaults.outlinedCardColors(
-                                        containerColor = Color.White.copy(alpha = 0.05f),
-                                        contentColor = Color.White
-                                    ),
-                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
-                                    modifier = Modifier
-                                        .height(56.dp)
-                                        .testTag("signin_dial_code_picker")
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxHeight()
-                                            .padding(horizontal = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Text(
-                                            "${signInDialCountry.flag} ${signInDialCountry.dialCode}",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = Color.White
-                                        )
-                                        Icon(
-                                            Icons.Filled.ArrowDropDown,
-                                            contentDescription = "Select dial code",
-                                            tint = Color.White
-                                        )
-                                    }
-                                }
-                                OutlinedTextField(
-                                    value = signInPhoneDigits,
-                                    onValueChange = {
-                                        signInPhoneDigits = it
-                                        errorMessage = null
-                                    },
-                                    label = { Text(strings.phoneLabel) },
-                                    placeholder = { Text("801 234 5678") },
-                                    keyboardOptions = KeyboardOptions(
-                                        keyboardType = KeyboardType.Phone,
-                                        imeAction = ImeAction.Next
-                                    ),
-                                    singleLine = true,
-                                    colors = darkFieldColors,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("signin_phone_input")
-                                )
-                            }
-                        }
-
-                        OutlinedTextField(
-                            value = signInPassword,
-                            onValueChange = {
-                                signInPassword = it.take(128)
-                                errorMessage = null
-                            },
-                            label = { Text(strings.passwordLabel) },
-                            placeholder = { Text("Enter your WeApp password") },
-                            leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
-                            trailingIcon = {
-                                WeAppIconButton(
-                                    onClick = { signInPasswordVisible = !signInPasswordVisible },
-                                    modifier = Modifier.testTag("signin_password_visibility")
-                                ) {
-                                    Icon(
-                                        imageVector = if (signInPasswordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                        contentDescription = if (signInPasswordVisible) "Hide password" else "Show password",
-                                        tint = DarkOnSurfaceVariant
-                                    )
-                                }
-                            },
-                            visualTransformation = if (signInPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Password,
-                                imeAction = ImeAction.Done
-                            ),
-                            singleLine = true,
-                            colors = darkFieldColors,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("signin_password_input")
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (!usePhoneSignIn) {
-                                WeAppTextButton(
-                                    onClick = {
-                                        usePhoneSignIn = true
-                                        errorMessage = null
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                                    modifier = Modifier
-                                        .defaultMinSize(minHeight = 48.dp)
-                                        .testTag("other_ways_to_sign_in_button")
-                                ) {
-                                    Text(
-                                        text = "Use Phone Number",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = WeBlueLight,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            } else {
-                                WeAppTextButton(
-                                    onClick = {
-                                        usePhoneSignIn = false
-                                        errorMessage = null
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                                    modifier = Modifier
-                                        .defaultMinSize(minHeight = 48.dp)
-                                        .testTag("use_email_instead_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                        contentDescription = null,
-                                        tint = WeBlueLight,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(
-                                        text = "Use Email",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = WeBlueLight,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            }
-
-                            WeAppTextButton(
-                                onClick = { showForgotPasswordDialog = true },
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("forgot_password_button")
-                            ) {
-                                Text(
-                                    text = "Forgot Password?",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = WePurpleLight,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    rememberSession = !rememberSession
-                                    onRememberSessionChanged(rememberSession, signInIdentifier)
-                                }
-                                .padding(horizontal = 2.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Checkbox(
-                                checked = rememberSession,
-                                onCheckedChange = { checked ->
-                                    rememberSession = checked
-                                    onRememberSessionChanged(checked, signInIdentifier)
-                                },
-                                colors = CheckboxDefaults.colors(
-                                    checkedColor = WePurple,
-                                    uncheckedColor = DarkOnSurfaceVariant,
-                                    checkmarkColor = Color.White
-                                ),
-                                modifier = Modifier.testTag("remember_me_checkbox")
-                            )
-                            Text(
-                                text = strings.keepSignedInLabel,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White.copy(alpha = 0.9f)
-                            )
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(R.drawable.ic_weapp_foreground)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = strings.appName,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(10.dp),
+                    contentScale = ContentScale.Fit
+                )
             }
 
-            // Pinned Bottom Sign In Action Bar + Link to Sign Up Screen
-            Surface(
-                color = Color(0xFF0E0C22).copy(alpha = 0.96f),
-                tonalElevation = 8.dp,
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+            // Title, 2-line Subtitle, and Description
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Welcome Back to WeApp",
+                    style = MaterialTheme.typography.headlineMedium.copy(fontSize = 26.sp),
+                    color = Color(0xFF0F172A),
+                    fontWeight = FontWeight.ExtraBold,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = "We Are All In One Place\nPost, Watch, Play, Earn.",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = WePurple,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    lineHeight = 20.sp
+                )
+                Text(
+                    text = "Sign in with your email, username, or phone number to sync your profile, chats, games & WeCoins.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color(0xFF334155),
+                    textAlign = TextAlign.Center
+                )
+            }
+
+            // Credentials Section
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
+                    .animateContentSize(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = 560.dp)
-                        .align(Alignment.CenterHorizontally)
-                        .padding(horizontal = 20.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    if (errorMessage != null) {
-                        Surface(
-                            color = Color(0xFFDC2626).copy(alpha = 0.25f),
+                if (!usePhoneSignIn) {
+                    OutlinedTextField(
+                        value = signInIdentifier,
+                        onValueChange = {
+                            signInIdentifier = it
+                            errorMessage = null
+                        },
+                        label = { Text("Email / Username / Phone") },
+                        placeholder = { Text("you@example.com, @username, or +234...") },
+                        leadingIcon = { Icon(Icons.Filled.PersonOutline, contentDescription = null) },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Email,
+                            imeAction = ImeAction.Next
+                        ),
+                        singleLine = true,
+                        colors = lightFieldColors,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("signin_identifier_input")
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedCard(
+                            onClick = { showSignInDialPicker = true },
                             shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.5.dp, Color(0xFFEF4444)),
+                            colors = CardDefaults.outlinedCardColors(
+                                containerColor = Color.White,
+                                contentColor = Color(0xFF0F172A)
+                            ),
+                            border = BorderStroke(1.dp, Color(0xFFCBD5E1)),
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("auth_error_box")
+                                .height(56.dp)
+                                .testTag("signin_dial_code_picker")
                         ) {
                             Row(
-                                modifier = Modifier.padding(14.dp),
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .padding(horizontal = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Icon(
-                                    Icons.Filled.ErrorOutline,
-                                    contentDescription = "Sign-in error",
-                                    tint = Color(0xFFFCA5A5)
-                                )
                                 Text(
-                                    text = errorMessage ?: "",
-                                    color = Color.White,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium
+                                    "${signInDialCountry.flag} ${signInDialCountry.dialCode}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFF0F172A)
+                                )
+                                Icon(
+                                    Icons.Filled.ArrowDropDown,
+                                    contentDescription = "Select dial code",
+                                    tint = Color(0xFF475569)
                                 )
                             }
                         }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        WeAppButton(
-                            onClick = ::signInWithServer,
-                            enabled = !isSigningIn,
-                            isLoading = isSigningIn,
-                            autoTapLoading = false,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = WePurple,
-                                contentColor = Color.White,
-                                disabledContainerColor = WePurple.copy(alpha = 0.6f),
-                                disabledContentColor = Color.White
-                            ),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .weight(1.2f)
-                                .height(50.dp)
-                                .testTag("bottom_signin_button")
-                        ) {
-                            Icon(Icons.Filled.Login, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Sign In", fontWeight = FontWeight.Bold)
-                        }
-
-                        WeAppOutlinedButton(
-                            onClick = {
-                                onNavigateToSignUp(
-                                    if (!usePhoneSignIn) signInIdentifier.trim() else "",
-                                    if (usePhoneSignIn) signInPhoneDigits.trim() else "",
-                                    signInDialCountry
-                                )
+                        OutlinedTextField(
+                            value = signInPhoneDigits,
+                            onValueChange = {
+                                signInPhoneDigits = it
+                                errorMessage = null
                             },
-                            enabled = !isSigningIn,
-                            border = BorderStroke(1.dp, WeBlueLight.copy(alpha = 0.65f)),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                            label = { Text("Phone Number") },
+                            placeholder = { Text("801 234 5678") },
+                            leadingIcon = { Icon(Icons.Filled.Phone, contentDescription = null) },
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Phone,
+                                imeAction = ImeAction.Next
+                            ),
+                            singleLine = true,
+                            colors = lightFieldColors,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(50.dp)
-                                .testTag("go_to_signup_button")
+                                .testTag("signin_phone_input")
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = signInPassword,
+                    onValueChange = {
+                        signInPassword = it.take(128)
+                        errorMessage = null
+                    },
+                    label = { Text("Password") },
+                    placeholder = { Text("Enter your password") },
+                    leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
+                    trailingIcon = {
+                        WeAppIconButton(
+                            onClick = { signInPasswordVisible = !signInPasswordVisible },
+                            spinnerColor = WePurple,
+                            modifier = Modifier.testTag("signin_password_visibility")
                         ) {
-                            Icon(Icons.Filled.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Sign Up", fontWeight = FontWeight.SemiBold)
+                            Icon(
+                                imageVector = if (signInPasswordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = if (signInPasswordVisible) "Hide password" else "Show password",
+                                tint = Color(0xFF64748B)
+                            )
+                        }
+                    },
+                    visualTransformation = if (signInPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done
+                    ),
+                    singleLine = true,
+                    colors = lightFieldColors,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("signin_password_input")
+                )
+
+                // "Use Phone Number" and "Forgot Password?" on same line with zero overlap
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (!usePhoneSignIn) {
+                        WeAppTextButton(
+                            onClick = {
+                                usePhoneSignIn = true
+                                errorMessage = null
+                            },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                            spinnerColor = WePurple,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("other_ways_to_sign_in_button")
+                        ) {
+                            Text(
+                                text = "Use Phone Number",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = WePurple,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    } else {
+                        WeAppTextButton(
+                            onClick = {
+                                usePhoneSignIn = false
+                                errorMessage = null
+                            },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                            spinnerColor = WePurple,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("use_email_instead_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = null,
+                                tint = WePurple,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Use Email / Username",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = WePurple,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
 
-                    Text(
-                        text = if (currentLanguage == "ha") {
-                            "Sabon shiga ne? Danna Sign Up don buɗe sabon asusun MongoDB Atlas."
-                        } else {
-                            "New to WeApp? Tap Sign Up to create your global account."
+                    WeAppTextButton(
+                        onClick = { showForgotPasswordDialog = true },
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                        spinnerColor = WePink,
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("forgot_password_button")
+                    ) {
+                        Text(
+                            text = "Forgot Password?",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = WePink,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                // Properly aligned Keep me signed in checkbox
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            rememberSession = !rememberSession
+                            onRememberSessionChanged(rememberSession, signInIdentifier)
+                        }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(
+                        checked = rememberSession,
+                        onCheckedChange = { checked ->
+                            rememberSession = checked
+                            onRememberSessionChanged(checked, signInIdentifier)
                         },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = DarkOnSurfaceVariant,
-                        textAlign = TextAlign.Center
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = WePurple,
+                            uncheckedColor = Color(0xFF64748B),
+                            checkmarkColor = Color.White
+                        ),
+                        modifier = Modifier.testTag("remember_me_checkbox")
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "Keep me signed in on this device",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color(0xFF1E293B),
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
+            if (errorMessage != null) {
+                Surface(
+                    color = Color(0xFFFEF2F2),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, Color(0xFFFCA5A5)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("auth_error_box")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.ErrorOutline,
+                            contentDescription = "Sign-in error",
+                            tint = Color(0xFFDC2626)
+                        )
+                        Text(
+                            text = errorMessage ?: "",
+                            color = Color(0xFF991B1B),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+
+            // Full-width Purple Gradient Sign In Button
+            WeAppGradientButton(
+                text = "Sign In",
+                onClick = ::signInWithServer,
+                enabled = !isSigningIn && !isGoogleSigningIn,
+                isLoading = isSigningIn,
+                autoTapLoading = false,
+                testTag = "bottom_signin_button",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+            )
+
+            // OR Divider
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                HorizontalDivider(modifier = Modifier.weight(1f), color = Color(0xFFE2E8F0))
+                Text(
+                    text = "OR",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color(0xFF64748B),
+                    fontWeight = FontWeight.Bold
+                )
+                HorizontalDivider(modifier = Modifier.weight(1f), color = Color(0xFFE2E8F0))
+            }
+
+            // Google Sign-In Button
+            GoogleAuthButton(
+                text = "Continue with Google",
+                isLoading = isGoogleSigningIn,
+                enabled = !isSigningIn && !isGoogleSigningIn,
+                testTag = "google_signin_button",
+                onClick = ::handleGoogleSignIn
+            )
+
+            // Phone OTP Sign-In Button
+            WeAppOutlinedButton(
+                onClick = {
+                    errorMessage = null
+                    showPhoneOtpDialog = true
+                },
+                enabled = !isSigningIn && !isGoogleSigningIn,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.2.dp, Color(0xFFCBD5E1)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = Color.White,
+                    contentColor = Color(0xFF0F172A)
+                ),
+                spinnerColor = WePurple,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .testTag("continue_with_phone_otp_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Sms,
+                    contentDescription = null,
+                    tint = WePurple,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = "Continue with Phone",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF0F172A)
+                )
+            }
+
+            // Bottom Sign Up Prompt
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 8.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Don't have an account?",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color(0xFF475569)
+                )
+                WeAppTextButton(
+                    onClick = {
+                        onNavigateToSignUp(
+                            if (!usePhoneSignIn) signInIdentifier.trim() else "",
+                            if (usePhoneSignIn) signInPhoneDigits.trim() else "",
+                            signInDialCountry
+                        )
+                    },
+                    enabled = !isSigningIn && !isGoogleSigningIn,
+                    spinnerColor = WePurple,
+                    modifier = Modifier.testTag("go_to_signup_button")
+                ) {
+                    Text(
+                        text = "Sign Up",
+                        color = WePurple,
+                        fontWeight = FontWeight.ExtraBold,
+                        style = MaterialTheme.typography.bodyMedium
                     )
                 }
             }
@@ -631,6 +662,21 @@ fun SignInScreen(
             onSelect = { info ->
                 signInDialCountry = info
                 showSignInDialPicker = false
+            }
+        )
+    }
+
+    if (showPhoneOtpDialog) {
+        PhoneOtpAuthDialog(
+            initialDialCountry = signInDialCountry,
+            initialPhoneDigits = signInPhoneDigits,
+            currentLanguage = currentLanguage,
+            onDismiss = { showPhoneOtpDialog = false },
+            onAuthSuccess = { token, user ->
+                showPhoneOtpDialog = false
+                val hint = user.phone.ifBlank { user.email }
+                onRememberSessionChanged(rememberSession, hint)
+                onLoginSuccess(token, user, rememberSession, hint)
             }
         )
     }
@@ -668,10 +714,14 @@ internal fun ForgotPasswordResetDialog(
     var isResetting by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
+    val lightFieldColors = weAppLightAuthFieldColors()
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Reset Password via Email OTP") },
+        containerColor = Color.White,
+        titleContentColor = Color(0xFF0F172A),
+        textContentColor = Color(0xFF0F172A),
+        title = { Text("Reset Password", fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
@@ -680,6 +730,7 @@ internal fun ForgotPasswordResetDialog(
                     label = { Text("Account Email") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                    colors = lightFieldColors,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -716,9 +767,15 @@ internal fun ForgotPasswordResetDialog(
                     enabled = !isSending,
                     isLoading = isSending,
                     autoTapLoading = false,
+                    border = BorderStroke(1.2.dp, WePurple),
+                    spinnerColor = WePurple,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(if (codeSent) "Resend Reset Code" else "Send Reset Code")
+                    Text(
+                        if (codeSent) "Resend Reset Code" else "Send Reset Code",
+                        color = WePurple,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
 
                 if (codeSent) {
@@ -728,6 +785,7 @@ internal fun ForgotPasswordResetDialog(
                         label = { Text("6-Digit Code") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
+                        colors = lightFieldColors,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -738,6 +796,7 @@ internal fun ForgotPasswordResetDialog(
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         singleLine = true,
+                        colors = lightFieldColors,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -748,6 +807,7 @@ internal fun ForgotPasswordResetDialog(
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         singleLine = true,
+                        colors = lightFieldColors,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -810,7 +870,7 @@ internal fun ForgotPasswordResetDialog(
         },
         dismissButton = {
             WeAppTextButton(onClick = onDismiss) {
-                Text("Cancel")
+                Text("Cancel", color = Color(0xFF475569))
             }
         }
     )

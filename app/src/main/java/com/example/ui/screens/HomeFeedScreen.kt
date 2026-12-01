@@ -1,6 +1,14 @@
 package com.example.ui.screens
 
+import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.util.Base64
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,17 +29,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.example.data.*
 import com.example.localization.AppStrings
 import com.example.ui.MainViewModel
 import com.example.ui.UiState
 import com.example.ui.components.*
 import com.example.ui.theme.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -50,10 +66,9 @@ fun HomeFeedScreen(
     postComments: List<Comment>,
     strings: AppStrings,
     loadingActions: Set<String> = emptySet(),
-    isServerReachable: Boolean = true,
     onSelectFeedFilter: (GlobalFeedFilter) -> Unit,
     onCreateStory: (caption: String, accentStyle: String) -> Unit,
-    onCreatePost: (content: String, category: String) -> Unit,
+    onCreatePost: (content: String, category: String, mediaUrl: String, mediaType: String) -> Unit,
     onToggleLike: (String) -> Unit,
     onOpenComments: (String?) -> Unit,
     onAddComment: (postId: String, text: String) -> Unit,
@@ -72,11 +87,32 @@ fun HomeFeedScreen(
     onOpenSettings: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var postText by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("Social") }
+    var selectedMediaUrl by remember { mutableStateOf("") }
+    var selectedMediaType by remember { mutableStateOf("none") }
+    var isProcessingMedia by remember { mutableStateOf(false) }
+    var showVideoLinkDialog by remember { mutableStateOf(false) }
     var showStoryDialog by remember { mutableStateOf(false) }
     var viewingStory by remember { mutableStateOf<Story?>(null) }
     var reportingPostId by remember { mutableStateOf<String?>(null) }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            isProcessingMedia = true
+            scope.launch {
+                val encoded = encodeResizedImageDataUri(context, uri)
+                isProcessingMedia = false
+                if (!encoded.isNullOrBlank()) {
+                    selectedMediaUrl = encoded
+                    selectedMediaType = "image"
+                }
+            }
+        }
+    }
 
     val categories = listOf("Social", "Gaming", "Music", "Tech", "Global")
     val blockedOrMutedIds = remember(safetyList) {
@@ -108,7 +144,7 @@ fun HomeFeedScreen(
                         Text(
                             text = strings.appName,
                             style = MaterialTheme.typography.headlineMedium,
-                            color = WePurpleLight,
+                            color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Bold
                         )
                         Text(currentUser.countryFlag, style = MaterialTheme.typography.titleMedium)
@@ -230,14 +266,6 @@ fun HomeFeedScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Cloud Sync Status Card
-            item {
-                CloudServerStatusCard(
-                    isServerReachable = isServerReachable,
-                    compactWhenConnected = true
-                )
-            }
-
             // Stories Row
             item {
                 Row(
@@ -251,9 +279,9 @@ fun HomeFeedScreen(
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     WeAppTextButton(onClick = onOpenMarketplace) {
-                        Icon(Icons.Filled.Storefront, contentDescription = null, modifier = Modifier.size(16.dp), tint = WeBlueLight)
+                        Icon(Icons.Filled.Storefront, contentDescription = null, modifier = Modifier.size(16.dp), tint = WeBlue)
                         Spacer(Modifier.width(4.dp))
-                        Text(strings.marketplaceTitle, color = WeBlueLight)
+                        Text(strings.marketplaceTitle, color = WeBlue)
                     }
                 }
                 val stories = ((storiesState as? UiState.Success)?.data ?: emptyList())
@@ -275,7 +303,7 @@ fun HomeFeedScreen(
                                     .border(2.dp, WeBrandGradient, CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Filled.Add, contentDescription = strings.addStory, tint = WePurpleLight)
+                                Icon(Icons.Filled.Add, contentDescription = strings.addStory, tint = MaterialTheme.colorScheme.primary)
                             }
                             Spacer(Modifier.height(4.dp))
                             Text(
@@ -355,28 +383,160 @@ fun HomeFeedScreen(
                                 )
                             }
                         }
+
+                        if (isProcessingMedia) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(vertical = 4.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    color = WePurple,
+                                    strokeWidth = 2.dp
+                                )
+                                Text(
+                                    text = "Preparing photo...",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else if (selectedMediaUrl.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+                            ) {
+                                if (selectedMediaType == "image") {
+                                    AsyncImage(
+                                        model = selectedMediaUrl,
+                                        contentDescription = "Selected post photo",
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 140.dp, max = 220.dp),
+                                        contentScale = ContentScale.Crop
+                                    )
+                                } else {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                                            .padding(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.PlayCircle,
+                                            contentDescription = "Video attachment",
+                                            tint = WePink,
+                                            modifier = Modifier.size(28.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Video Attached",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                text = selectedMediaUrl,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        selectedMediaUrl = ""
+                                        selectedMediaType = "none"
+                                    },
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(6.dp)
+                                        .size(48.dp)
+                                        .testTag("remove_post_media_button")
+                                ) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color.Black.copy(alpha = 0.65f)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = "Remove attachment",
+                                            tint = Color.White,
+                                            modifier = Modifier.padding(6.dp).size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "${currentUser.countryFlag} ${currentUser.city} • ${currentUser.privacyPosts}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            OutlinedButton(
+                                onClick = {
+                                    photoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("pick_post_photo_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.PhotoLibrary,
+                                    contentDescription = "Add Photo",
+                                    tint = WeEmerald,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Photo", style = MaterialTheme.typography.labelMedium)
+                            }
+                            OutlinedButton(
+                                onClick = { showVideoLinkDialog = true },
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("add_post_video_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Videocam,
+                                    contentDescription = "Add Video",
+                                    tint = WePink,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Video", style = MaterialTheme.typography.labelMedium)
+                            }
+                            Spacer(Modifier.weight(1f))
                             WeAppGradientButton(
                                 text = strings.postBtn,
                                 icon = Icons.Filled.Send,
-                                enabled = postText.isNotBlank(),
+                                enabled = (postText.isNotBlank() || selectedMediaUrl.isNotBlank()) && !isProcessingMedia,
                                 isLoading = MainViewModel.ACTION_CREATE_POST in loadingActions,
                                 testTag = "publish_post_button",
                                 onClick = {
-                                    onCreatePost(postText, selectedCategory)
+                                    onCreatePost(postText.trim(), selectedCategory, selectedMediaUrl, selectedMediaType)
                                     postText = ""
+                                    selectedMediaUrl = ""
+                                    selectedMediaType = "none"
                                 }
                             )
                         }
+                        Text(
+                            text = "${currentUser.countryFlag} ${currentUser.city} • ${currentUser.privacyPosts}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
@@ -386,7 +546,7 @@ fun HomeFeedScreen(
                 item {
                     Card(
                         shape = RoundedCornerShape(18.dp),
-                        colors = CardDefaults.cardColors(containerColor = WePurple.copy(alpha = 0.12f)),
+                        colors = CardDefaults.cardColors(containerColor = WePurple.copy(alpha = 0.10f)),
                         border = BorderStroke(1.dp, WePurple.copy(alpha = 0.35f)),
                         modifier = Modifier.clickable(onClick = onOpenSubscription)
                     ) {
@@ -396,16 +556,16 @@ fun HomeFeedScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("WeApp PRO / VIP • Ad-Free", style = MaterialTheme.typography.titleSmall, color = WePurpleLight, fontWeight = FontWeight.Bold)
+                                Text("WeApp PRO / VIP • Ad-Free", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                                 Text("Unlock bonus WeCoins, zero ads & global priority badge.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             WeAppOutlinedButton(
                                 onClick = onOpenSubscription,
                                 shape = RoundedCornerShape(999.dp),
-                                border = BorderStroke(1.dp, WePurpleLight.copy(alpha = 0.7f)),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                             ) {
-                                Text(strings.upgradeBtn, color = WePurpleLight, fontWeight = FontWeight.Bold)
+                                Text(strings.upgradeBtn, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -493,6 +653,53 @@ fun HomeFeedScreen(
                 }
             }
         }
+    }
+
+    if (showVideoLinkDialog) {
+        var videoUrlInput by remember { mutableStateOf(if (selectedMediaType == "video") selectedMediaUrl else "") }
+        AlertDialog(
+            onDismissRequest = { showVideoLinkDialog = false },
+            title = { Text("Attach Video Link") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Paste a video link (MP4 or streaming URL) to include in your post.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = videoUrlInput,
+                        onValueChange = { videoUrlInput = it.take(500) },
+                        placeholder = { Text("https://...") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("post_video_url_input")
+                    )
+                }
+            },
+            confirmButton = {
+                WeAppButton(
+                    onClick = {
+                        val trimmed = videoUrlInput.trim()
+                        if (trimmed.startsWith("http://", ignoreCase = true) ||
+                            trimmed.startsWith("https://", ignoreCase = true)
+                        ) {
+                            selectedMediaUrl = trimmed
+                            selectedMediaType = "video"
+                            showVideoLinkDialog = false
+                        }
+                    },
+                    enabled = videoUrlInput.trim().startsWith("http://", ignoreCase = true) ||
+                        videoUrlInput.trim().startsWith("https://", ignoreCase = true)
+                ) {
+                    Text("Attach")
+                }
+            },
+            dismissButton = {
+                WeAppTextButton(onClick = { showVideoLinkDialog = false }) { Text("Cancel") }
+            }
+        )
     }
 
     if (showStoryDialog) {
@@ -645,7 +852,7 @@ fun PostCard(
                         WeAppOutlinedButton(
                             onClick = onFollow,
                             isLoading = isFollowLoading,
-                            spinnerColor = if (isFollowing) WeEmerald else WePurpleLight,
+                            spinnerColor = if (isFollowing) WeEmerald else MaterialTheme.colorScheme.primary,
                             modifier = Modifier.testTag("follow_button_${post.authorId}"),
                             shape = RoundedCornerShape(999.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
@@ -654,7 +861,7 @@ fun PostCard(
                             Text(
                                 text = if (isFollowing) strings.following else strings.follow,
                                 style = MaterialTheme.typography.labelMedium,
-                                color = if (isFollowing) WeEmerald else WePurpleLight
+                                color = if (isFollowing) WeEmerald else MaterialTheme.colorScheme.primary
                             )
                         }
                     }
@@ -710,11 +917,79 @@ fun PostCard(
                 label = { Text(post.category, style = MaterialTheme.typography.labelSmall) }
             )
 
-            Text(
-                text = post.content,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            if (post.content.isNotBlank()) {
+                Text(
+                    text = post.content,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+
+            if (post.mediaType == "image" && post.mediaUrl.isNotBlank()) {
+                AsyncImage(
+                    model = post.mediaUrl,
+                    contentDescription = "Post photo by ${post.authorName}",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 180.dp, max = 320.dp)
+                        .clip(RoundedCornerShape(14.dp)),
+                    contentScale = ContentScale.Crop
+                )
+            } else if (post.mediaType == "video" && post.mediaUrl.isNotBlank()) {
+                val postContext = LocalContext.current
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            runCatching {
+                                postContext.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(post.mediaUrl)))
+                            }
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(WeBrandGradient),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PlayArrow,
+                                contentDescription = "Watch video",
+                                tint = Color.White,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Watch Video Attachment",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = post.mediaUrl,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Filled.OpenInNew,
+                            contentDescription = "Open video",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
 
@@ -725,7 +1000,7 @@ fun PostCard(
                 WeAppTextButton(
                     onClick = onLike,
                     isLoading = isLikeLoading,
-                    spinnerColor = if (isLiked) WeRose else WePurpleLight,
+                    spinnerColor = if (isLiked) WeRose else MaterialTheme.colorScheme.primary,
                     modifier = Modifier.testTag("like_post_${post.id}")
                 ) {
                     Icon(
@@ -942,9 +1217,44 @@ fun CommentsBottomSheet(
                     },
                     enabled = text.isNotBlank()
                 ) {
-                    Icon(Icons.Filled.Send, contentDescription = sendLabel, tint = WePurpleLight)
+                    Icon(Icons.Filled.Send, contentDescription = sendLabel, tint = MaterialTheme.colorScheme.primary)
                 }
             }
         }
     }
 }
+
+private suspend fun encodeResizedImageDataUri(context: Context, uri: Uri): String? =
+    withContext(Dispatchers.IO) {
+        runCatching {
+            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: return@runCatching null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            val maxDim = max(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+            var sampleSize = 1
+            while (maxDim / sampleSize > 1200) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+                ?: return@runCatching null
+            val scale = 800f / max(decoded.width, decoded.height).coerceAtLeast(1)
+            val finalBitmap = if (scale < 1f) {
+                Bitmap.createScaledBitmap(
+                    decoded,
+                    (decoded.width * scale).roundToInt().coerceAtLeast(1),
+                    (decoded.height * scale).roundToInt().coerceAtLeast(1),
+                    true
+                )
+            } else {
+                decoded
+            }
+            val out = ByteArrayOutputStream()
+            finalBitmap.compress(Bitmap.CompressFormat.JPEG, 78, out)
+            if (finalBitmap !== decoded) decoded.recycle()
+            finalBitmap.recycle()
+            val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+            "data:image/jpeg;base64,$b64"
+        }.getOrNull()
+    }

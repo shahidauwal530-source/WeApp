@@ -63,6 +63,57 @@ router.post('/start', requireDatabase, requireAuth, async (req, res, next) => {
   }
 });
 
+// POST /api/chats/group
+router.post('/group', requireDatabase, requireAuth, async (req, res, next) => {
+  try {
+    const crypto = require('crypto');
+    const uid = req.userId;
+    const groupName = cleanString(req.body.groupName, 60);
+    const rawIds = Array.isArray(req.body.participantIds) ? req.body.participantIds : [];
+    const memberIds = Array.from(
+      new Set(rawIds.map((id) => cleanString(id, 64)).filter((id) => id && id !== uid))
+    ).slice(0, 25);
+
+    if (!groupName) {
+      return res.status(400).json({ error: 'Group name is required.' });
+    }
+    if (memberIds.length === 0) {
+      return res.status(400).json({ error: 'Select at least one member for the group chat.' });
+    }
+
+    const validUsers = await User.find({
+      userId: { $in: memberIds },
+      accountStatus: { $ne: 'deleted' }
+    })
+      .select('userId')
+      .lean();
+    const validIds = validUsers.map((u) => u.userId);
+    if (validIds.length === 0) {
+      return res.status(404).json({ error: 'No valid members found for this group.' });
+    }
+
+    const participantIds = [uid, ...validIds];
+    const chatId = `grp_${crypto.randomBytes(10).toString('hex')}`;
+    const created = await ChatThread.create({
+      chatId,
+      participantIds,
+      creatorId: uid,
+      creatorName: req.user.displayName || req.user.username,
+      peerId: chatId,
+      peerName: groupName,
+      isGroup: true,
+      groupName,
+      lastMessage: `${req.user.displayName || req.user.username} created group "${groupName}"`,
+      lastSenderId: uid,
+      typingUserIds: []
+    });
+    const thread = created.toObject();
+    return res.status(201).json({ chatId, chat: serializeEntity(thread, (out) => { out.id = thread.chatId; }) });
+  } catch (err) {
+    return next(err);
+  }
+});
+
 // GET /api/chats/:chatId/messages
 router.get('/:chatId/messages', requireDatabase, requireAuth, async (req, res, next) => {
   try {

@@ -37,7 +37,6 @@ import com.example.permissions.WeAppPermissions
 import com.example.security.PasswordSecurity
 import com.example.ui.MainViewModel
 import com.example.ui.UiState
-import com.example.ui.components.CloudServerStatusCard
 import com.example.ui.components.EmailVerificationCard
 import com.example.ui.components.WeAppAvatar
 import com.example.ui.components.WeAppButton
@@ -56,7 +55,6 @@ fun SettingsHubScreen(
     localPrefs: LocalAppPrefs,
     strings: AppStrings,
     loadingActions: Set<String> = emptySet(),
-    isServerReachable: Boolean = true,
     onOpenAccountSettings: () -> Unit,
     onOpenPrivacySettings: () -> Unit,
     onOpenBlockedUsers: () -> Unit,
@@ -92,17 +90,12 @@ fun SettingsHubScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            CloudServerStatusCard(
-                isServerReachable = isServerReachable,
-                compactWhenConnected = true
-            )
-
             // Facebook-Style Navigation Sections (1 to 5)
             SettingsNavRow(
                 icon = Icons.Filled.ManageAccounts,
                 title = "1. Account Settings",
                 subtitle = "Name, Username, Email, Phone, Photos, Country (${currentUser.countryFlag}), Work, Bio",
-                tint = WePurpleLight,
+                tint = WePurple,
                 testTag = "settings_account_nav",
                 onClick = onOpenAccountSettings
             )
@@ -110,7 +103,7 @@ fun SettingsHubScreen(
                 icon = Icons.Filled.Lock,
                 title = "2. ${strings.privacyTitle}",
                 subtitle = "Posts (${currentUser.privacyPosts}), Follow, Messages, Searchability",
-                tint = WeBlueLight,
+                tint = WeBlue,
                 testTag = "settings_privacy_nav",
                 onClick = onOpenPrivacySettings
             )
@@ -427,7 +420,7 @@ fun BlockedUsersScreen(
             onBack = onBack,
             actions = {
                 WeAppTextButton(onClick = { showAddDialog = true }) {
-                    Text("+ Add", color = WePurpleLight)
+                    Text("+ Add", color = MaterialTheme.colorScheme.primary)
                 }
             }
         )
@@ -685,7 +678,7 @@ fun SecuritySettingsScreen(
                 )
             }
 
-            // Update / Set Password Card (hashed securely with bcrypt on Node.js + MongoDB Atlas)
+            // Update / Set Password Card
             Card(
                 shape = RoundedCornerShape(18.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -874,7 +867,7 @@ fun SecuritySettingsScreen(
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Account Authentication & Protection", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(
-                        "Your WeApp account (${currentUser.email}) is secured in MongoDB Atlas with bcrypt & JWT authentication.",
+                        "Your WeApp account (${currentUser.email}) is protected with encrypted password & session security.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

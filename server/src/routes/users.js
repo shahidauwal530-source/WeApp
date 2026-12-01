@@ -46,24 +46,30 @@ router.put('/me', requireDatabase, requireAuth, async (req, res, next) => {
 
     if (!displayName) return res.status(400).json({ error: 'Full name is required.' });
     if (!/^[a-z0-9_]{3,30}$/.test(username)) return res.status(400).json({ error: 'Invalid username format.' });
-    if (!email.includes('@')) return res.status(400).json({ error: 'Valid email is required.' });
-    if (phone.length < 7) return res.status(400).json({ error: 'Valid phone is required.' });
+    if (email && !email.includes('@')) return res.status(400).json({ error: 'Valid email is required.' });
+    if (phone && phone.length < 7) return res.status(400).json({ error: 'Valid phone is required.' });
+
+    const orClauses = [{ username }];
+    if (email) orClauses.push({ email });
+    if (phone) orClauses.push({ phone });
 
     const conflict = await User.findOne({
       userId: { $ne: uid },
-      $or: [{ username }, { email }]
-    }).select('username email').lean();
+      $or: orClauses
+    }).select('username email phone').lean();
     if (conflict) {
       return res.status(409).json({
-        error: conflict.username === username ? `Username @${username} is already taken.` : 'Email is already in use.'
+        error: conflict.username === username
+          ? `Username @${username} is already taken.`
+          : conflict.email === email
+          ? 'Email is already in use.'
+          : 'Phone number is already in use.'
       });
     }
 
     const updates = {
       displayName,
       username,
-      email,
-      phone,
       dateOfBirth: cleanString(req.body.dateOfBirth, 30),
       gender: cleanString(req.body.gender, 30),
       countryCode: cleanString(req.body.countryCode, 5, req.user.countryCode),
@@ -81,6 +87,9 @@ router.put('/me', requireDatabase, requireAuth, async (req, res, next) => {
       coverPhotoUrl: cleanString(req.body.coverPhotoUrl, 500),
       accountStatus: 'active'
     };
+
+    if (email) updates.email = email;
+    if (phone) updates.phone = phone;
 
     if (typeof req.body.emailVerified === 'boolean') {
       updates.emailVerified = req.body.emailVerified;

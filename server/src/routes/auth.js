@@ -27,6 +27,8 @@ const authLimiter = rateLimit({
 const EMAIL_REGEX = /^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
 const USERNAME_REGEX = /^[a-z0-9_]{3,30}$/;
 
+const E164_PHONE_REGEX = /^\+[1-9]\d{6,14}$/;
+
 function isValidStrongPassword(pwd) {
   if (typeof pwd !== 'string' || pwd.length < 8 || pwd.length > 128) return false;
   return /[A-Za-z]/.test(pwd) && /[0-9]/.test(pwd);
@@ -35,8 +37,106 @@ function isValidStrongPassword(pwd) {
 function normalizePhone(rawPhone) {
   const trimmed = cleanString(rawPhone, 25);
   const digits = trimmed.replace(/\D/g, '');
-  if (digits.length < 7) return '';
-  return trimmed.startsWith('+') ? `+${digits}` : `+${digits}`;
+  if (digits.length < 7 || digits.length > 15) return '';
+  return `+${digits}`;
+}
+
+async function generateUniqueUsername(seed) {
+  const cleanedBase = cleanString(seed, 20)
+    .toLowerCase()
+    .replace(/[^a-z0-9_]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  const base = cleanedBase.length >= 3 ? cleanedBase : `weapp_${crypto.randomBytes(3).toString('hex')}`;
+  if (!(await User.exists({ username: base }))) return base;
+  for (let i = 0; i < 6; i += 1) {
+    const candidate = `${base.slice(0, 22)}_${crypto.randomInt(1000, 9999)}`;
+    if (!(await User.exists({ username: candidate }))) return candidate;
+  }
+  return `weapp_${crypto.randomBytes(5).toString('hex')}`;
+}
+
+async function verifyGoogleIdToken(idToken) {
+  const token = typeof idToken === 'string' ? idToken.trim() : '';
+  if (!token) {
+    return { ok: false, error: 'Google ID token is required.' };
+  }
+
+  const configuredClientIds = (process.env.GOOGLE_CLIENT_ID || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s && !s.startsWith('YOUR_') && !s.startsWith('MY_'));
+
+  const resp = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(token)}`);
+  if (!resp.ok) {
+    return { ok: false, error: 'Invalid or expired Google credential. Please try again.' };
+  }
+
+  const payload = await resp.json();
+  const validIssuer = payload.iss === 'accounts.google.com' || payload.iss === 'https://accounts.google.com';
+  const emailVerified = payload.email_verified === true || payload.email_verified === 'true';
+  const notExpired = Number(payload.exp || 0) * 1000 > Date.now();
+
+  if (!validIssuer || !notExpired || !payload.sub || !payload.email || !emailVerified) {
+    return { ok: false, error: 'Google account could not be verified.' };
+  }
+
+  if (configuredClientIds.length > 0 && !configuredClientIds.includes(payload.aud)) {
+    return { ok: false, error: 'Google OAuth client ID mismatch. Check GOOGLE_CLIENT_ID on the server.' };
+  }
+
+  return {
+    ok: true,
+    googleId: String(payload.sub),
+    email: String(payload.email).toLowerCase(),
+    displayName: cleanString(payload.name || payload.given_name || 'WeApp User', 50) || 'WeApp User',
+    photoUrl: cleanString(payload.picture || '', 500)
+  };
+}
+
+async function sendTwilioSmsOtp(toPhone, code) {
+  const accountSid = (process.env.TWILIO_ACCOUNT_SID || '').trim();
+  const authToken = (process.env.TWILIO_AUTH_TOKEN || '').trim();
+  const fromPhone = (process.env.TWILIO_PHONE_NUMBER || '').trim();
+
+  if (
+    !accountSid ||
+    !authToken ||
+    !fromPhone ||
+    accountSid.startsWith('YOUR_') ||
+    authToken.startsWith('YOUR_')
+  ) {
+    return {
+      sent: false,
+      reason: 'Twilio SMS is not configured on the server. Set TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and TWILIO_PHONE_NUMBER.'
+    };
+  }
+
+  const params = new URLSearchParams({
+    To: toPhone,
+    From: fromPhone,
+    Body: `Your WeApp verification code is ${code}. Valid for 5 minutes. Never share this code.`
+  });
+
+  const authHeader = Buffer.from(`${accountSid}:${authToken}`).toString('base64');
+  const resp = await fetch(
+    `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(accountSid)}/Messages.json`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${authHeader}`,
+        'Content-Type': 'application/x-www-form-urlencoded'
+      },
+      body: params.toString()
+    }
+  );
+
+  if (!resp.ok) {
+    const errBody = await resp.json().catch(() => null);
+    const errMsg = errBody && errBody.message ? errBody.message : `Twilio SMS failed (${resp.status}).`;
+    return { sent: false, reason: errMsg };
+  }
+  return { sent: true };
 }
 
 async function sendResendEmailOtp(toEmail, code, purpose, language) {
@@ -59,7 +159,7 @@ async function sendResendEmailOtp(toEmail, code, purpose, language) {
       from: `WeApp Security <${fromEmail}>`,
       to: [toEmail],
       subject,
-      html: `<div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px;background:#121026;color:#fff;border-radius:16px;"><h2 style="color:#A78BFA;margin-top:0;">WeApp Security</h2><p>Your 6-digit verification code:</p><div style="font-size:32px;font-weight:bold;letter-spacing:8px;padding:16px;background:#1F1B3D;border-radius:12px;text-align:center;color:#34D399;">${code}</div><p style="font-size:13px;color:#9CA3AF;margin-bottom:0;">Expires in 10 minutes. Never share this code with anyone.</p></div>`,
+      html: `<div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px;background:#ffffff;color:#0f172a;border:1px solid #e2e8f0;border-radius:16px;"><h2 style="color:#7C3AED;margin-top:0;">WeApp Security</h2><p>Your 6-digit verification code:</p><div style="font-size:32px;font-weight:bold;letter-spacing:8px;padding:16px;background:#f8fafc;border-radius:12px;text-align:center;color:#7C3AED;">${code}</div><p style="font-size:13px;color:#475569;margin-bottom:0;">Expires in 10 minutes. Never share this code with anyone.</p></div>`,
       text: `Your WeApp verification code is ${code}. It expires in 10 minutes.`
     })
   });
@@ -105,9 +205,9 @@ router.post('/register', requireDatabase, authLimiter, async (req, res, next) =>
     const dateOfBirth = cleanString(req.body.dateOfBirth, 30);
     const gender = cleanString(req.body.gender, 30, 'Prefer not to say');
     const photoUrl = cleanString(req.body.photoUrl, 500);
-    const themeMode = ['dark', 'light', 'system'].includes(req.body.themeMode) ? req.body.themeMode : 'dark';
+    const themeMode = ['dark', 'light', 'system'].includes(req.body.themeMode) ? req.body.themeMode : 'light';
     const language = cleanString(req.body.language, 10, 'en');
-    const passwordLockEnabled = cleanBoolean(req.body.passwordLockEnabled, true);
+    const passwordLockEnabled = cleanBoolean(req.body.passwordLockEnabled, false);
     const deviceName = cleanString(req.body.deviceName, 80, 'Android Device');
 
     if (!USERNAME_REGEX.test(username)) {
@@ -233,7 +333,14 @@ router.post('/login', requireDatabase, authLimiter, async (req, res, next) => {
         : { phone: normalized };
     } else if (identifier) {
       const lower = identifier.toLowerCase();
-      if (lower.includes('@') && !lower.startsWith('@')) {
+      const looksLikePhone =
+        (identifier.startsWith('+') && identifier.replace(/\D/g, '').length >= 7) ||
+        (!identifier.includes('@') && !/[a-zA-Z]/.test(identifier) && identifier.replace(/\D/g, '').length >= 7);
+      if (looksLikePhone) {
+        const normalized = normalizePhone(identifier);
+        const digitsOnly = normalized.replace(/\D/g, '');
+        query = { phone: { $in: [normalized, digitsOnly] } };
+      } else if (lower.includes('@') && !lower.startsWith('@')) {
         query = { email: lower };
       } else {
         query = { username: lower.replace(/^@/, '') };
@@ -340,6 +447,315 @@ router.put('/password', requireDatabase, requireAuth, async (req, res, next) => 
   }
 });
 
+// POST /api/auth/google
+router.post('/google', requireDatabase, authLimiter, async (req, res, next) => {
+  try {
+    const verification = await verifyGoogleIdToken(req.body.idToken);
+    if (!verification.ok) {
+      return res.status(401).json({ error: verification.error });
+    }
+
+    const countryCode = cleanString(req.body.countryCode, 5, 'US').toUpperCase();
+    const countryName = cleanString(req.body.countryName, 60, 'United States');
+    const countryFlag = cleanString(req.body.countryFlag, 12, '🇺🇸');
+    const state = cleanString(req.body.state, 60);
+    const city = cleanString(req.body.city, 60, 'New York');
+    const currencyCode = cleanString(req.body.currencyCode, 6, 'USD').toUpperCase();
+    const language = cleanString(req.body.language, 10, 'en');
+    const deviceName = cleanString(req.body.deviceName, 80, 'Android Device');
+    const deviceKey = cleanString(req.body.deviceKey, 80) || deviceName;
+
+    let user = await User.findOne({
+      $or: [{ googleId: verification.googleId }, { email: verification.email }]
+    });
+
+    if (user && user.accountStatus === 'deleted') {
+      return res.status(401).json({ error: 'This account has been deleted.' });
+    }
+
+    let isNewUser = false;
+    if (!user) {
+      isNewUser = true;
+      const userId = `u_${crypto.randomBytes(12).toString('hex')}`;
+      const usernameSeed = verification.email.split('@')[0] || verification.displayName;
+      const username = await generateUniqueUsername(usernameSeed);
+
+      user = await User.create({
+        userId,
+        googleId: verification.googleId,
+        username,
+        displayName: verification.displayName,
+        email: verification.email,
+        emailVerified: true,
+        emailVerifiedAt: new Date(),
+        countryCode,
+        countryName,
+        countryFlag,
+        state,
+        city,
+        currencyCode,
+        photoUrl: verification.photoUrl,
+        plan: 'FREE',
+        coins: 100,
+        rankPoints: 10,
+        darkMode: false,
+        themeMode: 'light',
+        fontSize: 'medium',
+        language,
+        passwordLockEnabled: false,
+        accountStatus: 'active'
+      });
+
+      const locationSummary = [city, state, countryName].filter(Boolean).join(', ');
+      await Promise.all([
+        WalletTransaction.create({
+          userId,
+          title: 'Welcome to WeApp Bonus',
+          txType: 'earn',
+          amount: 100
+        }),
+        UserNotification.create({
+          userId,
+          actorId: userId,
+          actorName: 'WeApp Global',
+          notifType: 'system',
+          title: `Welcome to WeApp ${countryFlag}`,
+          body: `Your Google account is connected in ${locationSummary}. +100 WeCoins added!`,
+          readFlag: false
+        })
+      ]);
+    } else {
+      let changed = false;
+      if (!user.googleId) {
+        user.googleId = verification.googleId;
+        changed = true;
+      }
+      if (!user.emailVerified) {
+        user.emailVerified = true;
+        user.emailVerifiedAt = new Date();
+        changed = true;
+      }
+      if (!user.photoUrl && verification.photoUrl) {
+        user.photoUrl = verification.photoUrl;
+        changed = true;
+      }
+      if (user.accountStatus === 'deactivated') {
+        user.accountStatus = 'active';
+        changed = true;
+      }
+      if (changed) await user.save();
+    }
+
+    await LoginSession.findOneAndUpdate(
+      { userId: user.userId, deviceKey },
+      {
+        $set: {
+          deviceName,
+          city: user.city || city,
+          countryName: user.countryName || countryName,
+          activeFlag: true
+        }
+      },
+      { upsert: true, new: true }
+    );
+
+    const token = signAuthToken(user.userId);
+    return res.status(isNewUser ? 201 : 200).json({
+      token,
+      user: toPrivateUser(user.toObject()),
+      isNewUser
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/auth/send-phone-otp
+router.post('/send-phone-otp', requireDatabase, authLimiter, async (req, res, next) => {
+  try {
+    const phone = normalizePhone(req.body.phone);
+    if (!E164_PHONE_REGEX.test(phone)) {
+      return res.status(400).json({ error: 'Enter a valid international phone number (e.g. +2348012345678).' });
+    }
+
+    const existing = await VerificationCode.findOne({ target: phone, purpose: 'phone_auth' });
+    if (existing) {
+      const elapsedMs = Date.now() - existing.lastSentAt.getTime();
+      if (elapsedMs < 60_000) {
+        const remaining = Math.ceil((60_000 - elapsedMs) / 1000);
+        return res.status(429).json({
+          error: `Please wait ${remaining}s before requesting another SMS code.`,
+          cooldownRemainingSeconds: remaining
+        });
+      }
+    }
+
+    const code = String(crypto.randomInt(100000, 1000000));
+    const codeHash = await bcrypt.hash(`${phone}:${code}`, 10);
+    const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
+
+    const delivery = await sendTwilioSmsOtp(phone, code);
+    if (!delivery.sent) {
+      return res.status(503).json({
+        error: delivery.reason || 'SMS delivery is unavailable right now.'
+      });
+    }
+
+    await VerificationCode.findOneAndUpdate(
+      { target: phone, purpose: 'phone_auth' },
+      { $set: { codeHash, attemptsLeft: 5, expiresAt, lastSentAt: new Date() } },
+      { upsert: true, new: true }
+    );
+
+    return res.json({ sent: true, cooldownSeconds: 60, expiresMinutes: 5 });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/auth/verify-phone-otp
+router.post('/verify-phone-otp', requireDatabase, authLimiter, async (req, res, next) => {
+  try {
+    const phone = normalizePhone(req.body.phone);
+    const code = cleanString(req.body.code, 10);
+    if (!E164_PHONE_REGEX.test(phone) || !/^\d{6}$/.test(code)) {
+      return res.status(400).json({ error: 'Enter a valid phone number and 6-digit SMS code.' });
+    }
+
+    const challenge = await VerificationCode.findOne({ target: phone, purpose: 'phone_auth' });
+    if (!challenge) {
+      return res.status(400).json({ error: 'No active SMS code found. Please request a new code.' });
+    }
+    if (challenge.expiresAt.getTime() < Date.now()) {
+      await challenge.deleteOne();
+      return res.status(400).json({ error: 'SMS verification code expired. Please request a new code.' });
+    }
+    if (challenge.attemptsLeft <= 0) {
+      await challenge.deleteOne();
+      return res.status(400).json({ error: 'Too many incorrect attempts. Please request a new SMS code.' });
+    }
+
+    const matches = await bcrypt.compare(`${phone}:${code}`, challenge.codeHash);
+    if (!matches) {
+      const remaining = challenge.attemptsLeft - 1;
+      if (remaining <= 0) {
+        await challenge.deleteOne();
+      } else {
+        challenge.attemptsLeft = remaining;
+        await challenge.save();
+      }
+      return res.status(400).json({
+        error: remaining <= 0
+          ? 'Incorrect SMS code. Maximum attempts reached; request a new code.'
+          : `Incorrect SMS code. ${remaining} attempt(s) left.`
+      });
+    }
+
+    await challenge.deleteOne();
+
+    const countryCode = cleanString(req.body.countryCode, 5, 'US').toUpperCase();
+    const countryName = cleanString(req.body.countryName, 60, 'United States');
+    const countryFlag = cleanString(req.body.countryFlag, 12, '🇺🇸');
+    const state = cleanString(req.body.state, 60);
+    const city = cleanString(req.body.city, 60, 'New York');
+    const currencyCode = cleanString(req.body.currencyCode, 6, 'USD').toUpperCase();
+    const language = cleanString(req.body.language, 10, 'en');
+    const displayNameInput = cleanString(req.body.displayName, 50);
+    const deviceName = cleanString(req.body.deviceName, 80, 'Android Device');
+    const deviceKey = cleanString(req.body.deviceKey, 80) || deviceName;
+
+    const digitsOnly = phone.replace(/\D/g, '');
+    let user = await User.findOne({ phone: { $in: [phone, digitsOnly] } });
+
+    if (user && user.accountStatus === 'deleted') {
+      return res.status(401).json({ error: 'This account has been deleted.' });
+    }
+
+    let isNewUser = false;
+    if (!user) {
+      isNewUser = true;
+      const userId = `u_${crypto.randomBytes(12).toString('hex')}`;
+      const username = await generateUniqueUsername(`user_${digitsOnly.slice(-6)}`);
+      const resolvedName = displayNameInput || `WeApp ${digitsOnly.slice(-4)}`;
+
+      user = await User.create({
+        userId,
+        username,
+        displayName: resolvedName,
+        phone,
+        phoneVerified: true,
+        countryCode,
+        countryName,
+        countryFlag,
+        state,
+        city,
+        currencyCode,
+        plan: 'FREE',
+        coins: 100,
+        rankPoints: 10,
+        darkMode: false,
+        themeMode: 'light',
+        fontSize: 'medium',
+        language,
+        passwordLockEnabled: false,
+        accountStatus: 'active'
+      });
+
+      const locationSummary = [city, state, countryName].filter(Boolean).join(', ');
+      await Promise.all([
+        WalletTransaction.create({
+          userId,
+          title: 'Welcome to WeApp Bonus',
+          txType: 'earn',
+          amount: 100
+        }),
+        UserNotification.create({
+          userId,
+          actorId: userId,
+          actorName: 'WeApp Global',
+          notifType: 'system',
+          title: `Welcome to WeApp ${countryFlag}`,
+          body: `Your phone account is verified in ${locationSummary}. +100 WeCoins added!`,
+          readFlag: false
+        })
+      ]);
+    } else {
+      let changed = false;
+      if (!user.phoneVerified) {
+        user.phoneVerified = true;
+        changed = true;
+      }
+      if (user.accountStatus === 'deactivated') {
+        user.accountStatus = 'active';
+        changed = true;
+      }
+      if (changed) await user.save();
+    }
+
+    await LoginSession.findOneAndUpdate(
+      { userId: user.userId, deviceKey },
+      {
+        $set: {
+          deviceName,
+          city: user.city || city,
+          countryName: user.countryName || countryName,
+          activeFlag: true
+        }
+      },
+      { upsert: true, new: true }
+    );
+
+    const token = signAuthToken(user.userId);
+    return res.status(isNewUser ? 201 : 200).json({
+      token,
+      user: toPrivateUser(user.toObject()),
+      isNewUser
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
 // POST /api/auth/send-email-otp
 router.post('/send-email-otp', requireDatabase, authLimiter, async (req, res, next) => {
   try {
@@ -351,7 +767,7 @@ router.post('/send-email-otp', requireDatabase, authLimiter, async (req, res, ne
       return res.status(400).json({ error: 'Please enter a valid email address.' });
     }
 
-    const existing = await VerificationCode.findOne({ email, purpose });
+    const existing = await VerificationCode.findOne({ target: email, purpose });
     if (existing) {
       const elapsedMs = Date.now() - existing.lastSentAt.getTime();
       if (elapsedMs < 60_000) {
@@ -366,7 +782,6 @@ router.post('/send-email-otp', requireDatabase, authLimiter, async (req, res, ne
     if (purpose === 'reset_password') {
       const account = await User.findOne({ email }).select('userId').lean();
       if (!account) {
-        // Avoid user enumeration while returning clear client feedback
         return res.json({ sent: true, cooldownSeconds: 60, expiresMinutes: 10 });
       }
     }
@@ -383,7 +798,7 @@ router.post('/send-email-otp', requireDatabase, authLimiter, async (req, res, ne
     }
 
     await VerificationCode.findOneAndUpdate(
-      { email, purpose },
+      { target: email, purpose },
       { $set: { codeHash, attemptsLeft: 5, expiresAt, lastSentAt: new Date() } },
       { upsert: true, new: true }
     );
@@ -404,7 +819,7 @@ router.post('/verify-email-otp', requireDatabase, authLimiter, async (req, res, 
       return res.status(400).json({ error: 'Enter a valid email and 6-digit verification code.' });
     }
 
-    const challenge = await VerificationCode.findOne({ email, purpose: 'verify_email' });
+    const challenge = await VerificationCode.findOne({ target: email, purpose: 'verify_email' });
     if (!challenge) {
       return res.status(400).json({ error: 'No active verification code found. Request a new code.' });
     }
@@ -435,7 +850,6 @@ router.post('/verify-email-otp', requireDatabase, authLimiter, async (req, res, 
 
     await challenge.deleteOne();
 
-    // If caller sent an authenticated token, update their verified status
     const header = req.headers.authorization || '';
     if (header.startsWith('Bearer ')) {
       try {
@@ -473,7 +887,7 @@ router.post('/forgot-password/reset', requireDatabase, authLimiter, async (req, 
       return res.status(400).json({ error: 'Passwords must match and be 8+ characters with letters and numbers.' });
     }
 
-    const challenge = await VerificationCode.findOne({ email, purpose: 'reset_password' });
+    const challenge = await VerificationCode.findOne({ target: email, purpose: 'reset_password' });
     if (!challenge || challenge.expiresAt.getTime() < Date.now() || challenge.attemptsLeft <= 0) {
       if (challenge) await challenge.deleteOne();
       return res.status(400).json({ error: 'Reset code is invalid or expired. Request a new code.' });

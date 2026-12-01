@@ -52,11 +52,7 @@ fun SplashScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color(0xFF0A0718), Color(0xFF1A103C), Color(0xFF0B1538))
-                )
-            ),
+            .background(WeBrandGradient),
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -88,11 +84,11 @@ fun SplashScreen(
             Text(
                 text = strings.slogan,
                 style = MaterialTheme.typography.titleMedium,
-                color = WePurpleLight,
+                color = Color.White.copy(alpha = 0.92f),
                 textAlign = TextAlign.Center
             )
             Surface(
-                color = WeBlue.copy(alpha = 0.22f),
+                color = Color.White.copy(alpha = 0.20f),
                 shape = RoundedCornerShape(999.dp)
             ) {
                 Text(
@@ -162,9 +158,10 @@ fun OnboardingScreen(
 
                 WeAppTextButton(
                     onClick = onFinishOnboarding,
+                    spinnerColor = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.testTag("onboarding_skip_button")
                 ) {
-                    Text(strings.skip, color = WePurpleLight, fontWeight = FontWeight.SemiBold)
+                    Text(strings.skip, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
                 }
             }
 

@@ -11,6 +11,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AddComment
+import androidx.compose.material.icons.filled.GroupAdd
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material3.*
@@ -34,6 +36,7 @@ import com.example.ui.components.WeAppAvatar
 import com.example.ui.components.WeAppEmptyState
 import com.example.ui.components.WeAppGradientButton
 import com.example.ui.components.WeAppIconButton
+import com.example.ui.components.WeAppOutlinedButton
 import com.example.ui.components.WeAppTextButton
 import com.example.ui.components.rememberButtonTapLoader
 import com.example.ui.theme.*
@@ -50,6 +53,7 @@ fun ChatScreen(
     loadingActions: Set<String> = emptySet(),
     onOpenChat: (String?) -> Unit,
     onStartChatWith: (peerId: String, peerName: String) -> Unit,
+    onCreateGroupChat: (groupName: String, participantIds: List<String>) -> Unit,
     onSendMessage: (chatId: String, participantIds: List<String>, text: String) -> Unit,
     onSetTyping: (chatId: String, typing: Boolean) -> Unit
 ) {
@@ -78,6 +82,7 @@ fun ChatScreen(
     }
 
     var showNewChatDialog by remember { mutableStateOf(false) }
+    var showNewGroupDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -88,17 +93,41 @@ fun ChatScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 14.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(strings.chatsTitle, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            WeAppGradientButton(
-                text = strings.newChat,
-                icon = Icons.Filled.AddComment,
-                testTag = "new_chat_button",
-                onClick = { showNewChatDialog = true }
+            Text(
+                text = strings.chatsTitle,
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold
             )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                WeAppOutlinedButton(
+                    onClick = { showNewGroupDialog = true },
+                    modifier = Modifier.testTag("new_group_button"),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.GroupAdd,
+                        contentDescription = "New Group",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("Group", color = MaterialTheme.colorScheme.primary)
+                }
+                WeAppGradientButton(
+                    text = strings.newChat,
+                    icon = Icons.Filled.AddComment,
+                    testTag = "new_chat_button",
+                    onClick = { showNewChatDialog = true }
+                )
+            }
         }
 
         LazyColumn(
@@ -136,7 +165,13 @@ fun ChatScreen(
                         }
                     } else {
                         items(chats, key = { it.id }) { thread ->
-                            val peerDisplay = if (thread.creatorId == currentUser.userId) thread.peerName else thread.creatorName
+                            val threadTitle = if (thread.isGroup) {
+                                thread.groupName.ifBlank { "Group Chat" }
+                            } else if (thread.creatorId == currentUser.userId) {
+                                thread.peerName
+                            } else {
+                                thread.creatorName
+                            }
                             val isOtherTyping = thread.typingUserIds.any { it != currentUser.userId }
                             val (threadLoading, handleThreadClick) = rememberButtonTapLoader(
                                 isLoading = false,
@@ -156,15 +191,48 @@ fun ChatScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    WeAppAvatar(name = peerDisplay, size = 48.dp)
+                                    WeAppAvatar(name = threadTitle, size = 48.dp)
                                     Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = threadTitle,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (thread.isGroup) {
+                                                Surface(
+                                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                                    shape = RoundedCornerShape(999.dp)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Filled.Groups,
+                                                            contentDescription = "Group",
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.size(12.dp)
+                                                        )
+                                                        Text(
+                                                            text = "${thread.participantIds.size}",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.primary,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
                                         Text(
-                                            text = peerDisplay,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Text(
-                                            text = if (isOtherTyping) "$peerDisplay ${strings.typingIndicator}" else thread.lastMessage.ifBlank { "Tap to chat" },
+                                            text = if (isOtherTyping) "$threadTitle ${strings.typingIndicator}" else thread.lastMessage.ifBlank { "Tap to chat" },
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = if (isOtherTyping) WeEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
@@ -174,7 +242,7 @@ fun ChatScreen(
                                     if (threadLoading) {
                                         CircularProgressIndicator(
                                             modifier = Modifier.size(18.dp),
-                                            color = WePurpleLight,
+                                            color = MaterialTheme.colorScheme.primary,
                                             strokeWidth = 2.dp
                                         )
                                     }
@@ -229,7 +297,7 @@ fun ChatScreen(
                                 if (rowLoading) {
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(16.dp),
-                                        color = WePurpleLight,
+                                        color = MaterialTheme.colorScheme.primary,
                                         strokeWidth = 2.dp
                                     )
                                 }
@@ -240,6 +308,99 @@ fun ChatScreen(
             },
             confirmButton = {
                 WeAppTextButton(onClick = { showNewChatDialog = false }) { Text("Close") }
+            }
+        )
+    }
+
+    if (showNewGroupDialog) {
+        val creators = ((publicUsersState as? UiState.Success)?.data ?: emptyList())
+            .filter { it.userId != currentUser.userId }
+        var groupName by remember { mutableStateOf("") }
+        var selectedIds by remember { mutableStateOf(setOf<String>()) }
+        val creatingGroup = MainViewModel.ACTION_CREATE_GROUP_CHAT in loadingActions
+
+        AlertDialog(
+            onDismissRequest = { showNewGroupDialog = false },
+            title = { Text("Create Group Chat") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = groupName,
+                        onValueChange = { groupName = it.take(60) },
+                        label = { Text("Group Name") },
+                        placeholder = { Text("e.g., Lagos Creators") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("group_name_input")
+                    )
+                    Text(
+                        text = "Select Members (${selectedIds.size})",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    if (creators.isEmpty()) {
+                        Text("No other registered WeApp users found yet.")
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.heightIn(max = 220.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            items(creators, key = { it.userId }) { user ->
+                                val isChecked = user.userId in selectedIds
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            selectedIds = if (isChecked) selectedIds - user.userId
+                                            else selectedIds + user.userId
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Checkbox(
+                                        checked = isChecked,
+                                        onCheckedChange = { checked ->
+                                            selectedIds = if (checked) selectedIds + user.userId
+                                            else selectedIds - user.userId
+                                        }
+                                    )
+                                    WeAppAvatar(name = user.displayName.ifBlank { user.username }, size = 34.dp)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = user.displayName.ifBlank { user.username },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "@${user.username}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                WeAppGradientButton(
+                    text = "Create Group",
+                    enabled = groupName.trim().isNotEmpty() && selectedIds.isNotEmpty(),
+                    isLoading = creatingGroup,
+                    testTag = "create_group_confirm_button",
+                    onClick = {
+                        onCreateGroupChat(groupName.trim(), selectedIds.toList())
+                        showNewGroupDialog = false
+                    }
+                )
+            },
+            dismissButton = {
+                WeAppTextButton(onClick = { showNewGroupDialog = false }) { Text("Cancel") }
             }
         )
     }
@@ -256,7 +417,13 @@ private fun ChatDetailView(
     onTypingChanged: (Boolean) -> Unit,
     onSend: (String) -> Unit
 ) {
-    val peerName = if (thread.creatorId == currentUserId) thread.peerName else thread.creatorName
+    val chatTitle = if (thread.isGroup) {
+        thread.groupName.ifBlank { "Group Chat" }
+    } else if (thread.creatorId == currentUserId) {
+        thread.peerName
+    } else {
+        thread.creatorName
+    }
     val isPeerTyping = thread.typingUserIds.any { it != currentUserId }
     var draft by remember { mutableStateOf("") }
 
@@ -277,14 +444,26 @@ private fun ChatDetailView(
                 WeAppIconButton(onClick = onBack, modifier = Modifier.testTag("chat_back_button")) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
-                WeAppAvatar(name = peerName, size = 38.dp)
-                Column {
-                    Text(peerName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                WeAppAvatar(name = chatTitle, size = 38.dp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = chatTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     if (isPeerTyping) {
                         Text(
                             text = strings.typingIndicator,
                             style = MaterialTheme.typography.labelSmall,
                             color = WeEmerald
+                        )
+                    } else if (thread.isGroup) {
+                        Text(
+                            text = "${thread.participantIds.size} members",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -321,11 +500,21 @@ private fun ChatDetailView(
                             )
                             .padding(horizontal = 14.dp, vertical = 10.dp)
                     ) {
-                        Text(
-                            text = msg.text,
-                            color = if (isMine) Color.White else MaterialTheme.colorScheme.onSurface,
-                            style = MaterialTheme.typography.bodyLarge
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            if (!isMine && thread.isGroup && msg.senderName.isNotBlank()) {
+                                Text(
+                                    text = msg.senderName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Text(
+                                text = msg.text,
+                                color = if (isMine) Color.White else MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                        }
                     }
                 }
             }
@@ -365,7 +554,7 @@ private fun ChatDetailView(
                     isLoading = isSending,
                     modifier = Modifier.testTag("chat_send_button")
                 ) {
-                    Icon(Icons.Filled.Send, contentDescription = strings.send, tint = WePurpleLight)
+                    Icon(Icons.Filled.Send, contentDescription = strings.send, tint = MaterialTheme.colorScheme.primary)
                 }
             }
         }

@@ -174,8 +174,8 @@ data class SavedAccountRecord(
                 plan = obj.optString("plan", "FREE"),
                 coins = obj.optLong("coins", 0L),
                 rankPoints = obj.optLong("rankPoints", 0L),
-                darkMode = obj.optBoolean("darkMode", true),
-                themeMode = obj.optString("themeMode", "dark"),
+                darkMode = obj.optBoolean("darkMode", false),
+                themeMode = obj.optString("themeMode", "light"),
                 fontSize = obj.optString("fontSize", "medium"),
                 language = obj.optString("language", "en"),
                 passwordHash = obj.optString("passwordHash", ""),
@@ -264,7 +264,7 @@ data class LocalAppPrefs(
     val authToken: String = "",
     val authUserId: String = "",
     val apiBaseUrl: String = BuildConfig.WEAPP_API_BASE_URL,
-    val themeMode: String = "dark",
+    val themeMode: String = "light",
     val fontSize: String = "medium",
     val language: String = GlobalLanguages.detectDeviceLanguage(),
     val dataSaver: Boolean = false,
@@ -314,7 +314,7 @@ class UserPreferencesDataStore(context: Context) {
                 authToken = prefs[Keys.AUTH_TOKEN] ?: "",
                 authUserId = prefs[Keys.AUTH_USER_ID] ?: "",
                 apiBaseUrl = normalizeApiBaseUrl(prefs[Keys.API_BASE_URL] ?: BuildConfig.WEAPP_API_BASE_URL),
-                themeMode = prefs[Keys.THEME_MODE] ?: "dark",
+                themeMode = prefs[Keys.THEME_MODE] ?: "light",
                 fontSize = prefs[Keys.FONT_SIZE] ?: "medium",
                 language = prefs[Keys.LANGUAGE] ?: GlobalLanguages.detectDeviceLanguage(),
                 dataSaver = prefs[Keys.DATA_SAVER] ?: false,
@@ -384,7 +384,7 @@ class UserPreferencesDataStore(context: Context) {
     }
 
     suspend fun setThemeMode(mode: String) {
-        val safe = if (mode in listOf("dark", "light", "system")) mode else "dark"
+        val safe = if (mode in listOf("dark", "light", "system")) mode else "light"
         dataStore.edit { it[Keys.THEME_MODE] = safe }
     }
 
