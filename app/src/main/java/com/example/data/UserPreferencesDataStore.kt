@@ -25,7 +25,15 @@ private val Context.weAppDataStore: DataStore<Preferences> by preferencesDataSto
 
 fun normalizeApiBaseUrl(raw: String): String {
     val trimmed = raw.trim()
-    if (trimmed.isBlank()) return BuildConfig.WEAPP_API_BASE_URL
+    val lower = trimmed.lowercase()
+    if (trimmed.isBlank() ||
+        lower.contains("localhost") ||
+        lower.contains("127.0.0.1") ||
+        lower.contains("10.0.2.2") ||
+        lower.contains("weapp-backend.onrender.com")
+    ) {
+        return BuildConfig.WEAPP_API_BASE_URL
+    }
     val withScheme = if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
         trimmed
     } else {

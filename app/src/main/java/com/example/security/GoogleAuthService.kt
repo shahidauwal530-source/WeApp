@@ -41,28 +41,42 @@ object GoogleAuthService {
         else -> null
     }
 
-    fun isConfigured(): Boolean {
-        val clientId = BuildConfig.GOOGLE_CLIENT_ID.trim()
-        return clientId.isNotEmpty() &&
+    private fun isValidClientId(clientId: String): Boolean =
+        clientId.isNotEmpty() &&
             !clientId.startsWith("YOUR_", ignoreCase = true) &&
             !clientId.startsWith("MY_", ignoreCase = true) &&
             clientId.endsWith(".apps.googleusercontent.com")
+
+    fun resolveClientId(context: Context): String {
+        val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+        if (resId != 0) {
+            val fromGoogleServices = runCatching { context.getString(resId).trim() }.getOrDefault("")
+            if (isValidClientId(fromGoogleServices)) {
+                return fromGoogleServices
+            }
+        }
+        val fromSecrets = BuildConfig.GOOGLE_CLIENT_ID.trim()
+        return if (isValidClientId(fromSecrets)) fromSecrets else ""
     }
+
+    fun isConfigured(): Boolean = isValidClientId(BuildConfig.GOOGLE_CLIENT_ID.trim())
+
+    fun isConfigured(context: Context): Boolean = resolveClientId(context).isNotEmpty()
 
     suspend fun signInWithGoogle(
         context: Context,
         country: CountryInfo,
         language: String
     ): GoogleAuthOutcome {
-        val clientId = BuildConfig.GOOGLE_CLIENT_ID.trim()
-        if (!isConfigured()) {
-            return GoogleAuthOutcome.Failure(
-                "Google Sign-In needs GOOGLE_CLIENT_ID configured in your app secrets."
-            )
-        }
-
         val activity = context.findActivity()
             ?: return GoogleAuthOutcome.Failure("Unable to launch Google Sign-In from this screen.")
+
+        val clientId = resolveClientId(activity)
+        if (clientId.isEmpty()) {
+            return GoogleAuthOutcome.Failure(
+                "Google Sign-In needs default_web_client_id in google-services.json or GOOGLE_CLIENT_ID configured."
+            )
+        }
 
         return try {
             val credentialManager = CredentialManager.create(activity)

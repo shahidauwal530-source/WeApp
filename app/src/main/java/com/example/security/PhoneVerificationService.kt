@@ -61,10 +61,12 @@ object PhoneVerificationService {
         else -> null
     }
 
-    private fun ensureFirebaseInitialized(context: Context) {
-        if (FirebaseApp.getApps(context.applicationContext).isEmpty()) {
-            FirebaseApp.initializeApp(context.applicationContext)
+    private fun ensureFirebaseInitialized(context: Context): Boolean {
+        val appContext = context.applicationContext
+        if (FirebaseApp.getApps(appContext).isEmpty()) {
+            FirebaseApp.initializeApp(appContext)
         }
+        return FirebaseApp.getApps(appContext).isNotEmpty()
     }
 
     private suspend fun <T> Task<T>.awaitResult(): T = suspendCancellableCoroutine { cont ->
@@ -110,7 +112,11 @@ object PhoneVerificationService {
         val activity = context.findActivity()
             ?: return PhoneSendEvent.Failed("Unable to launch Firebase phone verification from this screen.")
 
-        ensureFirebaseInitialized(activity)
+        if (!ensureFirebaseInitialized(activity)) {
+            return PhoneSendEvent.Failed(
+                "Phone verification requires google-services.json for Firebase project weapp-b149e."
+            )
+        }
         val auth = Firebase.auth
 
         return suspendCancellableCoroutine { cont ->
@@ -273,7 +279,11 @@ object PhoneVerificationService {
             ?: return PhoneVerifyOutcome.Failed("No active Firebase SMS session. Please tap Send Code again.")
 
         return try {
-            ensureFirebaseInitialized(context)
+            if (!ensureFirebaseInitialized(context)) {
+                return PhoneVerifyOutcome.Failed(
+                    "Phone verification requires google-services.json for Firebase project weapp-b149e."
+                )
+            }
             val credential = PhoneAuthProvider.getCredential(verificationId, cleanCode)
             val authResult = Firebase.auth.signInWithCredential(credential).awaitResult()
             val firebaseUser = authResult.user ?: Firebase.auth.currentUser

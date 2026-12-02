@@ -41,10 +41,12 @@ sealed class FirebaseVerifyCodeResult {
 
 object FirebaseVerificationService {
 
-    private fun ensureFirebaseInitialized(context: Context) {
-        if (FirebaseApp.getApps(context.applicationContext).isEmpty()) {
-            FirebaseApp.initializeApp(context.applicationContext)
+    private fun ensureFirebaseInitialized(context: Context): Boolean {
+        val appContext = context.applicationContext
+        if (FirebaseApp.getApps(appContext).isEmpty()) {
+            FirebaseApp.initializeApp(appContext)
         }
+        return FirebaseApp.getApps(appContext).isNotEmpty()
     }
 
     private suspend fun <T> Task<T>.awaitResult(): T = suspendCancellableCoroutine { cont ->
@@ -107,7 +109,11 @@ object FirebaseVerificationService {
         if (!normalizedPhone.matches(Regex("^\\+[1-9]\\d{6,14}$"))) {
             return FirebaseSmsSendResult.Error("Please enter a valid phone number with country code.")
         }
-        ensureFirebaseInitialized(activity)
+        if (!ensureFirebaseInitialized(activity)) {
+            return FirebaseSmsSendResult.Error(
+                "SMS verification requires google-services.json for Firebase project weapp-b149e."
+            )
+        }
         val auth = Firebase.auth
 
         return suspendCancellableCoroutine { cont ->
@@ -201,7 +207,11 @@ object FirebaseVerificationService {
             return FirebaseVerifyCodeResult.InvalidCode("Incorrect code, try again")
         }
         return try {
-            ensureFirebaseInitialized(context)
+            if (!ensureFirebaseInitialized(context)) {
+                return FirebaseVerifyCodeResult.Error(
+                    "SMS verification requires google-services.json for Firebase project weapp-b149e."
+                )
+            }
             val credential = PhoneAuthProvider.getCredential(verificationId, cleanCode)
             Firebase.auth.signInWithCredential(credential).awaitResult()
             val updatedUser = if (currentUser.email.isNotBlank()) {
