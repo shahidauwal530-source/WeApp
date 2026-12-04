@@ -30,6 +30,7 @@ const UserSchema = new Schema(
     coverPhotoUrl: { type: String, default: '' },
     plan: { type: String, enum: ['FREE', 'PRO', 'VIP'], default: 'FREE' },
     coins: { type: Number, default: 100 },
+    lastDailyClaimAt: { type: Date, default: null },
     rankPoints: { type: Number, default: 10 },
     followersCount: { type: Number, default: 0 },
     followingCount: { type: Number, default: 0 },

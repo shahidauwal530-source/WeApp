@@ -29,11 +29,36 @@ router.get('/transactions', requireDatabase, requireAuth, async (req, res, next)
 router.post('/claim-daily', requireDatabase, requireAuth, async (req, res, next) => {
   try {
     const uid = req.userId;
+    const now = new Date();
+    const cooldownMs = 24 * 60 * 60 * 1000;
+    const cutoff = new Date(now.getTime() - cooldownMs);
+
     const updatedUser = await User.findOneAndUpdate(
-      { userId: uid },
-      { $inc: { coins: 25, rankPoints: 5 } },
+      {
+        userId: uid,
+        $or: [
+          { lastDailyClaimAt: null },
+          { lastDailyClaimAt: { $exists: false } },
+          { lastDailyClaimAt: { $lte: cutoff } }
+        ]
+      },
+      {
+        $inc: { coins: 25, rankPoints: 5 },
+        $set: { lastDailyClaimAt: now }
+      },
       { new: true }
     ).lean();
+
+    if (!updatedUser) {
+      const current = await User.findOne({ userId: uid }).select('lastDailyClaimAt').lean();
+      const lastMs = current?.lastDailyClaimAt ? new Date(current.lastDailyClaimAt).getTime() : now.getTime();
+      const remainingMs = Math.max(60_000, lastMs + cooldownMs - now.getTime());
+      const hours = Math.floor(remainingMs / (60 * 60 * 1000));
+      const mins = Math.ceil((remainingMs % (60 * 60 * 1000)) / (60 * 1000));
+      return res.status(429).json({
+        error: `Daily reward already claimed. Next check-in in ${hours}h ${mins}m.`
+      });
+    }
 
     await Promise.all([
       WalletTransaction.create({

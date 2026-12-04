@@ -48,20 +48,29 @@ router.post('/challenges/:challengeId/accept', requireDatabase, requireAuth, asy
   try {
     const challengeId = cleanString(req.params.challengeId, 64);
     if (!mongoose.isValidObjectId(challengeId)) return res.status(404).json({ error: 'Challenge not found.' });
-    const challenge = await GameChallenge.findById(challengeId);
-    if (!challenge) return res.status(404).json({ error: 'Challenge not found.' });
-    if (challenge.creatorId === req.userId) {
-      return res.status(400).json({ error: 'You cannot accept your own challenge.' });
-    }
-    if (challenge.status !== 'open') {
+
+    const updated = await GameChallenge.findOneAndUpdate(
+      { _id: challengeId, status: 'open', creatorId: { $ne: req.userId } },
+      {
+        $set: {
+          status: 'accepted',
+          opponentId: req.userId,
+          opponentName: req.user.displayName || req.user.username
+        }
+      },
+      { new: true }
+    ).lean();
+
+    if (!updated) {
+      const existing = await GameChallenge.findById(challengeId).select('creatorId status').lean();
+      if (!existing) return res.status(404).json({ error: 'Challenge not found.' });
+      if (existing.creatorId === req.userId) {
+        return res.status(400).json({ error: 'You cannot accept your own challenge.' });
+      }
       return res.status(400).json({ error: 'This challenge is no longer open.' });
     }
 
-    challenge.status = 'accepted';
-    challenge.opponentId = req.userId;
-    challenge.opponentName = req.user.displayName || req.user.username;
-    await challenge.save();
-    return res.json({ challenge: serializeEntity(challenge.toObject()) });
+    return res.json({ challenge: serializeEntity(updated) });
   } catch (err) {
     return next(err);
   }
@@ -72,18 +81,30 @@ router.post('/challenges/:challengeId/complete', requireDatabase, requireAuth, a
   try {
     const challengeId = cleanString(req.params.challengeId, 64);
     if (!mongoose.isValidObjectId(challengeId)) return res.status(404).json({ error: 'Challenge not found.' });
-    const challenge = await GameChallenge.findById(challengeId);
-    if (!challenge) return res.status(404).json({ error: 'Challenge not found.' });
-    if (challenge.creatorId !== req.userId && challenge.opponentId !== req.userId) {
-      return res.status(403).json({ error: 'Only match participants can complete this challenge.' });
-    }
-    if (challenge.status === 'completed') {
+
+    const updated = await GameChallenge.findOneAndUpdate(
+      {
+        _id: challengeId,
+        status: { $ne: 'completed' },
+        $or: [{ creatorId: req.userId }, { opponentId: req.userId }]
+      },
+      {
+        $set: {
+          status: 'completed',
+          winnerId: req.userId
+        }
+      },
+      { new: true }
+    ).lean();
+
+    if (!updated) {
+      const existing = await GameChallenge.findById(challengeId).select('creatorId opponentId status').lean();
+      if (!existing) return res.status(404).json({ error: 'Challenge not found.' });
+      if (existing.creatorId !== req.userId && existing.opponentId !== req.userId) {
+        return res.status(403).json({ error: 'Only match participants can complete this challenge.' });
+      }
       return res.status(400).json({ error: 'Challenge is already completed.' });
     }
-
-    challenge.status = 'completed';
-    challenge.winnerId = req.userId;
-    await challenge.save();
 
     await Promise.all([
       User.updateOne({ userId: req.userId }, { $inc: { coins: 50, rankPoints: 25 } }),
@@ -95,7 +116,7 @@ router.post('/challenges/:challengeId/complete', requireDatabase, requireAuth, a
       })
     ]);
 
-    return res.json({ challenge: serializeEntity(challenge.toObject()) });
+    return res.json({ challenge: serializeEntity(updated) });
   } catch (err) {
     return next(err);
   }

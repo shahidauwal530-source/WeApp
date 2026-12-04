@@ -134,19 +134,18 @@ router.put('/me/email-verified', requireDatabase, requireAuth, async (req, res, 
 // PUT /api/users/me/privacy
 router.put('/me/privacy', requireDatabase, requireAuth, async (req, res, next) => {
   try {
-    const allowed = ['Everyone', 'Friends', 'Only Me'];
-    const pick = (v, fb) => (allowed.includes(v) ? v : fb);
+    const pick = (v, allowed, fb) => (allowed.includes(v) ? v : fb);
     const updated = await User.findOneAndUpdate(
       { userId: req.userId },
       {
         $set: {
-          privacyPosts: pick(req.body.privacyPosts, 'Everyone'),
-          privacyFollow: pick(req.body.privacyFollow, 'Everyone'),
-          privacyMessage: pick(req.body.privacyMessage, 'Everyone'),
-          privacyFriends: pick(req.body.privacyFriends, 'Everyone'),
-          privacyTag: pick(req.body.privacyTag, 'Everyone'),
-          privacyContact: pick(req.body.privacyContact, 'Only Me'),
-          privacyBirthday: pick(req.body.privacyBirthday, 'Friends'),
+          privacyPosts: pick(req.body.privacyPosts, ['Everyone', 'Friends', 'Friends of Friends', 'Only Me'], 'Everyone'),
+          privacyFollow: pick(req.body.privacyFollow, ['Everyone', 'Friends of Friends'], 'Everyone'),
+          privacyMessage: pick(req.body.privacyMessage, ['Everyone', 'Friends', 'No One'], 'Everyone'),
+          privacyFriends: pick(req.body.privacyFriends, ['Everyone', 'Friends', 'Only Me'], 'Everyone'),
+          privacyTag: pick(req.body.privacyTag, ['Everyone', 'Friends', 'No One'], 'Everyone'),
+          privacyContact: pick(req.body.privacyContact, ['Only Me', 'Friends'], 'Only Me'),
+          privacyBirthday: pick(req.body.privacyBirthday, ['Everyone', 'Friends', 'Only Me'], 'Friends'),
           searchableByEmail: cleanBoolean(req.body.searchableByEmail, true),
           searchableByPhone: cleanBoolean(req.body.searchableByPhone, true),
           searchableByUsername: cleanBoolean(req.body.searchableByUsername, true)
