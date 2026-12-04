@@ -11,7 +11,7 @@ const {
   toPrivateUser
 } = require('../models');
 const { requireDatabase } = require('../config/db');
-const { requireAuth, signAuthToken } = require('../middleware/auth');
+const { requireAuth, signAuthToken, verifyAuthToken } = require('../middleware/auth');
 const { cleanString, cleanBoolean } = require('../middleware/sanitize');
 
 const router = express.Router();
@@ -832,11 +832,10 @@ router.post('/verify-email-otp', requireDatabase, authLimiter, async (req, res, 
     const header = req.headers.authorization || '';
     if (header.startsWith('Bearer ')) {
       try {
-        const jwt = require('jsonwebtoken');
-        const decoded = jwt.decode(header.slice(7).trim());
-        if (decoded && decoded.sub) {
+        const verifiedUid = verifyAuthToken(header.slice(7).trim());
+        if (verifiedUid) {
           await User.updateOne(
-            { userId: String(decoded.sub), email },
+            { userId: verifiedUid, email },
             { $set: { emailVerified: true, emailVerifiedAt: new Date() } }
           );
         }

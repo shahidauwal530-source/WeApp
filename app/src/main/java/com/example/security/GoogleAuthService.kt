@@ -99,9 +99,11 @@ object GoogleAuthService {
                     if (FirebaseApp.getApps(activity.applicationContext).isEmpty()) {
                         FirebaseApp.initializeApp(activity.applicationContext)
                     }
-                    Firebase.auth.signInWithCredential(
-                        GoogleAuthProvider.getCredential(googleIdTokenCredential.idToken, null)
-                    )
+                    if (FirebaseApp.getApps(activity.applicationContext).isNotEmpty()) {
+                        Firebase.auth.signInWithCredential(
+                            GoogleAuthProvider.getCredential(googleIdTokenCredential.idToken, null)
+                        )
+                    }
                 }
                 val authResponse = ApiClient.service().googleAuth(
                     GoogleAuthRequest(

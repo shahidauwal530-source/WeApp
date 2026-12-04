@@ -2,9 +2,11 @@ package com.example.security
 
 import android.app.Activity
 import android.content.Context
+import com.example.data.GlobalCountries
 import com.example.data.PrivateUser
 import com.example.data.remote.ApiClient
 import com.example.data.remote.MarkEmailVerifiedRequest
+import com.example.data.remote.VerifyPhoneOtpRequest
 import com.google.android.gms.tasks.Task
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
@@ -116,24 +118,47 @@ object FirebaseVerificationService {
         }
         val auth = Firebase.auth
 
-        return suspendCancellableCoroutine { cont ->
+        val autoVerifyToken = suspendCancellableCoroutine<Result<Any>> { cont ->
             val callbacks = object : PhoneAuthProvider.OnVerificationStateChangedCallbacks() {
                 override fun onVerificationCompleted(credential: PhoneAuthCredential) {
                     auth.signInWithCredential(credential)
-                        .addOnSuccessListener {
-                            if (cont.isActive) {
-                                val verifiedUser = currentUser.copy(
-                                    emailVerified = true,
-                                    emailVerifiedAt = System.currentTimeMillis()
-                                )
-                                cont.resume(FirebaseSmsSendResult.AutoVerified(verifiedUser))
+                        .addOnSuccessListener { result ->
+                            val fbUser = result.user ?: auth.currentUser
+                            if (fbUser == null) {
+                                if (cont.isActive) {
+                                    cont.resume(Result.success(FirebaseSmsSendResult.Error("Unable to complete SMS verification.")))
+                                }
+                                return@addOnSuccessListener
                             }
+                            fbUser.getIdToken(false)
+                                .addOnSuccessListener { tokenResult ->
+                                    val idToken = tokenResult.token.orEmpty()
+                                    if (!cont.isActive) return@addOnSuccessListener
+                                    if (idToken.isBlank()) {
+                                        cont.resume(Result.success(FirebaseSmsSendResult.Error("Unable to retrieve Firebase verification token.")))
+                                    } else {
+                                        cont.resume(Result.success(idToken))
+                                    }
+                                }
+                                .addOnFailureListener { exc ->
+                                    if (cont.isActive) {
+                                        cont.resume(
+                                            Result.success(
+                                                FirebaseSmsSendResult.Error(
+                                                    exc.localizedMessage ?: "Unable to verify SMS code right now."
+                                                )
+                                            )
+                                        )
+                                    }
+                                }
                         }
                         .addOnFailureListener { exc ->
                             if (cont.isActive) {
                                 cont.resume(
-                                    FirebaseSmsSendResult.Error(
-                                        exc.localizedMessage ?: "Unable to verify SMS code right now."
+                                    Result.success(
+                                        FirebaseSmsSendResult.Error(
+                                            exc.localizedMessage ?: "Unable to verify SMS code right now."
+                                        )
                                     )
                                 )
                             }
@@ -152,7 +177,7 @@ object FirebaseVerificationService {
                         else ->
                             e.localizedMessage ?: "Failed to send SMS code. Please try again."
                     }
-                    cont.resume(FirebaseSmsSendResult.Error(message))
+                    cont.resume(Result.success(FirebaseSmsSendResult.Error(message)))
                 }
 
                 override fun onCodeSent(
@@ -161,9 +186,11 @@ object FirebaseVerificationService {
                 ) {
                     if (cont.isActive) {
                         cont.resume(
-                            FirebaseSmsSendResult.CodeSent(
-                                verificationId = verificationId,
-                                resendToken = token
+                            Result.success(
+                                FirebaseSmsSendResult.CodeSent(
+                                    verificationId = verificationId,
+                                    resendToken = token
+                                )
                             )
                         )
                     }
@@ -187,12 +214,66 @@ object FirebaseVerificationService {
             } catch (e: Exception) {
                 if (cont.isActive) {
                     cont.resume(
-                        FirebaseSmsSendResult.Error(
-                            e.localizedMessage ?: "Unable to start SMS verification."
+                        Result.success(
+                            FirebaseSmsSendResult.Error(
+                                e.localizedMessage ?: "Unable to start SMS verification."
+                            )
                         )
                     )
                 }
             }
+        }
+
+        val outcome = autoVerifyToken.getOrNull()
+        if (outcome is FirebaseSmsSendResult) {
+            return outcome
+        }
+        val idToken = outcome as? String
+            ?: return FirebaseSmsSendResult.Error("Unable to verify SMS code right now.")
+
+        return when (val synced = syncVerifiedPhoneWithServer(idToken, currentUser)) {
+            is FirebaseVerifyCodeResult.Success -> FirebaseSmsSendResult.AutoVerified(synced.user)
+            is FirebaseVerifyCodeResult.InvalidCode -> FirebaseSmsSendResult.Error(synced.message)
+            is FirebaseVerifyCodeResult.Error -> FirebaseSmsSendResult.Error(synced.message)
+        }
+    }
+
+    private suspend fun syncVerifiedPhoneWithServer(
+        idToken: String,
+        currentUser: PrivateUser
+    ): FirebaseVerifyCodeResult {
+        return try {
+            val country = GlobalCountries.byCode(currentUser.countryCode)
+            val phoneRes = ApiClient.service().verifyPhoneOtp(
+                VerifyPhoneOtpRequest(
+                    phone = currentUser.phone,
+                    code = "",
+                    firebaseIdToken = idToken,
+                    displayName = currentUser.displayName,
+                    countryCode = country.code,
+                    countryName = country.name,
+                    countryFlag = country.flag,
+                    state = currentUser.state.ifBlank { country.defaultState },
+                    city = currentUser.city.ifBlank { country.defaultCity },
+                    currencyCode = currentUser.currencyCode.ifBlank { country.currencyCode },
+                    language = currentUser.language.ifBlank { "en" },
+                    deviceName = ApiClient.currentDeviceName(),
+                    deviceKey = ApiClient.currentDeviceKey()
+                )
+            )
+            val serverUser = phoneRes.user
+            if (phoneRes.token.isBlank() || serverUser == null) {
+                FirebaseVerifyCodeResult.Error("Could not confirm phone verification with server.")
+            } else {
+                ApiClient.setAuthToken(phoneRes.token)
+                FirebaseVerifyCodeResult.Success(serverUser)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirebaseVerifyCodeResult.Error(
+                ApiClient.parseErrorMessage(e, "Failed to verify SMS code with server.")
+            )
         }
     }
 
@@ -213,29 +294,23 @@ object FirebaseVerificationService {
                 )
             }
             val credential = PhoneAuthProvider.getCredential(verificationId, cleanCode)
-            Firebase.auth.signInWithCredential(credential).awaitResult()
-            val updatedUser = if (currentUser.email.isNotBlank()) {
-                runCatching {
-                    ApiClient.service().markEmailVerified(
-                        MarkEmailVerifiedRequest(email = currentUser.email)
-                    ).user
-                }.getOrNull() ?: currentUser.copy(
-                    emailVerified = true,
-                    emailVerifiedAt = System.currentTimeMillis()
-                )
-            } else {
-                currentUser.copy(
-                    emailVerified = true,
-                    emailVerifiedAt = System.currentTimeMillis()
-                )
+            val authResult = Firebase.auth.signInWithCredential(credential).awaitResult()
+            val firebaseUser = authResult.user ?: Firebase.auth.currentUser
+                ?: return FirebaseVerifyCodeResult.Error("Firebase phone verification failed.")
+            val idToken = firebaseUser.getIdToken(false).awaitResult().token.orEmpty()
+            if (idToken.isBlank()) {
+                return FirebaseVerifyCodeResult.Error("Unable to retrieve Firebase verification token.")
             }
-            FirebaseVerifyCodeResult.Success(updatedUser)
+
+            syncVerifiedPhoneWithServer(idToken, currentUser)
         } catch (e: CancellationException) {
             throw e
         } catch (_: FirebaseAuthInvalidCredentialsException) {
             FirebaseVerifyCodeResult.InvalidCode("Incorrect code, try again")
         } catch (e: Exception) {
-            FirebaseVerifyCodeResult.InvalidCode("Incorrect code, try again")
+            FirebaseVerifyCodeResult.Error(
+                ApiClient.parseErrorMessage(e, "Failed to verify SMS code with server.")
+            )
         }
     }
 }

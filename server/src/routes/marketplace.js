@@ -1,4 +1,5 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const { MarketplaceListing, serializeEntity } = require('../models');
 const { requireDatabase } = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
@@ -48,6 +49,7 @@ router.post('/', requireDatabase, requireAuth, async (req, res, next) => {
 router.post('/:itemId/sold', requireDatabase, requireAuth, async (req, res, next) => {
   try {
     const itemId = cleanString(req.params.itemId, 64);
+    if (!mongoose.isValidObjectId(itemId)) return res.status(404).json({ error: 'Listing not found.' });
     const item = await MarketplaceListing.findById(itemId);
     if (!item) return res.status(404).json({ error: 'Listing not found.' });
     if (item.sellerId !== req.userId) {

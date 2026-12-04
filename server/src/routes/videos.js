@@ -1,4 +1,5 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const { User, VideoReel, Comment, UserLike, WalletTransaction, serializeEntity } = require('../models');
 const { requireDatabase } = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
@@ -55,6 +56,7 @@ router.post('/', requireDatabase, requireAuth, async (req, res, next) => {
 router.post('/:videoId/like', requireDatabase, requireAuth, async (req, res, next) => {
   try {
     const videoId = cleanString(req.params.videoId, 64);
+    if (!mongoose.isValidObjectId(videoId)) return res.status(404).json({ error: 'Video not found.' });
     const existing = await UserLike.findOne({ userId: req.userId, targetType: 'video', targetId: videoId });
     if (!existing) {
       await UserLike.create({ userId: req.userId, targetType: 'video', targetId: videoId });
@@ -70,6 +72,7 @@ router.post('/:videoId/like', requireDatabase, requireAuth, async (req, res, nex
 router.delete('/:videoId/like', requireDatabase, requireAuth, async (req, res, next) => {
   try {
     const videoId = cleanString(req.params.videoId, 64);
+    if (!mongoose.isValidObjectId(videoId)) return res.status(404).json({ error: 'Video not found.' });
     const deleted = await UserLike.findOneAndDelete({ userId: req.userId, targetType: 'video', targetId: videoId });
     if (deleted) {
       await VideoReel.updateOne({ _id: videoId, likesCount: { $gt: 0 } }, { $inc: { likesCount: -1 } });
@@ -98,6 +101,7 @@ router.get('/:videoId/comments', requireDatabase, requireAuth, async (req, res, 
 router.post('/:videoId/comments', requireDatabase, requireAuth, async (req, res, next) => {
   try {
     const videoId = cleanString(req.params.videoId, 64);
+    if (!mongoose.isValidObjectId(videoId)) return res.status(404).json({ error: 'Video not found.' });
     const text = cleanString(req.body.text, 400);
     if (!text) return res.status(400).json({ error: 'Comment cannot be empty.' });
     const doc = await Comment.create({
@@ -119,6 +123,7 @@ router.post('/:videoId/comments', requireDatabase, requireAuth, async (req, res,
 router.post('/:videoId/share', requireDatabase, requireAuth, async (req, res, next) => {
   try {
     const videoId = cleanString(req.params.videoId, 64);
+    if (!mongoose.isValidObjectId(videoId)) return res.status(404).json({ error: 'Video not found.' });
     await VideoReel.updateOne({ _id: videoId }, { $inc: { sharesCount: 1 } });
     return res.json({ ok: true });
   } catch (err) {

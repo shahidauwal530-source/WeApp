@@ -97,12 +97,16 @@ class WeAppRepository(
 
     fun observePrivateUser(requestedUserId: String): Flow<PrivateUser?> = flow {
         check(userId == requestedUserId) { "Refusing cross-user private profile read." }
-        if (_privateUser.value == null) {
+        val needsInitialLoad = _privateUser.value == null
+        if (needsInitialLoad) {
             val firstResult = refreshAll()
             firstResult.exceptionOrNull()?.let { throw it }
         }
         coroutineScope {
             val pollingJob = launch {
+                if (!needsInitialLoad) {
+                    refreshAll()
+                }
                 while (true) {
                     delay(12_000L)
                     runCatching {

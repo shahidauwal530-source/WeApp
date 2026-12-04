@@ -53,7 +53,13 @@ async function requireAuth(req, res, next) {
   }
 }
 
+function verifyAuthToken(token) {
+  const decoded = jwt.verify(token, resolvedSecret, { algorithms: ['HS256'] });
+  return typeof decoded.sub === 'string' ? decoded.sub : '';
+}
+
 module.exports = {
   signAuthToken,
+  verifyAuthToken,
   requireAuth
 };

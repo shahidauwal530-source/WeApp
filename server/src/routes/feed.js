@@ -1,4 +1,5 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const {
   User,
   Story,
@@ -119,6 +120,7 @@ router.post('/posts', requireDatabase, requireAuth, async (req, res, next) => {
 router.post('/posts/:postId/like', requireDatabase, requireAuth, async (req, res, next) => {
   try {
     const postId = cleanString(req.params.postId, 64);
+    if (!mongoose.isValidObjectId(postId)) return res.status(404).json({ error: 'Post not found.' });
     const existing = await UserLike.findOne({ userId: req.userId, targetType: 'post', targetId: postId });
     if (!existing) {
       await UserLike.create({ userId: req.userId, targetType: 'post', targetId: postId });
@@ -134,6 +136,7 @@ router.post('/posts/:postId/like', requireDatabase, requireAuth, async (req, res
 router.delete('/posts/:postId/like', requireDatabase, requireAuth, async (req, res, next) => {
   try {
     const postId = cleanString(req.params.postId, 64);
+    if (!mongoose.isValidObjectId(postId)) return res.status(404).json({ error: 'Post not found.' });
     const deleted = await UserLike.findOneAndDelete({ userId: req.userId, targetType: 'post', targetId: postId });
     if (deleted) {
       await Post.updateOne({ _id: postId, likesCount: { $gt: 0 } }, { $inc: { likesCount: -1 } });
@@ -162,6 +165,7 @@ router.get('/posts/:postId/comments', requireDatabase, requireAuth, async (req, 
 router.post('/posts/:postId/comments', requireDatabase, requireAuth, async (req, res, next) => {
   try {
     const postId = cleanString(req.params.postId, 64);
+    if (!mongoose.isValidObjectId(postId)) return res.status(404).json({ error: 'Post not found.' });
     const text = cleanString(req.body.text, 400);
     if (!text) return res.status(400).json({ error: 'Comment cannot be empty.' });
 
@@ -184,6 +188,7 @@ router.post('/posts/:postId/comments', requireDatabase, requireAuth, async (req,
 router.post('/posts/:postId/share', requireDatabase, requireAuth, async (req, res, next) => {
   try {
     const postId = cleanString(req.params.postId, 64);
+    if (!mongoose.isValidObjectId(postId)) return res.status(404).json({ error: 'Post not found.' });
     await Post.updateOne({ _id: postId }, { $inc: { sharesCount: 1 } });
     return res.json({ ok: true });
   } catch (err) {

@@ -1,4 +1,5 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const { User, GameChallenge, WalletTransaction, serializeEntity } = require('../models');
 const { requireDatabase } = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
@@ -46,6 +47,7 @@ router.post('/challenges', requireDatabase, requireAuth, async (req, res, next) 
 router.post('/challenges/:challengeId/accept', requireDatabase, requireAuth, async (req, res, next) => {
   try {
     const challengeId = cleanString(req.params.challengeId, 64);
+    if (!mongoose.isValidObjectId(challengeId)) return res.status(404).json({ error: 'Challenge not found.' });
     const challenge = await GameChallenge.findById(challengeId);
     if (!challenge) return res.status(404).json({ error: 'Challenge not found.' });
     if (challenge.creatorId === req.userId) {
@@ -69,6 +71,7 @@ router.post('/challenges/:challengeId/accept', requireDatabase, requireAuth, asy
 router.post('/challenges/:challengeId/complete', requireDatabase, requireAuth, async (req, res, next) => {
   try {
     const challengeId = cleanString(req.params.challengeId, 64);
+    if (!mongoose.isValidObjectId(challengeId)) return res.status(404).json({ error: 'Challenge not found.' });
     const challenge = await GameChallenge.findById(challengeId);
     if (!challenge) return res.status(404).json({ error: 'Challenge not found.' });
     if (challenge.creatorId !== req.userId && challenge.opponentId !== req.userId) {

@@ -35,9 +35,9 @@ object ApiClient {
             level = if (BuildConfig.DEBUG) HttpLoggingInterceptor.Level.BASIC else HttpLoggingInterceptor.Level.NONE
         }
         OkHttpClient.Builder()
-            .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(45, TimeUnit.SECONDS)
-            .writeTimeout(30, TimeUnit.SECONDS)
+            .connectTimeout(45, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(45, TimeUnit.SECONDS)
             .addInterceptor { chain ->
                 val token = currentToken
                 val requestBuilder = chain.request().newBuilder()
@@ -112,9 +112,9 @@ object ApiClient {
     }
 
     fun parseErrorMessage(error: Throwable, fallback: String = "Request failed. Please try again."): String {
-        val envelope = parseErrorEnvelope(error)
-        if (!envelope?.error.isNullOrBlank()) {
-            return envelope!!.error!!
+        val envelopeError = parseErrorEnvelope(error)?.error
+        if (!envelopeError.isNullOrBlank()) {
+            return envelopeError
         }
         if (error is HttpException) {
             return when (error.code()) {

@@ -12,6 +12,11 @@ const {
   UserLike,
   UserFollow,
   HiddenPost,
+  Comment,
+  GameChallenge,
+  LiveRoom,
+  ChatThread,
+  VerificationCode,
   toPrivateUser,
   toPublicUser,
   serializeEntity
@@ -284,20 +289,28 @@ router.post('/me/deactivate', requireDatabase, requireAuth, async (req, res, nex
 router.delete('/me', requireDatabase, requireAuth, async (req, res, next) => {
   try {
     const uid = req.userId;
-    await Promise.all([
+    const tasks = [
       Post.deleteMany({ authorId: uid }),
       Story.deleteMany({ authorId: uid }),
       VideoReel.deleteMany({ authorId: uid }),
+      Comment.deleteMany({ authorId: uid }),
+      GameChallenge.deleteMany({ creatorId: uid, status: 'open' }),
+      LiveRoom.deleteMany({ hostId: uid }),
+      ChatThread.deleteMany({ participantIds: uid, isGroup: false }),
       MarketplaceListing.deleteMany({ sellerId: uid }),
       WalletTransaction.deleteMany({ userId: uid }),
       UserNotification.deleteMany({ userId: uid }),
       LoginSession.deleteMany({ userId: uid }),
-      SafetyListEntry.deleteMany({ userId: uid }),
+      SafetyListEntry.deleteMany({ $or: [{ userId: uid }, { targetUserId: uid }] }),
       UserLike.deleteMany({ userId: uid }),
-      UserFollow.deleteMany({ userId: uid }),
+      UserFollow.deleteMany({ $or: [{ userId: uid }, { targetUserId: uid }] }),
       HiddenPost.deleteMany({ userId: uid }),
       User.deleteOne({ userId: uid })
-    ]);
+    ];
+    if (req.user && req.user.email) {
+      tasks.push(VerificationCode.deleteMany({ target: req.user.email }));
+    }
+    await Promise.all(tasks);
     return res.json({ ok: true });
   } catch (err) {
     return next(err);

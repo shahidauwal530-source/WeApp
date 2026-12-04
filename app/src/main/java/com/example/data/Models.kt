@@ -12,6 +12,8 @@ data class PrivateUser(
     val emailVerified: Boolean = false,
     val emailVerifiedAt: Long? = null,
     val phone: String = "",
+    val phoneVerified: Boolean = false,
+    val googleLinked: Boolean = false,
     val countryCode: String = "US",
     val countryName: String = "United States",
     val countryFlag: String = "🇺🇸",

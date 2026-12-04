@@ -1,4 +1,5 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const { LiveRoom, LiveMessage, serializeEntity } = require('../models');
 const { requireDatabase } = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
@@ -40,6 +41,7 @@ router.post('/', requireDatabase, requireAuth, async (req, res, next) => {
 router.post('/:roomId/viewer', requireDatabase, requireAuth, async (req, res, next) => {
   try {
     const roomId = cleanString(req.params.roomId, 64);
+    if (!mongoose.isValidObjectId(roomId)) return res.status(404).json({ error: 'Live room not found.' });
     const delta = cleanInt(req.body.delta, -1, 1, 0);
     if (delta === -1) {
       await LiveRoom.updateOne({ _id: roomId, viewerCount: { $gt: 0 } }, { $inc: { viewerCount: -1 } });
@@ -86,6 +88,7 @@ router.post('/:roomId/messages', requireDatabase, requireAuth, async (req, res, 
 router.post('/:roomId/end', requireDatabase, requireAuth, async (req, res, next) => {
   try {
     const roomId = cleanString(req.params.roomId, 64);
+    if (!mongoose.isValidObjectId(roomId)) return res.status(404).json({ error: 'Live room not found.' });
     const room = await LiveRoom.findById(roomId);
     if (!room) return res.status(404).json({ error: 'Live room not found.' });
     if (room.hostId !== req.userId) {
