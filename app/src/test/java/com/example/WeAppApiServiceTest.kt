@@ -5,6 +5,7 @@ import com.example.data.remote.CreateCommentRequest
 import com.example.data.remote.CreateGroupChatRequest
 import com.example.data.remote.CreatePostRequest
 import com.example.data.remote.CreateStoryRequest
+import com.example.data.remote.CreateVideoRequest
 import com.example.data.remote.GoogleAuthRequest
 import com.example.data.remote.LoginRequest
 import com.example.data.remote.RegisterRequest
@@ -371,5 +372,71 @@ class WeAppApiServiceTest {
         assertEquals("image", mediaPost?.mediaType)
         assertEquals("data:image/jpeg;base64,abc", mediaPost?.mediaUrl)
         assertEquals(5, recorded.size)
+    }
+
+    @Test
+    fun `tiktok reels endpoints serialize duet stitch music filter and cloudinary videoUrl`() = runTest {
+        val (service, recorded) = createMockService(tokenProvider = { "jwt_reels_1" }) { req ->
+            when {
+                req.method == "POST" && req.path == "/api/videos" -> 201 to """{"ok":true}"""
+                req.method == "GET" && req.path == "/api/videos" -> 200 to """
+                    {
+                      "videos": [
+                        {
+                          "id": "v_duet_1",
+                          "authorId": "u_01",
+                          "authorName": "Amina",
+                          "authorPhotoUrl": "https://res.cloudinary.com/demo/image/upload/a.jpg",
+                          "title": "Kano Dance Duet",
+                          "caption": "Duet challenge #arewa",
+                          "category": "Dance",
+                          "durationLabel": "0:15",
+                          "videoUrl": "https://res.cloudinary.com/demo/video/upload/duet.mp4",
+                          "musicId": "afrobeat_pulse",
+                          "musicName": "Afrobeat Pulse • WeApp Sounds",
+                          "filterType": "beauty",
+                          "reelMode": "duet",
+                          "sourceVideoId": "v_orig_0",
+                          "sourceVideoUrl": "https://res.cloudinary.com/demo/video/upload/orig.mp4",
+                          "sourceAuthorName": "Musa"
+                        }
+                      ]
+                    }
+                """.trimIndent()
+                else -> 404 to """{"error":"Not found"}"""
+            }
+        }
+
+        val createRes = service.createVideo(
+            CreateVideoRequest(
+                title = "Kano Dance Duet",
+                caption = "Duet challenge #arewa",
+                category = "Dance",
+                durationLabel = "0:15",
+                accentTheme = "purple_blue",
+                videoUrl = "https://res.cloudinary.com/demo/video/upload/duet.mp4",
+                musicId = "afrobeat_pulse",
+                musicName = "Afrobeat Pulse • WeApp Sounds",
+                filterType = "beauty",
+                reelMode = "duet",
+                sourceVideoId = "v_orig_0",
+                sourceVideoUrl = "https://res.cloudinary.com/demo/video/upload/orig.mp4",
+                sourceAuthorName = "Musa"
+            )
+        )
+        assertTrue(createRes.ok)
+        assertTrue(recorded[0].body.contains("https://res.cloudinary.com/demo/video/upload/duet.mp4"))
+        assertTrue(recorded[0].body.contains("\"reelMode\":\"duet\""))
+        assertTrue(recorded[0].body.contains("\"filterType\":\"beauty\""))
+
+        val videos = service.getVideos().videos
+        assertEquals(1, videos.size)
+        val reel = videos.single()
+        assertEquals("https://res.cloudinary.com/demo/video/upload/duet.mp4", reel.videoUrl)
+        assertEquals("afrobeat_pulse", reel.musicId)
+        assertEquals("beauty", reel.filterType)
+        assertEquals("duet", reel.reelMode)
+        assertEquals("Musa", reel.sourceAuthorName)
+        assertEquals("https://res.cloudinary.com/demo/image/upload/a.jpg", reel.authorPhotoUrl)
     }
 }

@@ -1,0 +1,512 @@
+package com.example.media
+
+import android.content.Context
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
+import android.net.Uri
+import androidx.annotation.OptIn
+import androidx.annotation.RawRes
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.media3.common.Effect
+import androidx.media3.common.MediaItem
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.RgbFilter
+import androidx.media3.effect.RgbMatrix
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.Effects
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.ProgressHolder
+import androidx.media3.transformer.Transformer
+import com.example.R
+import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
+import kotlin.coroutines.resume
+import kotlin.math.cos
+import kotlin.math.sin
+
+enum class ReelFilter(
+    val code: String,
+    val label: String,
+    val shortHint: String
+) {
+    NORMAL("normal", "Normal", "Original"),
+    BEAUTY("beauty", "Beauty", "Glow & Bright"),
+    BW("bw", "B&W", "Monochrome"),
+    VINTAGE("vintage", "Vintage", "Warm Retro"),
+    FUNNY("funny", "Funny Face", "Comic FX");
+
+    fun toAndroidColorMatrix(): ColorMatrix? = when (this) {
+        NORMAL -> null
+        // Bright luminous skin glow ("fatar ta yi haske") + gentle warmth
+        BEAUTY -> ColorMatrix(
+            floatArrayOf(
+                1.14f, 0.03f, 0.0f, 0f, 18f,
+                0.02f, 1.12f, 0.02f, 0f, 16f,
+                0.0f, 0.02f, 1.08f, 0f, 12f,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+        BW -> ColorMatrix().apply { setSaturation(0f) }
+        VINTAGE -> ColorMatrix(
+            floatArrayOf(
+                0.98f, 0.28f, 0.08f, 0f, 12f,
+                0.10f, 0.88f, 0.08f, 0f, 8f,
+                0.04f, 0.14f, 0.68f, 0f, -6f,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+        FUNNY -> ColorMatrix(
+            floatArrayOf(
+                1.22f, -0.05f, 0.08f, 0f, 10f,
+                -0.04f, 1.18f, 0.05f, 0f, 8f,
+                0.08f, -0.04f, 1.24f, 0f, 10f,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+    }
+
+    fun toColorMatrixColorFilter(): ColorMatrixColorFilter? =
+        toAndroidColorMatrix()?.let { ColorMatrixColorFilter(it) }
+
+    @OptIn(UnstableApi::class)
+    fun toMedia3Effects(): List<Effect> = when (this) {
+        NORMAL -> emptyList()
+        BW -> listOf(RgbFilter.createGrayscaleFilter())
+        BEAUTY -> listOf(
+            RgbMatrix { _, _ ->
+                // Column-major 4x4 RGBA matrix for warm brightened Beauty glow
+                floatArrayOf(
+                    1.14f, 0.02f, 0.00f, 0f,
+                    0.03f, 1.12f, 0.02f, 0f,
+                    0.00f, 0.02f, 1.08f, 0f,
+                    0.06f, 0.055f, 0.04f, 1f
+                )
+            }
+        )
+        VINTAGE -> listOf(
+            RgbMatrix { _, _ ->
+                floatArrayOf(
+                    0.96f, 0.10f, 0.04f, 0f,
+                    0.26f, 0.88f, 0.12f, 0f,
+                    0.08f, 0.08f, 0.68f, 0f,
+                    0.04f, 0.02f, -0.02f, 1f
+                )
+            }
+        )
+        FUNNY -> listOf(
+            RgbMatrix { _, _ ->
+                floatArrayOf(
+                    1.20f, -0.03f, 0.06f, 0f,
+                    -0.04f, 1.16f, 0.04f, 0f,
+                    0.06f, -0.03f, 1.22f, 0f,
+                    0.03f, 0.02f, 0.03f, 1f
+                )
+            }
+        )
+    }
+
+    companion object {
+        fun fromCode(code: String?): ReelFilter =
+            entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: NORMAL
+    }
+}
+
+data class ReelMusicTrack(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val durationLabel: String,
+    @RawRes val rawResId: Int?
+)
+
+object ReelMusicCatalog {
+    val ORIGINAL = ReelMusicTrack(
+        id = "",
+        title = "Original Sound",
+        artist = "Camera / Video Audio",
+        durationLabel = "Auto",
+        rawResId = null
+    )
+
+    val tracks: List<ReelMusicTrack> = listOf(
+        ORIGINAL,
+        ReelMusicTrack(
+            id = "afrobeat_pulse",
+            title = "Afrobeat Pulse",
+            artist = "WeApp Sounds",
+            durationLabel = "0:08 Loop",
+            rawResId = R.raw.reel_beat_afrobeat
+        ),
+        ReelMusicTrack(
+            id = "arewa_groove",
+            title = "Arewa Kalangu Groove",
+            artist = "WeApp Sounds",
+            durationLabel = "0:08 Loop",
+            rawResId = R.raw.reel_beat_hausa
+        ),
+        ReelMusicTrack(
+            id = "trap_hiphop",
+            title = "Street Trap Beat",
+            artist = "WeApp Sounds",
+            durationLabel = "0:08 Loop",
+            rawResId = R.raw.reel_beat_hiphop
+        ),
+        ReelMusicTrack(
+            id = "lofi_chill",
+            title = "Lo-Fi Night Chill",
+            artist = "WeApp Sounds",
+            durationLabel = "0:08 Loop",
+            rawResId = R.raw.reel_beat_lofi
+        ),
+        ReelMusicTrack(
+            id = "dance_pop",
+            title = "Dance Pop Energy",
+            artist = "WeApp Sounds",
+            durationLabel = "0:08 Loop",
+            rawResId = R.raw.reel_beat_pop
+        )
+    )
+
+    fun byId(id: String?): ReelMusicTrack? {
+        if (id.isNullOrBlank()) return null
+        return tracks.firstOrNull { it.id == id }
+    }
+}
+
+class ReelAudioLoopPlayer(private val context: Context) {
+    private var mediaPlayer: MediaPlayer? = null
+    private var currentRawRes: Int? = null
+
+    fun sync(rawResId: Int?, shouldPlay: Boolean, muted: Boolean = false) {
+        if (rawResId == null || !shouldPlay) {
+            if (rawResId == null) {
+                release()
+            } else {
+                runCatching {
+                    if (mediaPlayer?.isPlaying == true) mediaPlayer?.pause()
+                }
+            }
+            return
+        }
+        if (currentRawRes != rawResId || mediaPlayer == null) {
+            release()
+            runCatching {
+                val mp = MediaPlayer.create(context, rawResId)
+                if (mp != null) {
+                    mp.isLooping = true
+                    val vol = if (muted) 0f else 0.85f
+                    mp.setVolume(vol, vol)
+                    mp.start()
+                    mediaPlayer = mp
+                    currentRawRes = rawResId
+                }
+            }
+        } else {
+            runCatching {
+                val vol = if (muted) 0f else 0.85f
+                mediaPlayer?.setVolume(vol, vol)
+                if (mediaPlayer?.isPlaying != true) {
+                    mediaPlayer?.start()
+                }
+            }
+        }
+    }
+
+    fun release() {
+        runCatching {
+            mediaPlayer?.stop()
+        }
+        runCatching {
+            mediaPlayer?.release()
+        }
+        mediaPlayer = null
+        currentRawRes = null
+    }
+}
+
+@Composable
+fun ReelFilterOverlayCanvas(
+    filter: ReelFilter,
+    modifier: Modifier = Modifier
+) {
+    if (filter == ReelFilter.NORMAL || filter == ReelFilter.BW) return
+
+    val infiniteTransition = rememberInfiniteTransition(label = "reel_filter_fx")
+    val pulse by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1800, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pulse"
+    )
+
+    Canvas(modifier = modifier.fillMaxSize()) {
+        when (filter) {
+            ReelFilter.BEAUTY -> {
+                // Soft warm radial skin illumination glow ("fatar ta yi haske")
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color(0x28FFF3E0),
+                            Color(0x16FFE0B2),
+                            Color.Transparent
+                        ),
+                        center = Offset(size.width * 0.5f, size.height * 0.42f),
+                        radius = size.minDimension * 0.72f
+                    )
+                )
+            }
+            ReelFilter.VINTAGE -> {
+                // Warm sepia haze + classic film corner vignette
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            Color(0x3378461E),
+                            Color(0x661C0D04)
+                        ),
+                        center = center,
+                        radius = size.maxDimension * 0.68f
+                    )
+                )
+            }
+            ReelFilter.FUNNY -> {
+                // Funny comic face filter: neon shades, golden crown & floating sparkles around center face zone
+                val cx = size.width * 0.5f
+                val eyeY = size.height * 0.40f
+                val lensW = size.minDimension * 0.17f
+                val lensH = lensW * 0.62f
+                val gap = size.minDimension * 0.045f
+
+                // Golden crown bobbing above forehead
+                val bob = (pulse - 0.5f) * 14f
+                val crownTopY = eyeY - size.minDimension * 0.22f + bob
+                val crownW = size.minDimension * 0.26f
+                val crownH = crownW * 0.55f
+                val crownPath = Path().apply {
+                    moveTo(cx - crownW / 2f, crownTopY + crownH)
+                    lineTo(cx - crownW / 2f, crownTopY + crownH * 0.25f)
+                    lineTo(cx - crownW * 0.22f, crownTopY + crownH * 0.58f)
+                    lineTo(cx, crownTopY)
+                    lineTo(cx + crownW * 0.22f, crownTopY + crownH * 0.58f)
+                    lineTo(cx + crownW / 2f, crownTopY + crownH * 0.25f)
+                    lineTo(cx + crownW / 2f, crownTopY + crownH)
+                    close()
+                }
+                drawPath(
+                    path = crownPath,
+                    color = Color(0xFFFFD54F).copy(alpha = 0.88f)
+                )
+                drawPath(
+                    path = crownPath,
+                    color = Color(0xFFFF8F00),
+                    style = Stroke(width = 4f)
+                )
+
+                // Neon cool party sunglasses over eye zone
+                val leftLensX = cx - gap / 2f - lensW
+                val rightLensX = cx + gap / 2f
+                drawRoundRect(
+                    color = Color(0xCC111827),
+                    topLeft = Offset(leftLensX, eyeY - lensH / 2f),
+                    size = Size(lensW, lensH),
+                    cornerRadius = CornerRadius(14f, 14f)
+                )
+                drawRoundRect(
+                    color = Color(0xFF00E5FF),
+                    topLeft = Offset(leftLensX, eyeY - lensH / 2f),
+                    size = Size(lensW, lensH),
+                    cornerRadius = CornerRadius(14f, 14f),
+                    style = Stroke(width = 5f)
+                )
+                drawRoundRect(
+                    color = Color(0xCC111827),
+                    topLeft = Offset(rightLensX, eyeY - lensH / 2f),
+                    size = Size(lensW, lensH),
+                    cornerRadius = CornerRadius(14f, 14f)
+                )
+                drawRoundRect(
+                    color = Color(0xFFFF4081),
+                    topLeft = Offset(rightLensX, eyeY - lensH / 2f),
+                    size = Size(lensW, lensH),
+                    cornerRadius = CornerRadius(14f, 14f),
+                    style = Stroke(width = 5f)
+                )
+                drawLine(
+                    color = Color.White,
+                    start = Offset(leftLensX + lensW, eyeY - lensH * 0.1f),
+                    end = Offset(rightLensX, eyeY - lensH * 0.1f),
+                    strokeWidth = 5f,
+                    cap = StrokeCap.Round
+                )
+
+                // Orbiting sparkles
+                for (i in 0 until 6) {
+                    val angle = i * (Math.PI / 3.0) + pulse * Math.PI * 0.6
+                    val rx = size.minDimension * 0.34f
+                    val ry = size.minDimension * 0.25f
+                    val sx = cx + (cos(angle) * rx).toFloat()
+                    val sy = eyeY + (sin(angle) * ry).toFloat()
+                    drawCircle(
+                        color = if (i % 2 == 0) Color(0xFFFFEA00) else Color(0xFF00E5FF),
+                        radius = 6f + pulse * 4f,
+                        center = Offset(sx, sy),
+                        alpha = 0.78f
+                    )
+                }
+            }
+            else -> Unit
+        }
+    }
+}
+
+suspend fun probeVideoDurationMs(context: Context, uri: Uri): Long = withContext(Dispatchers.IO) {
+    val retriever = MediaMetadataRetriever()
+    try {
+        if (uri.scheme == "file") {
+            retriever.setDataSource(uri.path)
+        } else {
+            retriever.setDataSource(context, uri)
+        }
+        val raw = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+        raw?.toLongOrNull()?.coerceAtLeast(1000L) ?: 15_000L
+    } catch (_: Exception) {
+        15_000L
+    } finally {
+        runCatching { retriever.release() }
+    }
+}
+
+fun formatDurationLabel(durationMs: Long): String {
+    val totalSecs = (durationMs.coerceAtLeast(1000L) / 1000L).toInt()
+    val mins = totalSecs / 60
+    val secs = totalSecs % 60
+    return String.format(Locale.US, "%d:%02d", mins, secs)
+}
+
+@OptIn(UnstableApi::class)
+suspend fun exportEditedReelVideo(
+    context: Context,
+    sourceUri: Uri,
+    trimStartMs: Long,
+    trimEndMs: Long,
+    totalDurationMs: Long,
+    filter: ReelFilter,
+    onProgress: (Float) -> Unit = {}
+): Result<Uri> {
+    val needsTrim = trimStartMs > 250L || (totalDurationMs > 0L && trimEndMs < totalDurationMs - 400L)
+    val effects = filter.toMedia3Effects()
+    if (!needsTrim && effects.isEmpty()) {
+        onProgress(1f)
+        return Result.success(sourceUri)
+    }
+
+    val outputFile = File(context.cacheDir, "weapp_export_${System.currentTimeMillis()}.mp4")
+    if (outputFile.exists()) outputFile.delete()
+
+    val mediaItemBuilder = MediaItem.Builder().setUri(sourceUri)
+    if (needsTrim) {
+        mediaItemBuilder.setClippingConfiguration(
+            MediaItem.ClippingConfiguration.Builder()
+                .setStartPositionMs(trimStartMs.coerceAtLeast(0L))
+                .setEndPositionMs(trimEndMs.coerceAtLeast(trimStartMs + 1000L))
+                .build()
+        )
+    }
+    val editedItem = EditedMediaItem.Builder(mediaItemBuilder.build())
+        .apply {
+            if (effects.isNotEmpty()) {
+                setEffects(Effects(emptyList(), effects))
+            }
+        }
+        .build()
+
+    return withContext(Dispatchers.Main) {
+        suspendCancellableCoroutine { cont: CancellableContinuation<Result<Uri>> ->
+            var progressJob: Job? = null
+            val listener = object : Transformer.Listener {
+                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                    progressJob?.cancel()
+                    onProgress(1f)
+                    if (cont.isActive) {
+                        cont.resume(Result.success(Uri.fromFile(outputFile)))
+                    }
+                }
+
+                override fun onError(
+                    composition: Composition,
+                    exportResult: ExportResult,
+                    exportException: ExportException
+                ) {
+                    progressJob?.cancel()
+                    if (outputFile.exists()) outputFile.delete()
+                    if (cont.isActive) {
+                        cont.resume(Result.failure(exportException))
+                    }
+                }
+            }
+
+            val transformer = Transformer.Builder(context)
+                .addListener(listener)
+                .build()
+
+            try {
+                transformer.start(editedItem, outputFile.absolutePath)
+                val progressHolder = ProgressHolder()
+                progressJob = CoroutineScope(Dispatchers.Main).launch {
+                    while (isActive && cont.isActive) {
+                        val state = transformer.getProgress(progressHolder)
+                        if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
+                            onProgress((progressHolder.progress / 100f).coerceIn(0f, 0.99f))
+                        }
+                        delay(200)
+                    }
+                }
+            } catch (e: Exception) {
+                progressJob?.cancel()
+                if (cont.isActive) {
+                    cont.resume(Result.failure(e))
+                }
+            }
+
+            cont.invokeOnCancellation {
+                progressJob?.cancel()
+                runCatching { transformer.cancel() }
+                if (outputFile.exists()) outputFile.delete()
+            }
+        }
+    }
+}

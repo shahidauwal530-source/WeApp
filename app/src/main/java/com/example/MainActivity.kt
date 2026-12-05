@@ -829,8 +829,28 @@ private fun MainWeAppScaffold(
                             videoComments = videoComments,
                             strings = strings,
                             loadingActions = loadingActions,
-                            onCreateVideo = { title, caption, cat, dur, theme ->
-                                viewModel.createVideoReel(title, caption, cat, dur, theme)
+                            cloudinaryCloudName = localPrefs.cloudinaryCloudName,
+                            cloudinaryUploadPreset = localPrefs.cloudinaryUploadPreset,
+                            onSaveCloudinaryConfig = { cloud, preset ->
+                                scope.launch { prefsStore.setCloudinaryConfig(cloud, preset) }
+                            },
+                            onCreateVideo = { title, caption, cat, dur, theme, videoUrl, musicId, musicName, filterType, reelMode, srcId, srcUrl, srcAuthor, onDone ->
+                                viewModel.createVideoReel(
+                                    title = title,
+                                    caption = caption,
+                                    category = cat,
+                                    durationLabel = dur,
+                                    accentTheme = theme,
+                                    videoUrl = videoUrl,
+                                    musicId = musicId,
+                                    musicName = musicName,
+                                    filterType = filterType,
+                                    reelMode = reelMode,
+                                    sourceVideoId = srcId,
+                                    sourceVideoUrl = srcUrl,
+                                    sourceAuthorName = srcAuthor,
+                                    onDone = onDone
+                                )
                             },
                             onToggleLikeVideo = { viewModel.toggleLikeVideo(it) },
                             onOpenComments = { viewModel.openVideoComments(it) },

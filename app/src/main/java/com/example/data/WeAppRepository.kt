@@ -595,17 +595,34 @@ class WeAppRepository(
         caption: String,
         category: String,
         durationLabel: String,
-        accentTheme: String
+        accentTheme: String,
+        videoUrl: String? = null,
+        musicId: String = "",
+        musicName: String = "",
+        filterType: String = "normal",
+        reelMode: String = "normal",
+        sourceVideoId: String = "",
+        sourceVideoUrl: String = "",
+        sourceAuthorName: String = ""
     ): Result<Unit> = runApiMutation {
-        val cleanTitle = title.trim().take(120)
-        require(cleanTitle.isNotEmpty()) { "Reel title required" }
+        val cleanCaption = caption.trim().take(400)
+        val cleanTitle = title.trim().ifBlank { cleanCaption.take(60).ifBlank { "WeApp Reel" } }.take(120)
+        require(cleanTitle.isNotEmpty()) { "Reel caption or title required" }
         api().createVideo(
             CreateVideoRequest(
                 title = cleanTitle,
-                caption = caption.trim().take(400),
+                caption = cleanCaption,
                 category = category.trim().ifBlank { "Trending" }.take(40),
-                durationLabel = durationLabel.trim().ifBlank { "0:30" }.take(15),
-                accentTheme = accentTheme.ifBlank { "purple_blue" }.take(30)
+                durationLabel = durationLabel.trim().ifBlank { "0:15" }.take(15),
+                accentTheme = accentTheme.ifBlank { "purple_blue" }.take(30),
+                videoUrl = videoUrl?.trim()?.takeIf { it.isNotEmpty() },
+                musicId = musicId.trim().take(64),
+                musicName = musicName.trim().take(120),
+                filterType = filterType.trim().ifBlank { "normal" }.take(24),
+                reelMode = reelMode.trim().ifBlank { "normal" }.take(20),
+                sourceVideoId = sourceVideoId.trim().take(64),
+                sourceVideoUrl = sourceVideoUrl.trim().take(1000),
+                sourceAuthorName = sourceAuthorName.trim().take(80)
             )
         )
         _videos.value = api().getVideos().videos

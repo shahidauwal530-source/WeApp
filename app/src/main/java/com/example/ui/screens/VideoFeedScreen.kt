@@ -1,15 +1,23 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -25,25 +33,50 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.data.*
 import com.example.localization.AppStrings
+import com.example.media.ReelAudioLoopPlayer
+import com.example.media.ReelFilter
+import com.example.media.ReelMusicCatalog
+import com.example.media.ReelMusicTrack
 import com.example.ui.MainViewModel
 import com.example.ui.UiState
 import com.example.ui.components.WeAppAvatar
-import com.example.ui.components.WeAppButton
 import com.example.ui.components.WeAppEmptyState
 import com.example.ui.components.WeAppOutlinedButton
-import com.example.ui.components.WeAppTextButton
 import com.example.ui.components.rememberButtonTapLoader
+import com.example.ui.screens.reels.DuetStitchOptionSheet
+import com.example.ui.screens.reels.ReelCameraStudioScreen
+import com.example.ui.screens.reels.ReelEditorPublishScreen
+import com.example.ui.screens.reels.ReelVideoPlayerBox
 import com.example.ui.theme.*
 import kotlinx.coroutines.delay
+
+private sealed class ReelStudioStep {
+    data class Camera(
+        val reelMode: String = "normal",
+        val sourceReel: VideoReel? = null
+    ) : ReelStudioStep()
+
+    data class Editor(
+        val videoUri: Uri,
+        val reelMode: String,
+        val sourceReel: VideoReel?,
+        val filter: ReelFilter,
+        val music: ReelMusicTrack
+    ) : ReelStudioStep()
+}
 
 @Composable
 fun VideoFeedScreen(
@@ -57,7 +90,25 @@ fun VideoFeedScreen(
     videoComments: List<Comment>,
     strings: AppStrings,
     loadingActions: Set<String> = emptySet(),
-    onCreateVideo: (title: String, caption: String, category: String, duration: String, theme: String) -> Unit,
+    cloudinaryCloudName: String = "",
+    cloudinaryUploadPreset: String = "",
+    onSaveCloudinaryConfig: (cloudName: String, uploadPreset: String) -> Unit = { _, _ -> },
+    onCreateVideo: (
+        title: String,
+        caption: String,
+        category: String,
+        duration: String,
+        theme: String,
+        videoUrl: String?,
+        musicId: String,
+        musicName: String,
+        filterType: String,
+        reelMode: String,
+        sourceVideoId: String,
+        sourceVideoUrl: String,
+        sourceAuthorName: String,
+        onDone: (Boolean) -> Unit
+    ) -> Unit,
     onToggleLikeVideo: (String) -> Unit,
     onOpenComments: (String?) -> Unit,
     onAddComment: (videoId: String, text: String) -> Unit,
@@ -65,11 +116,19 @@ fun VideoFeedScreen(
     onToggleFollow: (targetUserId: String, targetName: String) -> Unit
 ) {
     val context = LocalContext.current
-    var showUploadDialog by remember { mutableStateOf(false) }
+    var studioStep by remember { mutableStateOf<ReelStudioStep?>(null) }
+    var duetSheetTargetReel by remember { mutableStateOf<VideoReel?>(null) }
+    var isFeedMuted by remember { mutableStateOf(false) }
+
     val blockedOrMutedIds = remember(safetyList) {
         safetyList.filter { it.listType == "blocked" || it.listType == "muted" }
             .map { it.targetUserId }
             .toSet()
+    }
+
+    val feedMusicPlayer = remember(context) { ReelAudioLoopPlayer(context) }
+    DisposableEffect(Unit) {
+        onDispose { feedMusicPlayer.release() }
     }
 
     Box(
@@ -84,6 +143,7 @@ fun VideoFeedScreen(
                     modifier = Modifier.align(Alignment.Center)
                 )
             }
+
             is UiState.Error -> {
                 Box(
                     modifier = Modifier
@@ -93,14 +153,18 @@ fun VideoFeedScreen(
                 ) {
                     WeAppEmptyState(
                         icon = Icons.Outlined.VideocamOff,
-                        title = "Video Feed Unavailable",
+                        title = "Reels Unavailable",
                         subtitle = videosState.message
                     )
                 }
             }
+
             is UiState.Success -> {
                 val videos = videosState.data.filter { it.authorId !in blockedOrMutedIds }
                 if (videos.isEmpty()) {
+                    LaunchedEffect(Unit) {
+                        feedMusicPlayer.sync(null, shouldPlay = false)
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -108,24 +172,48 @@ fun VideoFeedScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         WeAppEmptyState(
-                            icon = Icons.Filled.PlayCircleFilled,
+                            icon = Icons.Filled.VideoLibrary,
                             title = strings.noVideosYet,
-                            subtitle = strings.doubleTapHint,
+                            subtitle = "Record or pick a video with music, filters, and Duet/Stitch.",
                             actionLabel = strings.uploadReel,
-                            onAction = { showUploadDialog = true }
+                            onAction = { studioStep = ReelStudioStep.Camera() }
                         )
                     }
                 } else {
                     val pagerState = rememberPagerState(pageCount = { videos.size })
+                    var pausedReelId by remember { mutableStateOf<String?>(null) }
+
+                    // Sync background music track strictly for currently active reel when playing
+                    val activeReel = videos.getOrNull(pagerState.currentPage)
+                    val activeTrack = ReelMusicCatalog.byId(activeReel?.musicId)
+                    val activeIsPlaying = activeReel != null &&
+                        studioStep == null &&
+                        activeCommentVideoId == null &&
+                        duetSheetTargetReel == null &&
+                        pausedReelId != activeReel.id &&
+                        autoPlayVideos
+
+                    LaunchedEffect(activeReel?.id, activeTrack?.rawResId, activeIsPlaying, isFeedMuted) {
+                        feedMusicPlayer.sync(
+                            rawResId = activeTrack?.rawResId,
+                            shouldPlay = activeIsPlaying,
+                            muted = isFeedMuted
+                        )
+                    }
+
                     VerticalPager(
                         state = pagerState,
                         modifier = Modifier.fillMaxSize()
                     ) { page ->
                         val reel = videos[page]
+                        val isCurrentPage = pagerState.currentPage == page && studioStep == null
                         val isLiked = reel.id in likedVideoIds
                         val isFollowing = reel.authorId in followingIds
+                        val isPausedByUser = pausedReelId == reel.id
+                        val shouldPlayThisPage = isCurrentPage && autoPlayVideos && !isPausedByUser
                         var showHeartBurst by remember(reel.id) { mutableStateOf(false) }
-                        var isPlaying by remember(reel.id, autoPlayVideos) { mutableStateOf(autoPlayVideos) }
+                        var showPlayPausePulse by remember(reel.id) { mutableStateOf(false) }
+                        var captionExpanded by remember(reel.id) { mutableStateOf(false) }
 
                         LaunchedEffect(showHeartBurst) {
                             if (showHeartBurst) {
@@ -134,81 +222,97 @@ fun VideoFeedScreen(
                             }
                         }
 
-                        val bgGradient = when (reel.accentTheme) {
-                            "neon_cyan" -> listOf(Color(0xFF0A192F), Color(0xFF0E7490), Color(0xFF2563EB))
-                            "sunset_fire" -> listOf(Color(0xFF2D0A1B), Color(0xFF9F1239), Color(0xFF7C3AED))
-                            "emerald_pulse" -> listOf(Color(0xFF052E16), Color(0xFF047857), Color(0xFF2563EB))
-                            else -> listOf(Color(0xFF140B2D), Color(0xFF5B21B6), Color(0xFF1D4ED8))
+                        LaunchedEffect(showPlayPausePulse) {
+                            if (showPlayPausePulse) {
+                                delay(750)
+                                showPlayPausePulse = false
+                            }
                         }
 
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Brush.verticalGradient(bgGradient))
-                                .pointerInput(reel.id, isLiked) {
+                                .pointerInput(reel.id, isLiked, isPausedByUser) {
                                     detectTapGestures(
-                                        onTap = { isPlaying = !isPlaying },
+                                        onTap = {
+                                            pausedReelId = if (pausedReelId == reel.id) null else reel.id
+                                            showPlayPausePulse = true
+                                        },
                                         onDoubleTap = {
                                             showHeartBurst = true
                                             if (!isLiked) onToggleLikeVideo(reel.id)
                                         }
                                     )
                                 }
-                                .padding(16.dp)
-                                .statusBarsPadding()
                         ) {
-                            Row(
+                            // Full-screen Media3 ExoPlayer (supports Normal, Duet side-by-side, Stitch 5s+yours, & Filter effects)
+                            ReelVideoPlayerBox(
+                                videoUrl = reel.videoUrl,
+                                sourceVideoUrl = reel.sourceVideoUrl,
+                                sourceAuthorName = reel.sourceAuthorName,
+                                reelMode = reel.reelMode,
+                                filter = ReelFilter.fromCode(reel.filterType),
+                                isPlaying = shouldPlayThisPage,
+                                isMuted = isFeedMuted,
+                                accentTheme = reel.accentTheme,
+                                modifier = Modifier.fillMaxSize()
+                            )
+
+                            // Bottom dark gradient scrim for crisp white TikTok captions
+                            Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .align(Alignment.TopCenter),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Surface(
-                                    color = Color.Black.copy(alpha = 0.4f),
-                                    shape = RoundedCornerShape(999.dp)
+                                    .fillMaxHeight(0.45f)
+                                    .align(Alignment.BottomCenter)
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))
+                                        )
+                                    )
+                            )
+
+                            // Center Title fallback for legacy reels with no videoUrl
+                            if (reel.videoUrl.isNullOrBlank()) {
+                                Column(
+                                    modifier = Modifier
+                                        .align(Alignment.Center)
+                                        .padding(horizontal = 32.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Text(
-                                        text = "${reel.category} • ${reel.durationLabel} • ${if (isPlaying) "Playing" else "Paused"}",
+                                        text = reel.title,
+                                        style = MaterialTheme.typography.headlineMedium,
                                         color = Color.White,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                        fontWeight = FontWeight.Bold
                                     )
                                 }
-                                Text(
-                                    text = strings.doubleTapHint,
-                                    color = Color.White.copy(alpha = 0.7f),
-                                    style = MaterialTheme.typography.labelSmall
-                                )
                             }
 
-                            Column(
-                                modifier = Modifier.align(Alignment.Center),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            // Play / Pause feedback icon when user taps or pauses
+                            AnimatedVisibility(
+                                visible = !shouldPlayThisPage || showPlayPausePulse,
+                                enter = scaleIn() + fadeIn(),
+                                exit = scaleOut() + fadeOut(),
+                                modifier = Modifier.align(Alignment.Center)
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(84.dp)
+                                        .size(72.dp)
                                         .clip(CircleShape)
-                                        .background(Color.White.copy(alpha = 0.14f)),
+                                        .background(Color.Black.copy(alpha = 0.45f)),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
-                                        imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                        contentDescription = reel.title,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(48.dp)
+                                        imageVector = if (shouldPlayThisPage) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                        contentDescription = if (shouldPlayThisPage) "Playing" else "Paused",
+                                        tint = Color.White.copy(alpha = 0.92f),
+                                        modifier = Modifier.size(42.dp)
                                     )
                                 }
-                                Text(
-                                    text = reel.title,
-                                    style = MaterialTheme.typography.headlineMedium,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold
-                                )
                             }
 
+                            // Double-tap heart burst animation
                             AnimatedVisibility(
                                 visible = showHeartBurst,
                                 enter = scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(),
@@ -219,18 +323,50 @@ fun VideoFeedScreen(
                                     imageVector = Icons.Filled.Favorite,
                                     contentDescription = null,
                                     tint = WeRose,
-                                    modifier = Modifier.size(110.dp)
+                                    modifier = Modifier.size(116.dp)
                                 )
                             }
 
+                            // Right-Side TikTok Action Rail: Avatar+Follow, Like, Comment, Duet, Share, Spinning Disc
                             Column(
                                 modifier = Modifier
                                     .align(Alignment.BottomEnd)
-                                    .padding(bottom = 24.dp),
+                                    .padding(end = 12.dp, bottom = 22.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(18.dp)
+                                verticalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
-                                WeAppAvatar(name = reel.authorName, size = 46.dp, highlightBorder = true)
+                                // Creator Avatar with quick Follow + / check badge
+                                Box(
+                                    modifier = Modifier.size(54.dp),
+                                    contentAlignment = Alignment.TopCenter
+                                ) {
+                                    WeAppAvatar(
+                                        name = reel.authorName,
+                                        size = 48.dp,
+                                        highlightBorder = true,
+                                        photoUrl = reel.authorPhotoUrl
+                                    )
+                                    if (reel.authorId != currentUser.userId) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomCenter)
+                                                .size(22.dp)
+                                                .clip(CircleShape)
+                                                .background(if (isFollowing) Color(0xFF10B981) else WeRose)
+                                                .border(1.5.dp, Color.White, CircleShape)
+                                                .testTag("video_avatar_follow_${reel.id}")
+                                                .clickable { onToggleFollow(reel.authorId, reel.authorName) },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isFollowing) Icons.Filled.Check else Icons.Filled.Add,
+                                                contentDescription = if (isFollowing) strings.following else strings.follow,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+                                    }
+                                }
 
                                 VideoActionButton(
                                     icon = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
@@ -253,6 +389,16 @@ fun VideoFeedScreen(
                                 )
 
                                 VideoActionButton(
+                                    icon = Icons.Filled.Splitscreen,
+                                    tint = Color.White,
+                                    count = "Duet",
+                                    label = "Duet or Stitch",
+                                    isLoading = false,
+                                    testTag = "video_duet_${reel.id}",
+                                    onClick = { duetSheetTargetReel = reel }
+                                )
+
+                                VideoActionButton(
                                     icon = Icons.Filled.Share,
                                     tint = Color.White,
                                     count = reel.sharesCount.toString(),
@@ -261,31 +407,70 @@ fun VideoFeedScreen(
                                     testTag = "video_share_${reel.id}",
                                     onClick = {
                                         onShareVideo(reel.id)
+                                        val shareBody = buildString {
+                                            append("Watch '${reel.title}' by @${reel.authorName} on WeApp!")
+                                            if (!reel.videoUrl.isNullOrBlank()) {
+                                                append("\n${reel.videoUrl}")
+                                            }
+                                        }
                                         val intent = Intent(Intent.ACTION_SEND).apply {
                                             type = "text/plain"
-                                            putExtra(Intent.EXTRA_TEXT, "Watch '${reel.title}' by ${reel.authorName} on WeApp!")
+                                            putExtra(Intent.EXTRA_TEXT, shareBody)
                                         }
                                         runCatching { context.startActivity(Intent.createChooser(intent, strings.share)) }
                                     }
                                 )
+
+                                SpinningMusicDisc(
+                                    isSpinning = shouldPlayThisPage,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                )
                             }
 
+                            // Bottom-Left TikTok Info Overlay: Mode badge, @username + Follow, Caption, Music Name
                             Column(
                                 modifier = Modifier
                                     .align(Alignment.BottomStart)
-                                    .fillMaxWidth(0.75f)
-                                    .padding(bottom = 24.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    .fillMaxWidth(0.76f)
+                                    .padding(start = 16.dp, bottom = 22.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                if (reel.reelMode == "duet" || reel.reelMode == "stitch") {
+                                    Surface(
+                                        color = Color.Black.copy(alpha = 0.55f),
+                                        shape = RoundedCornerShape(999.dp),
+                                        border = BorderStroke(1.dp, WeCyan.copy(alpha = 0.6f))
+                                    ) {
+                                        Text(
+                                            text = if (reel.reelMode == "duet") {
+                                                "Duet with @${reel.sourceAuthorName.ifBlank { "creator" }}"
+                                            } else {
+                                                "Stitched with @${reel.sourceAuthorName.ifBlank { "creator" }}"
+                                            },
+                                            color = WeCyan,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
+                                    WeAppAvatar(
+                                        name = reel.authorName,
+                                        size = 30.dp,
+                                        photoUrl = reel.authorPhotoUrl
+                                    )
                                     Text(
                                         text = "@${reel.authorName}",
                                         style = MaterialTheme.typography.titleMedium,
                                         color = Color.White,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     if (reel.authorId != currentUser.userId) {
                                         WeAppOutlinedButton(
@@ -294,7 +479,7 @@ fun VideoFeedScreen(
                                             spinnerColor = Color.White,
                                             shape = RoundedCornerShape(999.dp),
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.7f))
+                                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.75f))
                                         ) {
                                             Text(
                                                 text = if (isFollowing) strings.following else strings.follow,
@@ -304,16 +489,37 @@ fun VideoFeedScreen(
                                         }
                                     }
                                 }
+
+                                val displayCaption = reel.caption.ifBlank { reel.title }
                                 Text(
-                                    text = reel.caption.ifBlank { reel.title },
+                                    text = displayCaption,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = Color.White.copy(alpha = 0.9f)
+                                    color = Color.White.copy(alpha = 0.94f),
+                                    maxLines = if (captionExpanded) 8 else 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.clickable { captionExpanded = !captionExpanded }
                                 )
-                                Text(
-                                    text = "${reel.authorCountryFlag} ${reel.authorCity} • ${GlobalFormatters.formatRelativeTime(reel.createdAt)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = WeCyan
-                                )
+
+                                // Music Row at bottom like TikTok
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.MusicNote,
+                                        contentDescription = "Music",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = reel.musicName.ifBlank { "Original Sound - @${reel.authorName}" },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
@@ -321,43 +527,151 @@ fun VideoFeedScreen(
             }
         }
 
-        val (fabLoading, handleFabClick) = rememberButtonTapLoader(
-            isLoading = MainViewModel.ACTION_CREATE_VIDEO in loadingActions,
-            autoTapLoading = true,
-            onClick = { showUploadDialog = true }
-        )
-        FloatingActionButton(
-            onClick = handleFabClick,
-            containerColor = WePurple,
-            contentColor = Color.White,
+        // Top Bar: Reels Badge, Sound Mute Toggle, and Camera Create Button
+        Row(
             modifier = Modifier
-                .align(Alignment.TopEnd)
+                .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(top = 48.dp, end = 16.dp)
-                .testTag("upload_video_fab")
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            if (fabLoading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(22.dp),
+            Surface(
+                color = Color.Black.copy(alpha = 0.42f),
+                shape = RoundedCornerShape(999.dp)
+            ) {
+                Text(
+                    text = "Reels • For You",
                     color = Color.White,
-                    strokeWidth = 2.2.dp
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
                 )
-            } else {
-                Icon(Icons.Filled.VideoCall, contentDescription = strings.uploadReel)
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = { isFeedMuted = !isFeedMuted },
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .testTag("reels_mute_toggle_button")
+                ) {
+                    Icon(
+                        imageVector = if (isFeedMuted) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp,
+                        contentDescription = if (isFeedMuted) "Unmute Reels" else "Mute Reels",
+                        tint = Color.White
+                    )
+                }
+
+                val (fabLoading, handleCreateClick) = rememberButtonTapLoader(
+                    isLoading = MainViewModel.ACTION_CREATE_VIDEO in loadingActions,
+                    autoTapLoading = true,
+                    onClick = { studioStep = ReelStudioStep.Camera() }
+                )
+                FloatingActionButton(
+                    onClick = handleCreateClick,
+                    containerColor = WeRose,
+                    contentColor = Color.White,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("upload_video_fab")
+                ) {
+                    if (fabLoading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            color = Color.White,
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(Icons.Filled.VideoCall, contentDescription = strings.uploadReel)
+                    }
+                }
             }
         }
     }
 
-    if (showUploadDialog) {
-        UploadVideoDialog(
-            strings = strings,
-            isLoading = MainViewModel.ACTION_CREATE_VIDEO in loadingActions,
-            onDismiss = { showUploadDialog = false },
-            onUpload = { title, caption, category, duration, theme ->
-                onCreateVideo(title, caption, category, duration, theme)
-                showUploadDialog = false
-            }
+    if (duetSheetTargetReel != null) {
+        val target = duetSheetTargetReel!!
+        DuetStitchOptionSheet(
+            sourceReel = target,
+            onStartDuet = {
+                studioStep = ReelStudioStep.Camera(reelMode = "duet", sourceReel = target)
+            },
+            onStartStitch = {
+                studioStep = ReelStudioStep.Camera(reelMode = "stitch", sourceReel = target)
+            },
+            onDismiss = { duetSheetTargetReel = null }
         )
+    }
+
+    if (studioStep != null) {
+        Dialog(
+            onDismissRequest = { studioStep = null },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = Color.Black
+            ) {
+                when (val step = studioStep!!) {
+                    is ReelStudioStep.Camera -> {
+                        ReelCameraStudioScreen(
+                            reelMode = step.reelMode,
+                            sourceReel = step.sourceReel,
+                            onClose = { studioStep = null },
+                            onVideoReady = { uri, filter, music, _ ->
+                                studioStep = ReelStudioStep.Editor(
+                                    videoUri = uri,
+                                    reelMode = step.reelMode,
+                                    sourceReel = step.sourceReel,
+                                    filter = filter,
+                                    music = music
+                                )
+                            }
+                        )
+                    }
+
+                    is ReelStudioStep.Editor -> {
+                        ReelEditorPublishScreen(
+                            videoUri = step.videoUri,
+                            reelMode = step.reelMode,
+                            sourceReel = step.sourceReel,
+                            initialFilter = step.filter,
+                            initialMusic = step.music,
+                            cloudinaryCloudName = cloudinaryCloudName,
+                            cloudinaryUploadPreset = cloudinaryUploadPreset,
+                            onSaveCloudinaryConfig = onSaveCloudinaryConfig,
+                            onBack = {
+                                studioStep = ReelStudioStep.Camera(
+                                    reelMode = step.reelMode,
+                                    sourceReel = step.sourceReel
+                                )
+                            },
+                            onPublishReel = { title, caption, cat, dur, theme, videoUrl, musicId, musicName, filterType, reelMode, srcId, srcUrl, srcAuthor, onDone ->
+                                onCreateVideo(
+                                    title, caption, cat, dur, theme, videoUrl,
+                                    musicId, musicName, filterType, reelMode,
+                                    srcId, srcUrl, srcAuthor
+                                ) { success ->
+                                    onDone(success)
+                                    if (success) {
+                                        studioStep = null
+                                    }
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
     }
 
     if (activeCommentVideoId != null) {
@@ -368,6 +682,43 @@ fun VideoFeedScreen(
             sendLabel = strings.send,
             onDismiss = { onOpenComments(null) },
             onSend = { text -> onAddComment(activeCommentVideoId, text) }
+        )
+    }
+}
+
+@Composable
+private fun SpinningMusicDisc(
+    isSpinning: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val infiniteTransition = rememberInfiniteTransition(label = "music_disc")
+    val rotation by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 4200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "disc_rotation"
+    )
+    Box(
+        modifier = modifier
+            .size(40.dp)
+            .rotate(if (isSpinning) rotation else 0f)
+            .clip(CircleShape)
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(WePurple, Color(0xFF1F2937), Color.Black)
+                )
+            )
+            .border(2.dp, Color.White.copy(alpha = 0.65f), CircleShape),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = Icons.Filled.MusicNote,
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier.size(18.dp)
         )
     }
 }
@@ -414,60 +765,4 @@ private fun VideoActionButton(
         Spacer(Modifier.height(2.dp))
         Text(text = count, color = Color.White, style = MaterialTheme.typography.labelMedium)
     }
-}
-
-@Composable
-private fun UploadVideoDialog(
-    strings: AppStrings,
-    isLoading: Boolean = false,
-    onDismiss: () -> Unit,
-    onUpload: (title: String, caption: String, category: String, duration: String, theme: String) -> Unit
-) {
-    var title by remember { mutableStateOf("") }
-    var caption by remember { mutableStateOf("") }
-    var category by remember { mutableStateOf("Trending") }
-    var theme by remember { mutableStateOf("purple_blue") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(strings.uploadReel) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it.take(120) },
-                    label = { Text("Reel Title") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = caption,
-                    onValueChange = { caption = it.take(400) },
-                    label = { Text("Caption") },
-                    maxLines = 3,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("Trending", "Comedy", "Gaming", "Music").forEach { cat ->
-                        FilterChip(selected = category == cat, onClick = { category = cat }, label = { Text(cat) })
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("purple_blue", "neon_cyan", "sunset_fire").forEach { t ->
-                        FilterChip(selected = theme == t, onClick = { theme = t }, label = { Text(t.substringBefore("_")) })
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            WeAppButton(
-                onClick = { if (title.isNotBlank()) onUpload(title, caption, category, "0:30", theme) },
-                enabled = title.isNotBlank(),
-                isLoading = isLoading
-            ) {
-                Text(strings.postBtn)
-            }
-        },
-        dismissButton = { WeAppTextButton(onClick = onDismiss) { Text("Cancel") } }
-    )
 }

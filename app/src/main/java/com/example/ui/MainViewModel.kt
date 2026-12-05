@@ -538,9 +538,50 @@ class MainViewModel(
         caption: String,
         category: String,
         durationLabel: String,
-        accentTheme: String
-    ) = launchMutation(ACTION_CREATE_VIDEO, "Reel uploaded! +15 Coins") { repo ->
-        repo.createVideoReel(title, caption, category, durationLabel, accentTheme)
+        accentTheme: String,
+        videoUrl: String? = null,
+        musicId: String = "",
+        musicName: String = "",
+        filterType: String = "normal",
+        reelMode: String = "normal",
+        sourceVideoId: String = "",
+        sourceVideoUrl: String = "",
+        sourceAuthorName: String = "",
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        if (ACTION_CREATE_VIDEO in _loadingActions.value) return
+        viewModelScope.launch {
+            beginAction(ACTION_CREATE_VIDEO)
+            try {
+                val res = repository.createVideoReel(
+                    title = title,
+                    caption = caption,
+                    category = category,
+                    durationLabel = durationLabel,
+                    accentTheme = accentTheme,
+                    videoUrl = videoUrl,
+                    musicId = musicId,
+                    musicName = musicName,
+                    filterType = filterType,
+                    reelMode = reelMode,
+                    sourceVideoId = sourceVideoId,
+                    sourceVideoUrl = sourceVideoUrl,
+                    sourceAuthorName = sourceAuthorName
+                )
+                res.fold(
+                    onSuccess = {
+                        _statusBanner.value = "Reel posted! +15 Coins"
+                        onDone(true)
+                    },
+                    onFailure = { error ->
+                        _statusBanner.value = error.localizedMessage ?: "Failed to post reel"
+                        onDone(false)
+                    }
+                )
+            } finally {
+                endAction(ACTION_CREATE_VIDEO)
+            }
+        }
     }
 
     fun toggleLikeVideo(videoId: String) {

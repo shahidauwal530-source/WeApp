@@ -5,7 +5,14 @@ import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okio.BufferedSink
 import java.io.DataOutputStream
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
@@ -442,6 +449,92 @@ object CloudinaryUploader {
                 Result.failure(IllegalStateException("Cloudinary did not return secure_url"))
             } else {
                 Result.success(secureUrl)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun uploadVideo(
+        context: Context,
+        videoUri: Uri,
+        cloudName: String,
+        uploadPreset: String,
+        onProgress: (Float) -> Unit = {}
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val cleanCloud = cloudName.trim()
+        val cleanPreset = uploadPreset.trim()
+        if (cleanCloud.isEmpty() || cleanPreset.isEmpty()) {
+            return@withContext Result.failure(
+                IllegalStateException("Enter your Cloudinary Cloud Name and Unsigned Upload Preset to upload Reels.")
+            )
+        }
+        try {
+            val mimeType = context.contentResolver.getType(videoUri) ?: "video/mp4"
+            val totalBytes: Long = if (videoUri.scheme == "file") {
+                File(videoUri.path ?: "").length()
+            } else {
+                context.contentResolver.openAssetFileDescriptor(videoUri, "r")?.use { it.length } ?: -1L
+            }
+
+            val streamingBody = object : RequestBody() {
+                override fun contentType() = mimeType.toMediaTypeOrNull()
+                override fun contentLength(): Long = totalBytes
+                override fun writeTo(sink: BufferedSink) {
+                    val input = if (videoUri.scheme == "file") {
+                        File(videoUri.path ?: "").inputStream()
+                    } else {
+                        context.contentResolver.openInputStream(videoUri)
+                            ?: throw IllegalStateException("Unable to read selected video")
+                    }
+                    input.use { stream ->
+                        val buffer = ByteArray(32 * 1024)
+                        var uploaded = 0L
+                        while (true) {
+                            val read = stream.read(buffer)
+                            if (read <= 0) break
+                            sink.write(buffer, 0, read)
+                            uploaded += read
+                            if (totalBytes > 0L) {
+                                onProgress((uploaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 0.99f))
+                            }
+                        }
+                    }
+                }
+            }
+
+            val requestBody = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("upload_preset", cleanPreset)
+                .addFormDataPart("resource_type", "video")
+                .addFormDataPart("file", "weapp_reel_${System.currentTimeMillis()}.mp4", streamingBody)
+                .build()
+
+            val client = OkHttpClient.Builder()
+                .connectTimeout(30, TimeUnit.SECONDS)
+                .writeTimeout(180, TimeUnit.SECONDS)
+                .readTimeout(90, TimeUnit.SECONDS)
+                .build()
+
+            val request = Request.Builder()
+                .url("https://api.cloudinary.com/v1_1/$cleanCloud/video/upload")
+                .post(requestBody)
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(
+                        IllegalStateException("Cloudinary video upload error (${response.code}): $body")
+                    )
+                }
+                val secureUrl = JSONObject(body).optString("secure_url", "")
+                if (secureUrl.isBlank()) {
+                    Result.failure(IllegalStateException("Cloudinary did not return secure_url"))
+                } else {
+                    onProgress(1f)
+                    Result.success(secureUrl)
+                }
             }
         } catch (e: Exception) {
             Result.failure(e)

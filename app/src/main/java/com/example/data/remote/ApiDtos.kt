@@ -353,7 +353,15 @@ data class CreateVideoRequest(
     val caption: String,
     val category: String,
     val durationLabel: String,
-    val accentTheme: String
+    val accentTheme: String,
+    val videoUrl: String? = null,
+    val musicId: String = "",
+    val musicName: String = "",
+    val filterType: String = "normal",
+    val reelMode: String = "normal",
+    val sourceVideoId: String = "",
+    val sourceVideoUrl: String = "",
+    val sourceAuthorName: String = ""
 )
 
 @Keep

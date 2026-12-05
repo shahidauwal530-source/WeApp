@@ -7,11 +7,31 @@ const { cleanString } = require('../middleware/sanitize');
 
 const router = express.Router();
 
+function sanitizeMediaUrl(raw, maxLen = 1000) {
+  const s = cleanString(raw, maxLen);
+  if (!s) return '';
+  if (/^https?:\/\//i.test(s)) return s;
+  return '';
+}
+
 // GET /api/videos
 router.get('/', requireDatabase, requireAuth, async (_req, res, next) => {
   try {
     const docs = await VideoReel.find({ visibility: 'public' }).sort({ createdAt: -1 }).limit(50).lean();
-    return res.json({ videos: docs.map((d) => serializeEntity(d)) });
+    const authorIds = [...new Set(docs.map((d) => d.authorId).filter(Boolean))];
+    const authors = authorIds.length
+      ? await User.find({ userId: { $in: authorIds } }).select('userId photoUrl').lean()
+      : [];
+    const photoMap = new Map(authors.map((u) => [u.userId, u.photoUrl || '']));
+    return res.json({
+      videos: docs.map((d) => {
+        const serialized = serializeEntity(d);
+        if (!serialized.authorPhotoUrl) {
+          serialized.authorPhotoUrl = photoMap.get(serialized.authorId) || '';
+        }
+        return serialized;
+      })
+    });
   } catch (err) {
     return next(err);
   }
@@ -20,18 +40,39 @@ router.get('/', requireDatabase, requireAuth, async (_req, res, next) => {
 // POST /api/videos
 router.post('/', requireDatabase, requireAuth, async (req, res, next) => {
   try {
-    const title = cleanString(req.body.title, 120);
-    if (!title) return res.status(400).json({ error: 'Reel title is required.' });
+    const caption = cleanString(req.body.caption, 400);
+    const rawTitle = cleanString(req.body.title, 120);
+    const videoUrl = sanitizeMediaUrl(req.body.videoUrl, 1000);
+    const title = rawTitle || (caption ? caption.slice(0, 80) : videoUrl ? 'WeApp Reel' : '');
+    if (!title) return res.status(400).json({ error: 'Reel caption or title is required.' });
+
+    const allowedFilters = new Set(['normal', 'beauty', 'bw', 'vintage', 'funny']);
+    const rawFilter = cleanString(req.body.filterType, 24, 'normal').toLowerCase();
+    const filterType = allowedFilters.has(rawFilter) ? rawFilter : 'normal';
+
+    const allowedModes = new Set(['normal', 'duet', 'stitch']);
+    const rawMode = cleanString(req.body.reelMode, 20, 'normal').toLowerCase();
+    const reelMode = allowedModes.has(rawMode) ? rawMode : 'normal';
+
     const doc = await VideoReel.create({
       authorId: req.userId,
       authorName: req.user.displayName || req.user.username,
+      authorPhotoUrl: req.user.photoUrl || '',
       authorCity: req.user.city || 'Global',
       authorCountryCode: req.user.countryCode || 'US',
       authorCountryFlag: req.user.countryFlag || '🇺🇸',
       title,
-      caption: cleanString(req.body.caption, 400),
+      caption,
       category: cleanString(req.body.category, 40, 'Trending') || 'Trending',
       durationLabel: cleanString(req.body.durationLabel, 15, '0:30') || '0:30',
+      videoUrl: videoUrl || null,
+      musicId: cleanString(req.body.musicId, 64, ''),
+      musicName: cleanString(req.body.musicName, 120, ''),
+      filterType,
+      reelMode,
+      sourceVideoId: cleanString(req.body.sourceVideoId, 64, ''),
+      sourceVideoUrl: sanitizeMediaUrl(req.body.sourceVideoUrl, 1000),
+      sourceAuthorName: cleanString(req.body.sourceAuthorName, 80, ''),
       accentTheme: cleanString(req.body.accentTheme, 30, 'purple_blue') || 'purple_blue',
       visibility: 'public'
     });
