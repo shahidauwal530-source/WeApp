@@ -31,6 +31,9 @@ import com.example.ui.components.WeAppTextButton
 import com.example.ui.components.WeSecondaryTopBar
 import com.example.ui.theme.*
 
+import com.example.ui.components.ProfileOptionsPinkSheet
+import com.example.ui.components.WeAppIconButton
+
 @Composable
 fun SearchScreen(
     currentUser: PrivateUser,
@@ -42,6 +45,7 @@ fun SearchScreen(
     onToggleFollow: (targetUserId: String, targetName: String) -> Unit,
     onStartChat: (peerId: String, peerName: String) -> Unit,
     onSetSafety: (targetUserId: String, targetName: String, listType: String) -> Unit,
+    onRemoveSafety: (targetUserId: String, targetName: String) -> Unit = { _, _ -> },
     onReportUser: (targetUserId: String, reason: String, details: String) -> Unit,
     onBack: () -> Unit
 ) {
@@ -49,11 +53,16 @@ fun SearchScreen(
     var query by remember { mutableStateOf("") }
     var selectedCountryCode by remember { mutableStateOf("ALL") }
     var cityFilter by remember { mutableStateOf("") }
+    var showBlockedInSearch by remember { mutableStateOf(false) }
     var inspectedUser by remember { mutableStateOf<PublicUser?>(null) }
     var reportingUser by remember { mutableStateOf<PublicUser?>(null) }
+    var showProfileOptionsFor by remember { mutableStateOf<PublicUser?>(null) }
 
     val blockedIds = remember(safetyList) {
         safetyList.filter { it.listType == "blocked" }.map { it.targetUserId }.toSet()
+    }
+    val mutedIds = remember(safetyList) {
+        safetyList.filter { it.listType == "muted" }.map { it.targetUserId }.toSet()
     }
 
     Column(
@@ -100,6 +109,16 @@ fun SearchScreen(
                         label = { Text("🌐 All Countries") }
                     )
                 }
+                if (blockedIds.isNotEmpty()) {
+                    item {
+                        FilterChip(
+                            selected = showBlockedInSearch,
+                            onClick = { showBlockedInSearch = !showBlockedInSearch },
+                            label = { Text("🚫 Blocked (${blockedIds.size})") },
+                            modifier = Modifier.testTag("search_show_blocked_chip")
+                        )
+                    }
+                }
                 items(GlobalCountries.all, key = { it.code }) { c ->
                     FilterChip(
                         selected = selectedCountryCode == c.code,
@@ -118,11 +137,11 @@ fun SearchScreen(
                 WeAppEmptyState(Icons.Outlined.SearchOff, "Search Unavailable", publicUsersState.message)
             }
             is UiState.Success -> {
-                val results = remember(publicUsersState.data, query, selectedCountryCode, cityFilter, blockedIds, currentUser.userId) {
+                val results = remember(publicUsersState.data, query, selectedCountryCode, cityFilter, blockedIds, showBlockedInSearch, currentUser.userId) {
                     publicUsersState.data.filter { u ->
                         val isSelf = u.userId == currentUser.userId
-                        val notBlocked = u.userId !in blockedIds
-                        val searchable = isSelf || u.searchableByUsername
+                        val matchesBlockedFilter = if (showBlockedInSearch) u.userId in blockedIds else u.userId !in blockedIds
+                        val searchable = isSelf || u.searchableByUsername || showBlockedInSearch
                         val matchesQuery = query.isBlank() ||
                             u.displayName.contains(query, ignoreCase = true) ||
                             u.username.contains(query, ignoreCase = true)
@@ -130,7 +149,7 @@ fun SearchScreen(
                             u.countryCode.equals(selectedCountryCode, ignoreCase = true)
                         val matchesCity = cityFilter.isBlank() ||
                             u.city.contains(cityFilter.trim(), ignoreCase = true)
-                        notBlocked && searchable && matchesQuery && matchesCountry && matchesCity
+                        matchesBlockedFilter && searchable && matchesQuery && matchesCountry && matchesCity
                     }
                 }
 
@@ -209,11 +228,14 @@ fun SearchScreen(
     inspectedUser?.let { u ->
         val isSelf = u.userId == currentUser.userId
         val isFollowing = u.userId in followingIds
+        val isBlocked = u.userId in blockedIds
+        val isMuted = u.userId in mutedIds
+        val targetDisplayName = u.displayName.ifBlank { u.username }
         val canFollow = when (u.privacyFollow) {
             "Friends of Friends" -> isFollowing || u.followersCount > 0
             else -> true
         }
-        val canMessage = when (u.privacyMessage) {
+        val canMessage = !isBlocked && when (u.privacyMessage) {
             "No One" -> false
             "Friends" -> isFollowing
             else -> true
@@ -222,11 +244,29 @@ fun SearchScreen(
         AlertDialog(
             onDismissRequest = { inspectedUser = null },
             title = {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    WeAppAvatar(name = u.displayName.ifBlank { u.username }, size = 44.dp, photoUrl = u.photoUrl)
-                    Column {
-                        Text(u.displayName.ifBlank { u.username }, style = MaterialTheme.typography.titleMedium)
-                        Text("@${u.username} • ${u.countryFlag} ${u.city}", style = MaterialTheme.typography.labelSmall)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        WeAppAvatar(name = targetDisplayName, size = 44.dp, photoUrl = u.photoUrl)
+                        Column {
+                            Text(targetDisplayName, style = MaterialTheme.typography.titleMedium)
+                            Text("@${u.username} • ${u.countryFlag} ${u.city}", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    if (!isSelf) {
+                        WeAppIconButton(
+                            onClick = { showProfileOptionsFor = u },
+                            modifier = Modifier.testTag("search_user_profile_options_${u.userId}")
+                        ) {
+                            Icon(Icons.Filled.MoreVert, contentDescription = "Profile Options", tint = WePink)
+                        }
                     }
                 }
             },
@@ -239,9 +279,9 @@ fun SearchScreen(
                     if (!isSelf) {
                         HorizontalDivider()
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (canFollow) {
+                            if (canFollow && !isBlocked) {
                                 WeAppButton(
-                                    onClick = { onToggleFollow(u.userId, u.displayName.ifBlank { u.username }) },
+                                    onClick = { onToggleFollow(u.userId, targetDisplayName) },
                                     isLoading = "follow_${u.userId}" in loadingActions,
                                     modifier = Modifier.weight(1f)
                                 ) {
@@ -252,7 +292,7 @@ fun SearchScreen(
                                 WeAppOutlinedButton(
                                     onClick = {
                                         inspectedUser = null
-                                        onStartChat(u.userId, u.displayName.ifBlank { u.username })
+                                        onStartChat(u.userId, targetDisplayName)
                                     },
                                     isLoading = "start_chat_${u.userId}" in loadingActions,
                                     modifier = Modifier.weight(1f)
@@ -260,44 +300,77 @@ fun SearchScreen(
                                     Text("Message")
                                 }
                             } else {
-                                Text("Messages restricted by user privacy", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    if (isBlocked) "User is blocked" else "Messages restricted by user privacy",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            WeAppTextButton(
-                                onClick = {
-                                    onSetSafety(u.userId, u.displayName.ifBlank { u.username }, "muted")
-                                    inspectedUser = null
-                                },
-                                isLoading = "safety_${u.userId}" in loadingActions
-                            ) { Text("Mute") }
-                            WeAppTextButton(
-                                onClick = {
-                                    onSetSafety(u.userId, u.displayName.ifBlank { u.username }, "restricted")
-                                    inspectedUser = null
-                                },
-                                isLoading = "safety_${u.userId}" in loadingActions
-                            ) { Text("Restrict") }
-                            WeAppTextButton(
-                                onClick = {
-                                    onSetSafety(u.userId, u.displayName.ifBlank { u.username }, "blocked")
-                                    inspectedUser = null
-                                },
-                                isLoading = "safety_${u.userId}" in loadingActions
-                            ) { Text("Block", color = WeRose) }
-                            WeAppTextButton(
-                                onClick = {
-                                    reportingUser = u
-                                    inspectedUser = null
-                                },
-                                isLoading = "report_${u.userId}" in loadingActions
-                            ) { Text("Report", color = WeRose) }
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = WePink.copy(alpha = 0.10f),
+                            border = BorderStroke(1.dp, WePink.copy(alpha = 0.28f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable { showProfileOptionsFor = u }
+                                .testTag("search_open_pink_profile_options")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(Icons.Filled.Shield, contentDescription = null, tint = WePink, modifier = Modifier.size(18.dp))
+                                    Text(
+                                        text = if (isBlocked) "Unblock / Profile Options" else "Block, Mute or Report User",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = WePink,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = WePink)
+                            }
                         }
                     }
                 }
             },
             confirmButton = {
                 WeAppTextButton(onClick = { inspectedUser = null }) { Text("Close") }
+            }
+        )
+    }
+
+    showProfileOptionsFor?.let { u ->
+        val isBlocked = u.userId in blockedIds
+        val isMuted = u.userId in mutedIds
+        val targetDisplayName = u.displayName.ifBlank { u.username }
+        ProfileOptionsPinkSheet(
+            targetName = targetDisplayName,
+            isBlocked = isBlocked,
+            isMuted = isMuted,
+            onDismiss = { showProfileOptionsFor = null },
+            onBlock = {
+                onSetSafety(u.userId, targetDisplayName, "blocked")
+                inspectedUser = null
+            },
+            onUnblock = {
+                onRemoveSafety(u.userId, targetDisplayName)
+                inspectedUser = null
+            },
+            onMuteToggle = {
+                if (isMuted) onRemoveSafety(u.userId, targetDisplayName)
+                else onSetSafety(u.userId, targetDisplayName, "muted")
+                inspectedUser = null
+            },
+            onReport = {
+                reportingUser = u
+                inspectedUser = null
             }
         )
     }

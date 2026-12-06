@@ -44,6 +44,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.*
 import com.example.localization.AppStrings
 import com.example.media.ReelAudioLoopPlayer
@@ -86,8 +89,13 @@ fun VideoFeedScreen(
     followingIds: Set<String>,
     safetyList: List<SafetyListEntry>,
     autoPlayVideos: Boolean,
+    dataSaver: Boolean = false,
+    batterySaver: Boolean = false,
+    isOnWifi: Boolean = true,
+    isTabVisible: Boolean = true,
     activeCommentVideoId: String?,
     videoComments: List<Comment>,
+    likedCommentIds: Set<String> = emptySet(),
     strings: AppStrings,
     loadingActions: Set<String> = emptySet(),
     cloudinaryCloudName: String = "",
@@ -112,13 +120,28 @@ fun VideoFeedScreen(
     onToggleLikeVideo: (String) -> Unit,
     onOpenComments: (String?) -> Unit,
     onAddComment: (videoId: String, text: String) -> Unit,
+    onToggleLikeComment: (String) -> Unit = {},
+    onDeleteComment: (String) -> Unit = {},
+    onReportComment: (commentId: String, reason: String, details: String) -> Unit = { _, _, _ -> },
     onShareVideo: (String) -> Unit,
     onToggleFollow: (targetUserId: String, targetName: String) -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val reduceAnimations = LocalReduceAnimations.current
+    var isLifecycleResumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
     var studioStep by remember { mutableStateOf<ReelStudioStep?>(null) }
     var duetSheetTargetReel by remember { mutableStateOf<VideoReel?>(null) }
     var isFeedMuted by remember { mutableStateOf(false) }
+
+    val canAutoPlay = EfficiencyPolicy.canAutoPlayReels(
+        dataSaver = dataSaver,
+        batterySaver = batterySaver,
+        userAutoPlayPref = autoPlayVideos,
+        isOnWifi = isOnWifi
+    )
 
     val blockedOrMutedIds = remember(safetyList) {
         safetyList.filter { it.listType == "blocked" || it.listType == "muted" }
@@ -127,8 +150,22 @@ fun VideoFeedScreen(
     }
 
     val feedMusicPlayer = remember(context) { ReelAudioLoopPlayer(context) }
-    DisposableEffect(Unit) {
-        onDispose { feedMusicPlayer.release() }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isLifecycleResumed = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    isLifecycleResumed = false
+                    feedMusicPlayer.sync(null, shouldPlay = false)
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            feedMusicPlayer.release()
+        }
     }
 
     Box(
@@ -182,16 +219,26 @@ fun VideoFeedScreen(
                 } else {
                     val pagerState = rememberPagerState(pageCount = { videos.size })
                     var pausedReelId by remember { mutableStateOf<String?>(null) }
+                    var manualPlayReelId by remember { mutableStateOf<String?>(null) }
+
+                    LaunchedEffect(pagerState.currentPage) {
+                        manualPlayReelId = null
+                    }
 
                     // Sync background music track strictly for currently active reel when playing
                     val activeReel = videos.getOrNull(pagerState.currentPage)
                     val activeTrack = ReelMusicCatalog.byId(activeReel?.musicId)
-                    val activeIsPlaying = activeReel != null &&
+                    val activeAllowedByTapOrAuto = activeReel != null && if (canAutoPlay) {
+                        pausedReelId != activeReel.id
+                    } else {
+                        manualPlayReelId == activeReel.id
+                    }
+                    val activeIsPlaying = activeAllowedByTapOrAuto &&
+                        isLifecycleResumed &&
+                        isTabVisible &&
                         studioStep == null &&
                         activeCommentVideoId == null &&
-                        duetSheetTargetReel == null &&
-                        pausedReelId != activeReel.id &&
-                        autoPlayVideos
+                        duetSheetTargetReel == null
 
                     LaunchedEffect(activeReel?.id, activeTrack?.rawResId, activeIsPlaying, isFeedMuted) {
                         feedMusicPlayer.sync(
@@ -206,25 +253,34 @@ fun VideoFeedScreen(
                         modifier = Modifier.fillMaxSize()
                     ) { page ->
                         val reel = videos[page]
-                        val isCurrentPage = pagerState.currentPage == page && studioStep == null
+                        val isCurrentPage = pagerState.currentPage == page &&
+                            isTabVisible &&
+                            isLifecycleResumed &&
+                            studioStep == null
                         val isLiked = reel.id in likedVideoIds
                         val isFollowing = reel.authorId in followingIds
-                        val isPausedByUser = pausedReelId == reel.id
-                        val shouldPlayThisPage = isCurrentPage && autoPlayVideos && !isPausedByUser
+                        val shouldPlayThisPage = isCurrentPage && if (canAutoPlay) {
+                            pausedReelId != reel.id
+                        } else {
+                            manualPlayReelId == reel.id
+                        }
+                        val optimizedVideoUrl = remember(reel.videoUrl, dataSaver, batterySaver) {
+                            reel.videoUrl?.let { CloudinaryUrlOptimizer.optimizeVideoUrl(it, dataSaver, batterySaver) }
+                        }
                         var showHeartBurst by remember(reel.id) { mutableStateOf(false) }
                         var showPlayPausePulse by remember(reel.id) { mutableStateOf(false) }
                         var captionExpanded by remember(reel.id) { mutableStateOf(false) }
 
                         LaunchedEffect(showHeartBurst) {
                             if (showHeartBurst) {
-                                delay(650)
+                                delay(if (reduceAnimations) 200 else 650)
                                 showHeartBurst = false
                             }
                         }
 
                         LaunchedEffect(showPlayPausePulse) {
                             if (showPlayPausePulse) {
-                                delay(750)
+                                delay(if (reduceAnimations) 200 else 750)
                                 showPlayPausePulse = false
                             }
                         }
@@ -232,10 +288,14 @@ fun VideoFeedScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .pointerInput(reel.id, isLiked, isPausedByUser) {
+                                .pointerInput(reel.id, isLiked, canAutoPlay, shouldPlayThisPage) {
                                     detectTapGestures(
                                         onTap = {
-                                            pausedReelId = if (pausedReelId == reel.id) null else reel.id
+                                            if (canAutoPlay) {
+                                                pausedReelId = if (pausedReelId == reel.id) null else reel.id
+                                            } else {
+                                                manualPlayReelId = if (manualPlayReelId == reel.id) null else reel.id
+                                            }
                                             showPlayPausePulse = true
                                         },
                                         onDoubleTap = {
@@ -247,13 +307,14 @@ fun VideoFeedScreen(
                         ) {
                             // Full-screen Media3 ExoPlayer (supports Normal, Duet side-by-side, Stitch 5s+yours, & Filter effects)
                             ReelVideoPlayerBox(
-                                videoUrl = reel.videoUrl,
+                                videoUrl = optimizedVideoUrl,
                                 sourceVideoUrl = reel.sourceVideoUrl,
                                 sourceAuthorName = reel.sourceAuthorName,
                                 reelMode = reel.reelMode,
                                 filter = ReelFilter.fromCode(reel.filterType),
                                 isPlaying = shouldPlayThisPage,
                                 isMuted = isFeedMuted,
+                                allowAutoPreload = canAutoPlay,
                                 accentTheme = reel.accentTheme,
                                 modifier = Modifier.fillMaxSize()
                             )
@@ -289,34 +350,58 @@ fun VideoFeedScreen(
                                 }
                             }
 
-                            // Play / Pause feedback icon when user taps or pauses
-                            AnimatedVisibility(
-                                visible = !shouldPlayThisPage || showPlayPausePulse,
-                                enter = scaleIn() + fadeIn(),
-                                exit = scaleOut() + fadeOut(),
-                                modifier = Modifier.align(Alignment.Center)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(72.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.Black.copy(alpha = 0.45f)),
-                                    contentAlignment = Alignment.Center
+                            // Play / Pause feedback icon when user taps or auto-play is disabled on mobile data/saver
+                            if (!shouldPlayThisPage || showPlayPausePulse) {
+                                Column(
+                                    modifier = Modifier.align(Alignment.Center),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = if (shouldPlayThisPage) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                        contentDescription = if (shouldPlayThisPage) "Playing" else "Paused",
-                                        tint = Color.White.copy(alpha = 0.92f),
-                                        modifier = Modifier.size(42.dp)
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(72.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.Black.copy(alpha = 0.55f))
+                                            .testTag("reel_play_pause_indicator_${reel.id}"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = if (shouldPlayThisPage) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                            contentDescription = if (shouldPlayThisPage) "Playing" else "Tap to play Reel",
+                                            tint = Color.White.copy(alpha = 0.94f),
+                                            modifier = Modifier.size(42.dp)
+                                        )
+                                    }
+                                    if (!shouldPlayThisPage && !canAutoPlay && !reel.videoUrl.isNullOrBlank()) {
+                                        val hintLabel = when {
+                                            dataSaver && batterySaver -> "Data & Battery Saver • Tap to play"
+                                            dataSaver -> "Data Saver • Tap to play"
+                                            batterySaver -> "Battery Saver • Tap to play"
+                                            !isOnWifi -> "Mobile Data • Tap to play"
+                                            else -> "Auto-Play Off • Tap to play"
+                                        }
+                                        Surface(
+                                            color = Color.Black.copy(alpha = 0.7f),
+                                            shape = RoundedCornerShape(999.dp),
+                                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))
+                                        ) {
+                                            Text(
+                                                text = hintLabel,
+                                                color = Color.White,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
 
                             // Double-tap heart burst animation
                             AnimatedVisibility(
                                 visible = showHeartBurst,
-                                enter = scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(),
-                                exit = scaleOut() + fadeOut(),
+                                enter = if (reduceAnimations) fadeIn(tween(80)) else scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(),
+                                exit = if (reduceAnimations) fadeOut(tween(80)) else scaleOut() + fadeOut(),
                                 modifier = Modifier.align(Alignment.Center)
                             ) {
                                 Icon(
@@ -648,6 +733,8 @@ fun VideoFeedScreen(
                             initialMusic = step.music,
                             cloudinaryCloudName = cloudinaryCloudName,
                             cloudinaryUploadPreset = cloudinaryUploadPreset,
+                            dataSaver = dataSaver,
+                            batterySaver = batterySaver,
                             onSaveCloudinaryConfig = onSaveCloudinaryConfig,
                             onBack = {
                                 studioStep = ReelStudioStep.Camera(
@@ -675,13 +762,21 @@ fun VideoFeedScreen(
     }
 
     if (activeCommentVideoId != null) {
+        val targetVideo = ((videosState as? UiState.Success)?.data ?: emptyList())
+            .firstOrNull { it.id == activeCommentVideoId }
         CommentsBottomSheet(
             title = strings.commentsTitle,
             comments = videoComments,
             placeholder = strings.writeComment,
             sendLabel = strings.send,
+            currentUserId = currentUser.userId,
+            parentAuthorId = targetVideo?.authorId.orEmpty(),
+            likedCommentIds = likedCommentIds,
             onDismiss = { onOpenComments(null) },
-            onSend = { text -> onAddComment(activeCommentVideoId, text) }
+            onSend = { text -> onAddComment(activeCommentVideoId, text) },
+            onToggleLikeComment = onToggleLikeComment,
+            onDeleteComment = onDeleteComment,
+            onReportComment = onReportComment
         )
     }
 }
@@ -691,20 +786,26 @@ private fun SpinningMusicDisc(
     isSpinning: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "music_disc")
-    val rotation by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 4200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "disc_rotation"
-    )
+    val reduceAnimations = LocalReduceAnimations.current
+    val rotation = if (isSpinning && !reduceAnimations) {
+        val infiniteTransition = rememberInfiniteTransition(label = "music_disc")
+        val animated by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 4200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "disc_rotation"
+        )
+        animated
+    } else {
+        0f
+    }
     Box(
         modifier = modifier
             .size(40.dp)
-            .rotate(if (isSpinning) rotation else 0f)
+            .rotate(rotation)
             .clip(CircleShape)
             .background(
                 Brush.radialGradient(

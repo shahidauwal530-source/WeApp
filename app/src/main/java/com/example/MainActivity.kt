@@ -8,6 +8,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -20,17 +25,19 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.example.data.GlobalCountries
-import com.example.data.LocalAppPrefs
-import com.example.data.PrivateUser
-import com.example.data.UserPreferencesDataStore
-import com.example.data.WeAppRepository
+import coil.Coil
+import com.example.data.*
 import com.example.data.remote.ApiClient
+import com.example.data.remote.LogoutRequest
 import com.example.localization.stringsFor
+import com.example.notifications.FcmTokenRegistrar
 import com.example.permissions.WeAppPermissions
 import com.example.ui.MainViewModel
 import com.example.ui.UiState
@@ -42,8 +49,10 @@ import com.example.ui.screens.*
 import com.example.ui.theme.WeAppTheme
 import com.example.ui.theme.WePurple
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import retrofit2.HttpException
 
 private enum class AuthRoute {
@@ -62,10 +71,12 @@ private enum class SecondaryRoute {
     SEARCH,
     NOTIFICATIONS,
     EDIT_PROFILE,
+    SAVED_POSTS,
     PRIVACY_SETTINGS,
     BLOCKED_USERS,
     NOTIFICATION_SETTINGS,
-    SECURITY_SETTINGS
+    SECURITY_SETTINGS,
+    DATA_AND_BATTERY
 }
 
 private data class ActiveSession(
@@ -81,6 +92,7 @@ private data class PendingVerifySession(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        runCatching { Coil.setImageLoader(WeAppImageLoader.get(applicationContext)) }
         runCatching { enableEdgeToEdge() }
         setContent {
             WeAppRoot()
@@ -91,14 +103,35 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun WeAppRoot() {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val prefsStore = remember(context) { UserPreferencesDataStore(context) }
     val loadedPrefs by prefsStore.prefsFlow.collectAsStateWithLifecycle(initialValue = null)
     val localPrefs = loadedPrefs ?: LocalAppPrefs()
     val strings = remember(localPrefs.language) { stringsFor(localPrefs.language) }
+    val isOnWifi = rememberIsOnWifi()
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> AppEfficiencyState.setForeground(true)
+                Lifecycle.Event.ON_STOP -> AppEfficiencyState.setForeground(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(localPrefs.dataSaver, localPrefs.batterySaver) {
+        AppEfficiencyState.updateSaverFlags(localPrefs.dataSaver, localPrefs.batterySaver)
+    }
 
     LaunchedEffect(localPrefs.authToken) {
         ApiClient.configure(BuildConfig.WEAPP_API_BASE_URL, localPrefs.authToken)
+        if (localPrefs.authToken.isNotBlank()) {
+            FcmTokenRegistrar.registerIfFirebaseAvailable(context, prefsStore, scope)
+        }
     }
 
     var showSplash by remember { mutableStateOf(true) }
@@ -152,6 +185,7 @@ fun WeAppRoot() {
     }
 
     fun handleSignOut(errorMessage: String? = null) {
+        val hadSession = activeSession != null
         activeSession = null
         sessionUnlocked = true
         signInErrorMessage = errorMessage
@@ -160,8 +194,20 @@ fun WeAppRoot() {
         signUpPrefillEmailOrUser = ""
         signUpPrefillDisplayName = ""
         signUpPrefillPhone = ""
-        ApiClient.setAuthToken(null)
         scope.launch {
+            if (hadSession) {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        ApiClient.service().logout(
+                            LogoutRequest(
+                                deviceKey = ApiClient.currentDeviceKey(),
+                                allDevices = false
+                            )
+                        )
+                    }
+                }
+            }
+            ApiClient.setAuthToken(null)
             prefsStore.clearAuthSession()
         }
     }
@@ -183,31 +229,47 @@ fun WeAppRoot() {
         }
     }
 
-    WeAppTheme(
-        themeMode = localPrefs.themeMode,
-        fontSize = localPrefs.fontSize
+    val reduceAnimations = EfficiencyPolicy.shouldReduceAnimations(localPrefs.dataSaver, localPrefs.batterySaver)
+    val imageQualityMode = EfficiencyPolicy.imageQuality(localPrefs.dataSaver, localPrefs.batterySaver)
+    val autoDownloadEnabled = EfficiencyPolicy.canAutoDownload(localPrefs.dataSaver, localPrefs.batterySaver)
+
+    CompositionLocalProvider(
+        LocalImageQualityMode provides imageQualityMode,
+        LocalAutoDownloadEnabled provides autoDownloadEnabled
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            when {
-                showSplash || loadedPrefs == null -> {
-                    SplashScreen(
-                        strings = strings,
-                        onSplashFinished = { showSplash = false }
-                    )
-                }
-                !localPrefs.onboardingCompleted -> {
-                    OnboardingScreen(
-                        strings = strings,
-                        currentLanguage = localPrefs.language,
-                        onToggleLanguage = { lang -> scope.launch { prefsStore.setLanguage(lang) } },
-                        onFinishOnboarding = { scope.launch { prefsStore.setOnboardingCompleted(true) } }
-                    )
-                }
-                activeSession == null -> {
-                    AnimatedContent(
-                        targetState = authRoute,
-                        label = "auth_screen_route"
-                    ) { route ->
+        WeAppTheme(
+            themeMode = localPrefs.themeMode,
+            fontSize = localPrefs.fontSize,
+            reduceAnimations = reduceAnimations
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                when {
+                    showSplash || loadedPrefs == null -> {
+                        SplashScreen(
+                            strings = strings,
+                            onSplashFinished = { showSplash = false }
+                        )
+                    }
+                    !localPrefs.onboardingCompleted -> {
+                        OnboardingScreen(
+                            strings = strings,
+                            currentLanguage = localPrefs.language,
+                            onToggleLanguage = { lang -> scope.launch { prefsStore.setLanguage(lang) } },
+                            onFinishOnboarding = { scope.launch { prefsStore.setOnboardingCompleted(true) } }
+                        )
+                    }
+                    activeSession == null -> {
+                        AnimatedContent(
+                            targetState = authRoute,
+                            transitionSpec = {
+                                if (reduceAnimations) {
+                                    EnterTransition.None togetherWith ExitTransition.None
+                                } else {
+                                    fadeIn() togetherWith fadeOut()
+                                }
+                            },
+                            label = "auth_screen_route"
+                        ) { route ->
                         when (route) {
                             AuthRoute.SIGN_IN -> SignInScreen(
                                 strings = strings,
@@ -323,18 +385,20 @@ fun WeAppRoot() {
                         }
                     }
                 }
-                else -> {
-                    val session = activeSession!!
-                    key(session.userId) {
-                        AuthenticatedWeApp(
-                            userId = session.userId,
-                            initialUser = session.initialUser,
-                            sessionUnlocked = sessionUnlocked,
-                            onUnlockSession = { sessionUnlocked = true },
-                            localPrefs = localPrefs,
-                            prefsStore = prefsStore,
-                            onSignOut = { handleSignOut() }
-                        )
+                    else -> {
+                        val session = activeSession!!
+                        key(session.userId) {
+                            AuthenticatedWeApp(
+                                userId = session.userId,
+                                initialUser = session.initialUser,
+                                sessionUnlocked = sessionUnlocked,
+                                onUnlockSession = { sessionUnlocked = true },
+                                localPrefs = localPrefs,
+                                prefsStore = prefsStore,
+                                isOnWifi = isOnWifi,
+                                onSignOut = { handleSignOut() }
+                            )
+                        }
                     }
                 }
             }
@@ -350,6 +414,7 @@ private fun AuthenticatedWeApp(
     onUnlockSession: () -> Unit,
     localPrefs: LocalAppPrefs,
     prefsStore: UserPreferencesDataStore,
+    isOnWifi: Boolean,
     onSignOut: () -> Unit
 ) {
     val viewModel: MainViewModel = viewModel(
@@ -451,6 +516,7 @@ private fun AuthenticatedWeApp(
                         viewModel = viewModel,
                         localPrefs = localPrefs,
                         prefsStore = prefsStore,
+                        isOnWifi = isOnWifi,
                         isSubmitting = isSubmitting,
                         loadingActions = loadingActions,
                         snackbarHostState = snackbarHostState,
@@ -468,6 +534,7 @@ private fun MainWeAppScaffold(
     viewModel: MainViewModel,
     localPrefs: LocalAppPrefs,
     prefsStore: UserPreferencesDataStore,
+    isOnWifi: Boolean,
     isSubmitting: Boolean,
     loadingActions: Set<String>,
     snackbarHostState: SnackbarHostState,
@@ -511,8 +578,13 @@ private fun MainWeAppScaffold(
     val publicUsersState by viewModel.publicUsersState.collectAsStateWithLifecycle()
     val storiesState by viewModel.storiesState.collectAsStateWithLifecycle()
     val postsState by viewModel.postsState.collectAsStateWithLifecycle()
+    val hasMorePosts by viewModel.hasMorePosts.collectAsStateWithLifecycle()
+    val isLoadingMorePosts by viewModel.isLoadingMorePosts.collectAsStateWithLifecycle()
+    val savedPostsState by viewModel.savedPostsState.collectAsStateWithLifecycle()
     val feedFilter by viewModel.feedFilter.collectAsStateWithLifecycle()
     val likedPostIds by viewModel.likedPostIds.collectAsStateWithLifecycle()
+    val savedPostIds by viewModel.savedPostIds.collectAsStateWithLifecycle()
+    val likedCommentIds by viewModel.likedCommentIds.collectAsStateWithLifecycle()
     val hiddenPostIds by viewModel.hiddenPostIds.collectAsStateWithLifecycle()
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
     val safetyList by viewModel.safetyListState.collectAsStateWithLifecycle()
@@ -534,6 +606,7 @@ private fun MainWeAppScaffold(
     val activeLiveRoomId by viewModel.activeLiveRoomId.collectAsStateWithLifecycle()
     val activeLiveMessages by viewModel.activeLiveMessages.collectAsStateWithLifecycle()
     val walletTransactionsState by viewModel.walletTransactionsState.collectAsStateWithLifecycle()
+    val withdrawalsState by viewModel.withdrawalsState.collectAsStateWithLifecycle()
 
     val unreadNotificationsCount = remember(notificationsState) {
         ((notificationsState as? UiState.Success)?.data ?: emptyList()).count { !it.readFlag }
@@ -560,9 +633,13 @@ private fun MainWeAppScaffold(
                 SecondaryRoute.WALLET -> WalletScreen(
                     currentUser = profile,
                     transactionsState = walletTransactionsState,
+                    withdrawalsState = withdrawalsState,
                     strings = strings,
                     loadingActions = loadingActions,
                     onClaimDaily = { viewModel.claimDailyBonus() },
+                    onWithdrawCoins = { amountCoins, payoutMethod, destination, idempotencyKey, onDone ->
+                        viewModel.withdrawCoins(amountCoins, payoutMethod, destination, idempotencyKey, onDone)
+                    },
                     onBack = { secondaryRoute = SecondaryRoute.NONE }
                 )
                 SecondaryRoute.SEARCH -> SearchScreen(
@@ -584,6 +661,9 @@ private fun MainWeAppScaffold(
                     },
                     onSetSafety = { targetId, targetName, type ->
                         viewModel.setSafetyEntry(targetId, targetName, type)
+                    },
+                    onRemoveSafety = { targetId, targetName ->
+                        viewModel.removeSafetyEntry(targetId, targetName)
                     },
                     onReportUser = { targetId, reason, details ->
                         viewModel.submitReport("user", targetId, reason, details)
@@ -607,7 +687,7 @@ private fun MainWeAppScaffold(
                     onSaveCloudinaryConfig = { cloud, preset ->
                         scope.launch { prefsStore.setCloudinaryConfig(cloud, preset) }
                     },
-                    onSaveAccount = { displayName, username, email, phone, dob, gender, country, state, city, bio, website, work, education, relationshipStatus, photoUrl, coverPhotoUrl, emailVerified ->
+                    onSaveAccount = { displayName, username, email, phone, dob, gender, country, state, city, bio, website, work, education, relationshipStatus, photoUrl, coverPhotoUrl ->
                         viewModel.updateAccountDetails(
                             displayName = displayName,
                             username = username,
@@ -625,9 +705,50 @@ private fun MainWeAppScaffold(
                             relationshipStatus = relationshipStatus,
                             photoUrl = photoUrl,
                             coverPhotoUrl = coverPhotoUrl,
-                            emailVerified = emailVerified,
                             onDone = { secondaryRoute = SecondaryRoute.NONE }
                         )
+                    },
+                    onEmailVerified = { verifiedEmail, verificationProof ->
+                        viewModel.markEmailVerified(verifiedEmail, verificationProof)
+                    },
+                    onShowMessage = { viewModel.showMessage(it) },
+                    onBack = { secondaryRoute = SecondaryRoute.NONE }
+                )
+                SecondaryRoute.SAVED_POSTS -> SavedPostsScreen(
+                    currentUser = profile,
+                    savedPostsState = savedPostsState,
+                    likedPostIds = likedPostIds,
+                    savedPostIds = savedPostIds,
+                    followingIds = followingIds,
+                    chatsState = chatsState,
+                    publicUsersState = publicUsersState,
+                    activeCommentPostId = activeCommentPostId,
+                    postComments = postComments,
+                    likedCommentIds = likedCommentIds,
+                    strings = strings,
+                    loadingActions = loadingActions,
+                    onRefresh = { viewModel.refreshSavedPosts() },
+                    onToggleLike = { viewModel.toggleLikePost(it) },
+                    onToggleSave = { viewModel.toggleSavePost(it) },
+                    onEditPostCaption = { postId, caption, onDone ->
+                        viewModel.editPostCaption(postId, caption, onDone)
+                    },
+                    onDeletePost = { viewModel.deletePost(it) },
+                    onOpenComments = { viewModel.openPostComments(it) },
+                    onAddComment = { postId, text -> viewModel.addPostComment(postId, text) },
+                    onToggleLikeComment = { viewModel.toggleLikeComment(it) },
+                    onDeleteComment = { viewModel.deleteComment(it) },
+                    onReportComment = { commentId, reason, details ->
+                        viewModel.submitReport("comment", commentId, reason, details)
+                    },
+                    onSharePost = { viewModel.sharePost(it) },
+                    onSharePostToChat = { chatId, peerId, peerName, post, onDone ->
+                        viewModel.sharePostToChat(chatId, peerId, peerName, post, onDone)
+                    },
+                    onToggleFollow = { targetId, targetName -> viewModel.toggleFollow(targetId, targetName) },
+                    onHidePost = { viewModel.hidePost(it) },
+                    onReportPost = { postId, reason, details ->
+                        viewModel.submitReport("post", postId, reason, details)
                     },
                     onShowMessage = { viewModel.showMessage(it) },
                     onBack = { secondaryRoute = SecondaryRoute.NONE }
@@ -685,8 +806,8 @@ private fun MainWeAppScaffold(
                             onDone = onDone
                         )
                     },
-                    onEmailVerified = { verifiedEmail ->
-                        viewModel.markEmailVerified(verifiedEmail)
+                    onEmailVerified = { verifiedEmail, verificationProof ->
+                        viewModel.markEmailVerified(verifiedEmail, verificationProof)
                     },
                     onRevokeOtherSessions = { viewModel.revokeOtherSessions() },
                     onDownloadData = { onReady -> viewModel.exportUserData(onReady) },
@@ -708,24 +829,85 @@ private fun MainWeAppScaffold(
                     onOpenBlockedUsers = { secondaryRoute = SecondaryRoute.BLOCKED_USERS },
                     onOpenNotificationSettings = { secondaryRoute = SecondaryRoute.NOTIFICATION_SETTINGS },
                     onOpenSecuritySettings = { secondaryRoute = SecondaryRoute.SECURITY_SETTINGS },
-                    onUpdateAppearanceAndAds = { themeMode, fontSize, lang, dataSaver, autoPlay, fewerAds ->
+                    onOpenDataBatterySettings = { secondaryRoute = SecondaryRoute.DATA_AND_BATTERY },
+                    onUpdateAppearanceAndAds = { themeMode, fontSize, lang, dataSaver, batterySaver, autoPlay, fewerAds ->
                         scope.launch {
                             prefsStore.setThemeMode(themeMode)
                             prefsStore.setFontSize(fontSize)
                             prefsStore.setLanguage(lang)
                             prefsStore.setDataSaver(dataSaver)
+                            prefsStore.setBatterySaver(batterySaver)
                             prefsStore.setAutoPlayVideos(autoPlay)
                             prefsStore.setShowFewerAds(fewerAds)
                         }
-                        viewModel.syncAppearanceAndAds(themeMode, fontSize, lang, dataSaver, autoPlay, fewerAds)
+                        viewModel.syncAppearanceAndAds(
+                            themeMode = themeMode,
+                            fontSize = fontSize,
+                            language = lang,
+                            dataSaver = dataSaver,
+                            batterySaver = batterySaver,
+                            autoPlayVideos = autoPlay,
+                            showFewerAds = fewerAds
+                        )
                     },
                     onClearCache = {
-                        runCatching { context.cacheDir.deleteRecursively() }
+                        runCatching {
+                            WeAppImageLoader.clearCache(context)
+                            context.cacheDir.deleteRecursively()
+                        }
                         viewModel.showMessage("App cache cleared")
                     },
                     onOpenSubscription = { secondaryRoute = SecondaryRoute.SUBSCRIPTION },
                     onLogout = onSignOut,
                     onBack = { secondaryRoute = SecondaryRoute.NONE }
+                )
+                SecondaryRoute.DATA_AND_BATTERY -> DataAndBatterySettingsScreen(
+                    localPrefs = localPrefs,
+                    isOnWifi = isOnWifi,
+                    onToggleDataSaver = { enabled ->
+                        val nextAutoPlay = if (enabled) false else localPrefs.autoPlayVideos
+                        scope.launch {
+                            prefsStore.setDataSaver(enabled)
+                        }
+                        viewModel.syncAppearanceAndAds(
+                            themeMode = localPrefs.themeMode,
+                            fontSize = localPrefs.fontSize,
+                            language = localPrefs.language,
+                            dataSaver = enabled,
+                            batterySaver = localPrefs.batterySaver,
+                            autoPlayVideos = nextAutoPlay,
+                            showFewerAds = localPrefs.showFewerAds
+                        )
+                    },
+                    onToggleBatterySaver = { enabled ->
+                        val nextAutoPlay = if (enabled) false else localPrefs.autoPlayVideos
+                        scope.launch {
+                            prefsStore.setBatterySaver(enabled)
+                        }
+                        viewModel.syncAppearanceAndAds(
+                            themeMode = localPrefs.themeMode,
+                            fontSize = localPrefs.fontSize,
+                            language = localPrefs.language,
+                            dataSaver = localPrefs.dataSaver,
+                            batterySaver = enabled,
+                            autoPlayVideos = nextAutoPlay,
+                            showFewerAds = localPrefs.showFewerAds
+                        )
+                    },
+                    onSwitchToAmoledDark = {
+                        scope.launch { prefsStore.setThemeMode("dark") }
+                        viewModel.syncAppearanceAndAds(
+                            themeMode = "dark",
+                            fontSize = localPrefs.fontSize,
+                            language = localPrefs.language,
+                            dataSaver = localPrefs.dataSaver,
+                            batterySaver = localPrefs.batterySaver,
+                            autoPlayVideos = localPrefs.autoPlayVideos,
+                            showFewerAds = localPrefs.showFewerAds
+                        )
+                        viewModel.showMessage("AMOLED True Black Dark Mode enabled")
+                    },
+                    onBack = { secondaryRoute = SecondaryRoute.SETTINGS }
                 )
                 SecondaryRoute.MARKETPLACE -> MarketplaceScreen(
                     currentUser = profile,
@@ -772,7 +954,7 @@ private fun MainWeAppScaffold(
                     countryCode = profile.countryCode,
                     strings = strings,
                     loadingActions = loadingActions,
-                    onSelectPlan = { viewModel.upgradePlan(it) },
+                    onSelectPlan = { plan, ref -> viewModel.upgradePlan(plan, ref) },
                     onBack = { secondaryRoute = SecondaryRoute.NONE }
                 )
                 SecondaryRoute.NONE -> {
@@ -783,33 +965,66 @@ private fun MainWeAppScaffold(
                             postsState = postsState,
                             feedFilter = feedFilter,
                             likedPostIds = likedPostIds,
+                            savedPostIds = savedPostIds,
+                            likedCommentIds = likedCommentIds,
                             hiddenPostIds = hiddenPostIds,
                             followingIds = followingIds,
                             safetyList = safetyList,
+                            publicUsersState = publicUsersState,
+                            chatsState = chatsState,
                             unreadNotificationsCount = unreadNotificationsCount,
                             showFewerAds = localPrefs.showFewerAds,
                             activeCommentPostId = activeCommentPostId,
                             postComments = postComments,
                             strings = strings,
                             loadingActions = loadingActions,
+                            hasMorePosts = hasMorePosts,
+                            isLoadingMorePosts = isLoadingMorePosts,
+                            onLoadMorePosts = { viewModel.loadMorePosts() },
+                            cloudinaryCloudName = localPrefs.cloudinaryCloudName,
+                            cloudinaryUploadPreset = localPrefs.cloudinaryUploadPreset,
                             onSelectFeedFilter = { viewModel.selectFeedFilter(it) },
                             onCreateStory = { caption, style -> viewModel.createStory(caption, style) },
                             onCreatePost = { content, category, mediaUrl, mediaType ->
                                 viewModel.createPost(content, category, mediaUrl, mediaType)
                             },
                             onToggleLike = { viewModel.toggleLikePost(it) },
+                            onToggleSavePost = { viewModel.toggleSavePost(it) },
+                            onEditPostCaption = { postId, caption, onDone ->
+                                viewModel.editPostCaption(postId, caption, onDone)
+                            },
+                            onDeletePost = { viewModel.deletePost(it) },
                             onOpenComments = { viewModel.openPostComments(it) },
                             onAddComment = { postId, text ->
                                 viewModel.addPostComment(postId, text)
                             },
+                            onToggleLikeComment = { viewModel.toggleLikeComment(it) },
+                            onDeleteComment = { viewModel.deleteComment(it) },
+                            onReportComment = { commentId, reason, details ->
+                                viewModel.submitReport("comment", commentId, reason, details)
+                            },
                             onSharePost = { viewModel.sharePost(it) },
+                            onSharePostToChat = { chatId, peerId, peerName, post, onDone ->
+                                viewModel.sharePostToChat(chatId, peerId, peerName, post, onDone)
+                            },
                             onToggleFollow = { targetId, targetName -> viewModel.toggleFollow(targetId, targetName) },
+                            onStartChatWith = { peerId, peerName ->
+                                viewModel.startChatWith(peerId, peerName) {
+                                    currentTab = MainTab.CHAT
+                                }
+                            },
                             onHidePost = { viewModel.hidePost(it) },
                             onMuteUser = { id, name -> viewModel.setSafetyEntry(id, name, "muted") },
+                            onUnmuteUser = { id, name -> viewModel.removeSafetyEntry(id, name) },
                             onBlockUser = { id, name -> viewModel.setSafetyEntry(id, name, "blocked") },
+                            onUnblockUser = { id, name -> viewModel.removeSafetyEntry(id, name) },
+                            onReportUser = { targetId, reason, details ->
+                                viewModel.submitReport("user", targetId, reason, details)
+                            },
                             onReportPost = { postId, reason, details ->
                                 viewModel.submitReport("post", postId, reason, details)
                             },
+                            onShowMessage = { viewModel.showMessage(it) },
                             onOpenSearch = { secondaryRoute = SecondaryRoute.SEARCH },
                             onOpenNotifications = { secondaryRoute = SecondaryRoute.NOTIFICATIONS },
                             onOpenLive = { secondaryRoute = SecondaryRoute.LIVE },
@@ -825,8 +1040,13 @@ private fun MainWeAppScaffold(
                             followingIds = followingIds,
                             safetyList = safetyList,
                             autoPlayVideos = localPrefs.autoPlayVideos,
+                            dataSaver = localPrefs.dataSaver,
+                            batterySaver = localPrefs.batterySaver,
+                            isOnWifi = isOnWifi,
+                            isTabVisible = currentTab == MainTab.VIDEO && secondaryRoute == SecondaryRoute.NONE,
                             activeCommentVideoId = activeCommentVideoId,
                             videoComments = videoComments,
+                            likedCommentIds = likedCommentIds,
                             strings = strings,
                             loadingActions = loadingActions,
                             cloudinaryCloudName = localPrefs.cloudinaryCloudName,
@@ -857,6 +1077,11 @@ private fun MainWeAppScaffold(
                             onAddComment = { videoId, text ->
                                 viewModel.addVideoComment(videoId, text)
                             },
+                            onToggleLikeComment = { viewModel.toggleLikeComment(it) },
+                            onDeleteComment = { viewModel.deleteComment(it) },
+                            onReportComment = { commentId, reason, details ->
+                                viewModel.submitReport("comment", commentId, reason, details)
+                            },
                             onShareVideo = { viewModel.shareVideo(it) },
                             onToggleFollow = { targetId, targetName -> viewModel.toggleFollow(targetId, targetName) }
                         )
@@ -880,6 +1105,7 @@ private fun MainWeAppScaffold(
                             currentUser = profile,
                             chatsState = chatsState,
                             publicUsersState = publicUsersState,
+                            safetyList = safetyList,
                             activeChatId = activeChatId,
                             activeMessages = activeChatMessages,
                             strings = strings,
@@ -894,24 +1120,61 @@ private fun MainWeAppScaffold(
                             onCreateGroupChat = { groupName, participantIds ->
                                 viewModel.createGroupChat(groupName, participantIds) {}
                             },
-                            onSendMessage = { chatId, _, text ->
+                            onSendMessage = { chatId, _, text, replyId, replySender, replyText ->
                                 viewModel.sendChatMessage(
                                     chatId = chatId,
-                                    text = text
+                                    text = text,
+                                    replyToMessageId = replyId,
+                                    replyToSenderName = replySender,
+                                    replyToText = replyText
                                 )
                             },
+                            onToggleStarMessage = { chatId, msgId, starred ->
+                                viewModel.toggleStarChatMessage(chatId, msgId, starred)
+                            },
+                            onDeleteMessage = { chatId, msgId, everyone ->
+                                viewModel.deleteChatMessage(chatId, msgId, everyone)
+                            },
+                            onForwardMessage = { chatId, peerId, peerName, text, onDone ->
+                                viewModel.forwardChatMessage(chatId, peerId, peerName, text, onDone)
+                            },
+                            onSetSafety = { id, name, type -> viewModel.setSafetyEntry(id, name, type) },
+                            onRemoveSafety = { id, name -> viewModel.removeSafetyEntry(id, name) },
+                            onReportUser = { id, reason, details ->
+                                viewModel.submitReport("user", id, reason, details)
+                            },
+                            onShowMessage = { viewModel.showMessage(it) },
                             onSetTyping = { chatId, typing -> viewModel.setTyping(chatId, typing) }
                         )
                         MainTab.PROFILE -> ProfileScreen(
                             currentUser = profile,
                             postsState = postsState,
+                            savedPostIds = savedPostIds,
+                            chatsState = chatsState,
+                            publicUsersState = publicUsersState,
+                            loadingActions = loadingActions,
                             strings = strings,
                             onOpenEditProfile = { secondaryRoute = SecondaryRoute.EDIT_PROFILE },
+                            onOpenSavedPosts = {
+                                viewModel.refreshSavedPosts()
+                                secondaryRoute = SecondaryRoute.SAVED_POSTS
+                            },
                             onOpenWallet = { secondaryRoute = SecondaryRoute.WALLET },
                             onOpenMarketplace = { secondaryRoute = SecondaryRoute.MARKETPLACE },
                             onOpenLive = { secondaryRoute = SecondaryRoute.LIVE },
                             onOpenSubscription = { secondaryRoute = SecondaryRoute.SUBSCRIPTION },
-                            onOpenSettings = { secondaryRoute = SecondaryRoute.SETTINGS }
+                            onOpenSettings = { secondaryRoute = SecondaryRoute.SETTINGS },
+                            onToggleSavePost = { viewModel.toggleSavePost(it) },
+                            onEditPostCaption = { postId, caption, onDone ->
+                                viewModel.editPostCaption(postId, caption, onDone)
+                            },
+                            onDeletePost = { viewModel.deletePost(it) },
+                            onSharePost = { viewModel.sharePost(it) },
+                            onSharePostToChat = { chatId, peerId, peerName, post, onDone ->
+                                viewModel.sharePostToChat(chatId, peerId, peerName, post, onDone)
+                            },
+                            onHidePost = { viewModel.hidePost(it) },
+                            onShowMessage = { viewModel.showMessage(it) }
                         )
                     }
                 }

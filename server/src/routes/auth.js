@@ -11,8 +11,23 @@ const {
   toPrivateUser
 } = require('../models');
 const { requireDatabase } = require('../config/db');
-const { requireAuth, signAuthToken, verifyAuthToken } = require('../middleware/auth');
-const { cleanString, cleanBoolean } = require('../middleware/sanitize');
+const {
+  requireAuth,
+  signAuthToken,
+  signChallengeToken,
+  verifyChallengeToken,
+  verifyAuthTokenFull,
+  revokeJwtToken
+} = require('../middleware/auth');
+const { RevokedToken } = require('../models');
+const {
+  cleanString,
+  cleanBoolean,
+  sanitizeHttpsMediaUrl,
+  rejectSuspiciousPayload
+} = require('../middleware/sanitize');
+const { sendEmailOtpMessage } = require('../utils/emailSender');
+const { getClientIp, getDeviceKey, logSecurityEvent } = require('../utils/securityAudit');
 
 const router = express.Router();
 
@@ -26,12 +41,21 @@ const authLimiter = rateLimit({
 
 const EMAIL_REGEX = /^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
 const USERNAME_REGEX = /^[a-z0-9_]{3,30}$/;
-
 const E164_PHONE_REGEX = /^\+[1-9]\d{6,14}$/;
+const MAX_FAILED_LOGINS = 5;
+const LOCK_DURATION_MS = 15 * 60 * 1000;
 
 function isValidStrongPassword(pwd) {
   if (typeof pwd !== 'string' || pwd.length < 8 || pwd.length > 128) return false;
-  return /[A-Za-z]/.test(pwd) && /[0-9]/.test(pwd);
+  return /[A-Z]/.test(pwd) && /[0-9]/.test(pwd);
+}
+
+function maskEmail(email) {
+  const parts = String(email || '').split('@');
+  if (parts.length !== 2) return '***';
+  const local = parts[0];
+  const visible = local.length <= 2 ? local.slice(0, 1) : local.slice(0, 2);
+  return `${visible}***@${parts[1]}`;
 }
 
 function normalizePhone(rawPhone) {
@@ -85,12 +109,14 @@ async function verifyGoogleIdToken(idToken) {
     return { ok: false, error: 'Google OAuth client ID mismatch. Check GOOGLE_CLIENT_ID on the server.' };
   }
 
+  const safePhoto = sanitizeHttpsMediaUrl(String(payload.picture || ''), { allowDataImage: false, maxLen: 500 });
+
   return {
     ok: true,
     googleId: String(payload.sub),
     email: String(payload.email).toLowerCase(),
     displayName: cleanString(payload.name || payload.given_name || 'WeApp User', 50) || 'WeApp User',
-    photoUrl: cleanString(payload.picture || '', 500)
+    photoUrl: safePhoto
   };
 }
 
@@ -180,36 +206,8 @@ async function verifyFirebasePhoneIdToken(idToken) {
   return { ok: true, phone: verifiedPhone, uid: String(payload.sub) };
 }
 
-async function sendResendEmailOtp(toEmail, code, purpose, language) {
-  const apiKey = (process.env.RESEND_API_KEY || '').trim();
-  if (!apiKey || apiKey.startsWith('YOUR_') || apiKey.startsWith('MY_')) {
-    return { sent: false, reason: 'RESEND_API_KEY is not configured on the server.' };
-  }
-  const fromEmail = (process.env.RESEND_FROM_EMAIL || '').trim() || 'onboarding@resend.dev';
-  const subject = purpose === 'reset_password'
-    ? (language === 'ha' ? `Lambar Sake Saita Kalmar Sirri: ${code}` : `WeApp Password Reset Code: ${code}`)
-    : (language === 'ha' ? `Lambar Tabbatarwa ta WeApp: ${code}` : `Your WeApp Verification Code: ${code}`);
-
-  const resp = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify({
-      from: `WeApp Security <${fromEmail}>`,
-      to: [toEmail],
-      subject,
-      html: `<div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px;background:#ffffff;color:#0f172a;border:1px solid #e2e8f0;border-radius:16px;"><h2 style="color:#7C3AED;margin-top:0;">WeApp Security</h2><p>Your 6-digit verification code:</p><div style="font-size:32px;font-weight:bold;letter-spacing:8px;padding:16px;background:#f8fafc;border-radius:12px;text-align:center;color:#7C3AED;">${code}</div><p style="font-size:13px;color:#475569;margin-bottom:0;">Expires in 10 minutes. Never share this code with anyone.</p></div>`,
-      text: `Your WeApp verification code is ${code}. It expires in 10 minutes.`
-    })
-  });
-
-  if (!resp.ok) {
-    const errText = await resp.text().catch(() => '');
-    return { sent: false, reason: `Email delivery failed (${resp.status}). ${errText.slice(0, 120)}` };
-  }
-  return { sent: true };
+async function sendEmailOtp(toEmail, code, purpose, language) {
+  return sendEmailOtpMessage(toEmail, code, purpose, language);
 }
 
 // GET /api/auth/check-username/:username
@@ -231,6 +229,15 @@ router.get('/check-username/:username', requireDatabase, async (req, res, next) 
 // POST /api/auth/register
 router.post('/register', requireDatabase, authLimiter, async (req, res, next) => {
   try {
+    if (
+      await rejectSuspiciousPayload(req, res, {
+        fields: ['username', 'displayName', 'bio', 'state', 'city', 'email'],
+        routeName: 'auth/register'
+      })
+    ) {
+      return;
+    }
+
     const username = cleanString(req.body.username, 30).toLowerCase().replace(/^@/, '');
     const displayName = cleanString(req.body.displayName, 50);
     const email = cleanString(req.body.email, 120).toLowerCase();
@@ -245,11 +252,13 @@ router.post('/register', requireDatabase, authLimiter, async (req, res, next) =>
     const bio = cleanString(req.body.bio, 200);
     const dateOfBirth = cleanString(req.body.dateOfBirth, 30);
     const gender = cleanString(req.body.gender, 30, 'Prefer not to say');
-    const photoUrl = cleanString(req.body.photoUrl, 500);
+    const photoUrl = sanitizeHttpsMediaUrl(req.body.photoUrl, { allowDataImage: true, maxLen: 1500 });
     const themeMode = ['dark', 'light', 'system'].includes(req.body.themeMode) ? req.body.themeMode : 'light';
     const language = cleanString(req.body.language, 10, 'en');
     const passwordLockEnabled = cleanBoolean(req.body.passwordLockEnabled, false);
     const deviceName = cleanString(req.body.deviceName, 80, 'Android Device');
+    const deviceKey = cleanString(req.body.deviceKey, 80) || getDeviceKey(req) || deviceName;
+    const clientIp = getClientIp(req);
 
     if (!USERNAME_REGEX.test(username)) {
       return res.status(400).json({ error: 'Username must be 3-30 characters (letters, numbers, underscores).' });
@@ -264,7 +273,9 @@ router.post('/register', requireDatabase, authLimiter, async (req, res, next) =>
       return res.status(400).json({ error: 'Please enter a valid international phone number.' });
     }
     if (!isValidStrongPassword(password)) {
-      return res.status(400).json({ error: 'Password must be 8+ characters and contain letters and numbers.' });
+      return res.status(400).json({
+        error: 'Password must be at least 8 characters and include 1 capital letter and 1 number.'
+      });
     }
 
     const conflict = await User.findOne({
@@ -282,7 +293,7 @@ router.post('/register', requireDatabase, authLimiter, async (req, res, next) =>
     }
 
     const userId = `u_${crypto.randomBytes(12).toString('hex')}`;
-    const passwordHash = await bcrypt.hash(password, 10);
+    const passwordHash = await bcrypt.hash(password, 12);
 
     const createdUser = await User.create({
       userId,
@@ -311,6 +322,10 @@ router.post('/register', requireDatabase, authLimiter, async (req, res, next) =>
       passwordLockEnabled,
       passwordHash,
       passwordUpdatedAt: new Date(),
+      registrationIp: clientIp,
+      lastIp: clientIp,
+      lastDeviceKey: deviceKey,
+      tokenVersion: 0,
       accountStatus: 'active'
     });
 
@@ -320,7 +335,8 @@ router.post('/register', requireDatabase, authLimiter, async (req, res, next) =>
         userId,
         title: 'Welcome to WeApp Bonus',
         txType: 'earn',
-        amount: 100
+        amount: 100,
+        idempotencyKey: 'welcome_bonus'
       }),
       UserNotification.create({
         userId,
@@ -333,7 +349,7 @@ router.post('/register', requireDatabase, authLimiter, async (req, res, next) =>
       }),
       LoginSession.create({
         userId,
-        deviceKey: cleanString(req.body.deviceKey, 80) || deviceName,
+        deviceKey,
         deviceName,
         city,
         countryName,
@@ -341,7 +357,7 @@ router.post('/register', requireDatabase, authLimiter, async (req, res, next) =>
       })
     ]);
 
-    const token = signAuthToken(userId);
+    const token = signAuthToken(userId, 0);
     return res.status(201).json({ token, user: toPrivateUser(createdUser.toObject()) });
   } catch (err) {
     if (err && err.code === 11000) {
@@ -354,11 +370,21 @@ router.post('/register', requireDatabase, authLimiter, async (req, res, next) =>
 // POST /api/auth/login
 router.post('/login', requireDatabase, authLimiter, async (req, res, next) => {
   try {
+    if (
+      await rejectSuspiciousPayload(req, res, {
+        fields: ['identifier', 'phone'],
+        routeName: 'auth/login'
+      })
+    ) {
+      return;
+    }
+
     const identifier = cleanString(req.body.identifier, 120);
     const phone = cleanString(req.body.phone, 25);
     const password = typeof req.body.password === 'string' ? req.body.password : '';
     const deviceName = cleanString(req.body.deviceName, 80, 'Android Device');
-    const deviceKey = cleanString(req.body.deviceKey, 80) || deviceName;
+    const deviceKey = cleanString(req.body.deviceKey, 80) || getDeviceKey(req) || deviceName;
+    const clientIp = getClientIp(req);
 
     if (!password) {
       return res.status(400).json({ error: 'Please enter your password.' });
@@ -392,17 +418,105 @@ router.post('/login', requireDatabase, authLimiter, async (req, res, next) => {
 
     const user = await User.findOne(query);
     if (!user || user.accountStatus === 'deleted') {
+      await logSecurityEvent({
+        userId: 'anonymous',
+        action: 'LOGIN_UNKNOWN_USER',
+        severity: 'info',
+        req,
+        details: { identifierPreview: (identifier || phone).slice(0, 32) }
+      });
       return res.status(401).json({ error: 'Invalid credentials. Please check your details and try again.' });
+    }
+
+    if (user.loginLockedUntil && user.loginLockedUntil.getTime() > Date.now()) {
+      await logSecurityEvent({
+        userId: user.userId,
+        action: 'LOGIN_LOCKED_ATTEMPT',
+        severity: 'warn',
+        req,
+        details: { lockedUntil: user.loginLockedUntil.toISOString() }
+      });
+      return res.status(429).json({ error: 'Too many attempts, try again later' });
     }
 
     const valid = user.passwordHash ? await bcrypt.compare(password, user.passwordHash) : false;
     if (!valid) {
+      const expiredLockWindow = user.loginLockedUntil && user.loginLockedUntil.getTime() <= Date.now();
+      const currentFails = expiredLockWindow ? 0 : Number(user.failedLoginAttempts || 0);
+      const nextFails = currentFails + 1;
+
+      if (nextFails >= MAX_FAILED_LOGINS) {
+        user.failedLoginAttempts = nextFails;
+        user.loginLockedUntil = new Date(Date.now() + LOCK_DURATION_MS);
+        await user.save();
+        await logSecurityEvent({
+          userId: user.userId,
+          action: 'ACCOUNT_LOCKED_15M',
+          severity: 'critical',
+          req,
+          details: { failedAttempts: nextFails }
+        });
+        return res.status(429).json({ error: 'Too many attempts, try again later' });
+      }
+
+      user.failedLoginAttempts = nextFails;
+      user.loginLockedUntil = null;
+      await user.save();
+
+      await logSecurityEvent({
+        userId: user.userId,
+        action: 'LOGIN_FAILED_PASSWORD',
+        severity: 'warn',
+        req,
+        details: { failedAttempts: nextFails }
+      });
       return res.status(401).json({ error: 'Incorrect password. Please try again.' });
     }
 
+    // Successful password check: reset lockout counters
+    user.failedLoginAttempts = 0;
+    user.loginLockedUntil = null;
+    user.lastIp = clientIp;
+    user.lastDeviceKey = deviceKey;
     if (user.accountStatus === 'deactivated') {
       user.accountStatus = 'active';
-      await user.save();
+    }
+    await user.save();
+
+    if (user.twoFactorEnabled && user.email) {
+      const code = String(crypto.randomInt(100000, 1000000));
+      const codeHash = await bcrypt.hash(`${user.email}:2fa:${code}`, 10);
+      const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+      const delivery = await sendEmailOtp(user.email, code, '2fa_login', user.language || 'en');
+      if (!delivery.sent) {
+        return res.status(503).json({
+          error: delivery.reason || '2FA verification email service is temporarily unavailable.'
+        });
+      }
+
+      await VerificationCode.findOneAndUpdate(
+        { target: user.email, purpose: '2fa_login' },
+        { $set: { codeHash, attemptsLeft: 5, expiresAt, lastSentAt: new Date() } },
+        { upsert: true, new: true }
+      );
+
+      const challengeToken = signChallengeToken(
+        {
+          sub: user.userId,
+          email: user.email,
+          deviceName,
+          deviceKey,
+          purpose: '2fa_login'
+        },
+        '5m'
+      );
+
+      return res.json({
+        requiresTwoFactor: true,
+        challengeToken,
+        twoFactorEmailMasked: maskEmail(user.email),
+        userId: user.userId
+      });
     }
 
     await LoginSession.findOneAndUpdate(
@@ -418,8 +532,114 @@ router.post('/login', requireDatabase, authLimiter, async (req, res, next) => {
       { upsert: true, new: true }
     );
 
-    const token = signAuthToken(user.userId);
+    const token = signAuthToken(user.userId, user.tokenVersion || 0);
     return res.json({ token, user: toPrivateUser(user.toObject()) });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/auth/login/verify-2fa
+router.post('/login/verify-2fa', requireDatabase, authLimiter, async (req, res, next) => {
+  try {
+    const challengeToken = typeof req.body.challengeToken === 'string' ? req.body.challengeToken.trim() : '';
+    const code = cleanString(req.body.code, 10);
+    const deviceName = cleanString(req.body.deviceName, 80, 'Android Device');
+    const deviceKey = cleanString(req.body.deviceKey, 80) || getDeviceKey(req) || deviceName;
+
+    if (!challengeToken || !/^\d{6}$/.test(code)) {
+      return res.status(400).json({ error: 'Valid 2FA challenge token and 6-digit code are required.' });
+    }
+
+    let decoded;
+    try {
+      decoded = verifyChallengeToken(challengeToken, '2fa_login');
+    } catch (_) {
+      return res.status(401).json({ error: '2FA session expired. Please sign in again.' });
+    }
+
+    const user = await User.findOne({ userId: decoded.sub });
+    if (!user || user.accountStatus === 'deleted' || !user.email) {
+      return res.status(401).json({ error: 'Account not available.' });
+    }
+
+    const challenge = await VerificationCode.findOne({ target: user.email, purpose: '2fa_login' });
+    if (!challenge || challenge.expiresAt.getTime() < Date.now() || challenge.attemptsLeft <= 0) {
+      if (challenge) await challenge.deleteOne();
+      return res.status(400).json({ error: '2FA code expired or invalid. Please sign in again.' });
+    }
+
+    const matches = await bcrypt.compare(`${user.email}:2fa:${code}`, challenge.codeHash);
+    if (!matches) {
+      challenge.attemptsLeft -= 1;
+      if (challenge.attemptsLeft <= 0) {
+        await challenge.deleteOne();
+      } else {
+        await challenge.save();
+      }
+      await logSecurityEvent({
+        userId: user.userId,
+        action: 'TWO_FACTOR_FAILED',
+        severity: 'warn',
+        req
+      });
+      return res.status(401).json({ error: 'Incorrect 2FA verification code.' });
+    }
+
+    await challenge.deleteOne();
+
+    const effectiveDeviceKey = decoded.deviceKey || deviceKey;
+    const effectiveDeviceName = decoded.deviceName || deviceName;
+
+    await LoginSession.findOneAndUpdate(
+      { userId: user.userId, deviceKey: effectiveDeviceKey },
+      {
+        $set: {
+          deviceName: effectiveDeviceName,
+          city: user.city || 'Global',
+          countryName: user.countryName || 'Global',
+          activeFlag: true
+        }
+      },
+      { upsert: true, new: true }
+    );
+
+    const token = signAuthToken(user.userId, user.tokenVersion || 0);
+    return res.json({ token, user: toPrivateUser(user.toObject()) });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/auth/logout
+router.post('/logout', requireDatabase, requireAuth, async (req, res, next) => {
+  try {
+    const allDevices = cleanBoolean(req.body?.allDevices, false);
+    const deviceKey = cleanString(req.body?.deviceKey, 80) || req.clientDeviceKey;
+
+    await revokeJwtToken(req.authTokenPayload);
+
+    if (allDevices) {
+      await Promise.all([
+        User.updateOne({ userId: req.userId }, { $inc: { tokenVersion: 1 } }),
+        LoginSession.updateMany({ userId: req.userId }, { $set: { activeFlag: false } })
+      ]);
+    } else if (deviceKey) {
+      await LoginSession.updateMany(
+        { userId: req.userId, deviceKey },
+        { $set: { activeFlag: false } }
+      );
+    }
+
+    await logSecurityEvent({
+      userId: req.userId,
+      action: 'USER_LOGOUT',
+      severity: 'info',
+      req,
+      details: { allDevices }
+    });
+
+    return res.json({ ok: true });
   } catch (err) {
     return next(err);
   }
@@ -438,6 +658,12 @@ router.post('/verify-password', requireDatabase, requireAuth, async (req, res) =
   }
   const ok = await bcrypt.compare(password, req.user.passwordHash);
   if (!ok) {
+    await logSecurityEvent({
+      userId: req.userId,
+      action: 'VERIFY_PASSWORD_FAILED',
+      severity: 'warn',
+      req
+    });
     return res.status(401).json({ valid: false, error: 'Incorrect WeApp password.' });
   }
   return res.json({ valid: true });
@@ -454,7 +680,9 @@ router.put('/password', requireDatabase, requireAuth, async (req, res, next) => 
       return res.status(400).json({ error: 'Passwords do not match.' });
     }
     if (!isValidStrongPassword(newPassword)) {
-      return res.status(400).json({ error: 'Password must be 8+ characters with letters and numbers.' });
+      return res.status(400).json({
+        error: 'Password must be at least 8 characters with 1 capital letter and 1 number.'
+      });
     }
 
     if (req.user.passwordHash) {
@@ -464,11 +692,22 @@ router.put('/password', requireDatabase, requireAuth, async (req, res, next) => 
       }
     }
 
-    const nextHash = await bcrypt.hash(newPassword, 10);
-    await User.updateOne(
+    const nextHash = await bcrypt.hash(newPassword, 12);
+    const updatedUser = await User.findOneAndUpdate(
       { userId: req.userId },
-      { $set: { passwordHash: nextHash, passwordUpdatedAt: new Date() } }
-    );
+      {
+        $set: {
+          passwordHash: nextHash,
+          passwordUpdatedAt: new Date(),
+          failedLoginAttempts: 0,
+          loginLockedUntil: null
+        },
+        $inc: { tokenVersion: 1 }
+      },
+      { new: true }
+    ).lean();
+
+    await revokeJwtToken(req.authTokenPayload);
 
     if (req.user.loginAlertsEnabled !== false) {
       await UserNotification.create({
@@ -482,7 +721,15 @@ router.put('/password', requireDatabase, requireAuth, async (req, res, next) => 
       });
     }
 
-    return res.json({ ok: true });
+    await logSecurityEvent({
+      userId: req.userId,
+      action: 'PASSWORD_UPDATED',
+      severity: 'info',
+      req
+    });
+
+    const freshToken = signAuthToken(req.userId, Number(updatedUser?.tokenVersion || 1));
+    return res.json({ ok: true, token: freshToken });
   } catch (err) {
     return next(err);
   }
@@ -493,6 +740,13 @@ router.post('/google', requireDatabase, authLimiter, async (req, res, next) => {
   try {
     const verification = await verifyGoogleIdToken(req.body.idToken);
     if (!verification.ok) {
+      await logSecurityEvent({
+        userId: 'anonymous',
+        action: 'GOOGLE_AUTH_FAILED',
+        severity: 'warn',
+        req,
+        details: { reason: verification.error }
+      });
       return res.status(401).json({ error: verification.error });
     }
 
@@ -504,7 +758,8 @@ router.post('/google', requireDatabase, authLimiter, async (req, res, next) => {
     const currencyCode = cleanString(req.body.currencyCode, 6, 'USD').toUpperCase();
     const language = cleanString(req.body.language, 10, 'en');
     const deviceName = cleanString(req.body.deviceName, 80, 'Android Device');
-    const deviceKey = cleanString(req.body.deviceKey, 80) || deviceName;
+    const deviceKey = cleanString(req.body.deviceKey, 80) || getDeviceKey(req) || deviceName;
+    const clientIp = getClientIp(req);
 
     let user = await User.findOne({
       $or: [{ googleId: verification.googleId }, { email: verification.email }]
@@ -544,6 +799,10 @@ router.post('/google', requireDatabase, authLimiter, async (req, res, next) => {
         fontSize: 'medium',
         language,
         passwordLockEnabled: false,
+        registrationIp: clientIp,
+        lastIp: clientIp,
+        lastDeviceKey: deviceKey,
+        tokenVersion: 0,
         accountStatus: 'active'
       });
 
@@ -553,7 +812,8 @@ router.post('/google', requireDatabase, authLimiter, async (req, res, next) => {
           userId,
           title: 'Welcome to WeApp Bonus',
           txType: 'earn',
-          amount: 100
+          amount: 100,
+          idempotencyKey: 'welcome_bonus'
         }),
         UserNotification.create({
           userId,
@@ -584,6 +844,9 @@ router.post('/google', requireDatabase, authLimiter, async (req, res, next) => {
         user.accountStatus = 'active';
         changed = true;
       }
+      user.lastIp = clientIp;
+      user.lastDeviceKey = deviceKey;
+      changed = true;
       if (changed) await user.save();
     }
 
@@ -600,7 +863,7 @@ router.post('/google', requireDatabase, authLimiter, async (req, res, next) => {
       { upsert: true, new: true }
     );
 
-    const token = signAuthToken(user.userId);
+    const token = signAuthToken(user.userId, user.tokenVersion || 0);
     return res.status(isNewUser ? 201 : 200).json({
       token,
       user: toPrivateUser(user.toObject()),
@@ -623,6 +886,13 @@ router.post('/verify-phone-otp', requireDatabase, authLimiter, async (req, res, 
   try {
     const firebaseVerification = await verifyFirebasePhoneIdToken(req.body.firebaseIdToken);
     if (!firebaseVerification.ok) {
+      await logSecurityEvent({
+        userId: 'anonymous',
+        action: 'PHONE_FIREBASE_AUTH_FAILED',
+        severity: 'warn',
+        req,
+        details: { reason: firebaseVerification.error }
+      });
       return res.status(401).json({ error: firebaseVerification.error });
     }
 
@@ -641,7 +911,8 @@ router.post('/verify-phone-otp', requireDatabase, authLimiter, async (req, res, 
     const language = cleanString(req.body.language, 10, 'en');
     const displayNameInput = cleanString(req.body.displayName, 50);
     const deviceName = cleanString(req.body.deviceName, 80, 'Android Device');
-    const deviceKey = cleanString(req.body.deviceKey, 80) || deviceName;
+    const deviceKey = cleanString(req.body.deviceKey, 80) || getDeviceKey(req) || deviceName;
+    const clientIp = getClientIp(req);
 
     const digitsOnly = phone.replace(/\D/g, '');
     let user = await User.findOne({ phone: { $in: [phone, digitsOnly] } });
@@ -677,6 +948,10 @@ router.post('/verify-phone-otp', requireDatabase, authLimiter, async (req, res, 
         fontSize: 'medium',
         language,
         passwordLockEnabled: false,
+        registrationIp: clientIp,
+        lastIp: clientIp,
+        lastDeviceKey: deviceKey,
+        tokenVersion: 0,
         accountStatus: 'active'
       });
 
@@ -686,7 +961,8 @@ router.post('/verify-phone-otp', requireDatabase, authLimiter, async (req, res, 
           userId,
           title: 'Welcome to WeApp Bonus',
           txType: 'earn',
-          amount: 100
+          amount: 100,
+          idempotencyKey: 'welcome_bonus'
         }),
         UserNotification.create({
           userId,
@@ -699,16 +975,15 @@ router.post('/verify-phone-otp', requireDatabase, authLimiter, async (req, res, 
         })
       ]);
     } else {
-      let changed = false;
       if (!user.phoneVerified) {
         user.phoneVerified = true;
-        changed = true;
       }
       if (user.accountStatus === 'deactivated') {
         user.accountStatus = 'active';
-        changed = true;
       }
-      if (changed) await user.save();
+      user.lastIp = clientIp;
+      user.lastDeviceKey = deviceKey;
+      await user.save();
     }
 
     await LoginSession.findOneAndUpdate(
@@ -724,7 +999,7 @@ router.post('/verify-phone-otp', requireDatabase, authLimiter, async (req, res, 
       { upsert: true, new: true }
     );
 
-    const token = signAuthToken(user.userId);
+    const token = signAuthToken(user.userId, user.tokenVersion || 0);
     return res.status(isNewUser ? 201 : 200).json({
       token,
       user: toPrivateUser(user.toObject()),
@@ -738,8 +1013,24 @@ router.post('/verify-phone-otp', requireDatabase, authLimiter, async (req, res, 
 // POST /api/auth/send-email-otp
 router.post('/send-email-otp', requireDatabase, authLimiter, async (req, res, next) => {
   try {
-    const email = cleanString(req.body.email, 120).toLowerCase();
-    const purpose = req.body.purpose === 'reset_password' ? 'reset_password' : 'verify_email';
+    if (await rejectSuspiciousPayload(req, res, { fields: ['email', 'purpose'], routeName: 'auth/send-email-otp' })) {
+      return;
+    }
+
+    let email = cleanString(req.body.email, 120).toLowerCase();
+    let purpose = 'verify_email';
+    if (req.body.purpose === 'reset_password') {
+      purpose = 'reset_password';
+    } else if (req.body.purpose === '2fa_login') {
+      purpose = '2fa_login';
+      const challengeToken = typeof req.body.challengeToken === 'string' ? req.body.challengeToken.trim() : '';
+      try {
+        const decoded = verifyChallengeToken(challengeToken, '2fa_login');
+        email = String(decoded.email || '').toLowerCase();
+      } catch (_) {
+        return res.status(401).json({ error: 'Valid 2FA challenge session is required to resend code.' });
+      }
+    }
     const language = cleanString(req.body.language, 10, 'en');
 
     if (!EMAIL_REGEX.test(email)) {
@@ -747,7 +1038,7 @@ router.post('/send-email-otp', requireDatabase, authLimiter, async (req, res, ne
     }
 
     const existing = await VerificationCode.findOne({ target: email, purpose });
-    if (existing) {
+    if (existing && existing.lastSentAt) {
       const elapsedMs = Date.now() - existing.lastSentAt.getTime();
       if (elapsedMs < 60_000) {
         const remaining = Math.ceil((60_000 - elapsedMs) / 1000);
@@ -766,11 +1057,13 @@ router.post('/send-email-otp', requireDatabase, authLimiter, async (req, res, ne
     }
 
     const code = String(crypto.randomInt(100000, 1000000));
-    const codeHash = await bcrypt.hash(`${email}:${code}`, 10);
+    const secretPayload = purpose === '2fa_login' ? `${email}:2fa:${code}` : `${email}:${code}`;
+    const codeHash = await bcrypt.hash(secretPayload, 10);
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
 
-    const delivery = await sendResendEmailOtp(email, code, purpose, language);
+    const delivery = await sendEmailOtp(email, code, purpose, language);
     if (!delivery.sent) {
+      console.error(`[OTP_EMAIL_FAILED] target=${maskEmail(email)} purpose=${purpose} reason=${delivery.reason}`);
       return res.status(503).json({
         error: delivery.reason || 'Email delivery is not configured on the server.'
       });
@@ -832,19 +1125,25 @@ router.post('/verify-email-otp', requireDatabase, authLimiter, async (req, res, 
     const header = req.headers.authorization || '';
     if (header.startsWith('Bearer ')) {
       try {
-        const verifiedUid = verifyAuthToken(header.slice(7).trim());
-        if (verifiedUid) {
-          await User.updateOne(
-            { userId: verifiedUid, email },
-            { $set: { emailVerified: true, emailVerifiedAt: new Date() } }
-          );
+        const decoded = verifyAuthTokenFull(header.slice(7).trim());
+        const verifiedUid = decoded && decoded.sub ? decoded.sub : '';
+        const revoked = decoded?.jti ? await RevokedToken.exists({ jti: decoded.jti }) : false;
+        if (verifiedUid && !revoked) {
+          const authUser = await User.findOne({ userId: verifiedUid }).select('tokenVersion').lean();
+          if (authUser && Number(decoded.tv || 0) === Number(authUser.tokenVersion || 0)) {
+            await User.updateOne(
+              { userId: verifiedUid },
+              { $set: { email, emailVerified: true, emailVerifiedAt: new Date() } }
+            );
+          }
         }
       } catch (_) {
-        // Ignore optional token update error
+        // Ignore optional unauthenticated token update error
       }
     }
 
-    return res.json({ verified: true, email });
+    const verificationProof = signChallengeToken({ email, purpose: 'email_verified_proof' }, '15m');
+    return res.json({ verified: true, email, verificationProof });
   } catch (err) {
     return next(err);
   }
@@ -862,7 +1161,9 @@ router.post('/forgot-password/reset', requireDatabase, authLimiter, async (req, 
       return res.status(400).json({ error: 'Enter a valid email and 6-digit code.' });
     }
     if (newPassword !== confirmPassword || !isValidStrongPassword(newPassword)) {
-      return res.status(400).json({ error: 'Passwords must match and be 8+ characters with letters and numbers.' });
+      return res.status(400).json({
+        error: 'Passwords must match and be at least 8 characters with 1 capital letter and 1 number.'
+      });
     }
 
     const challenge = await VerificationCode.findOne({ target: email, purpose: 'reset_password' });
@@ -875,15 +1176,38 @@ router.post('/forgot-password/reset', requireDatabase, authLimiter, async (req, 
     if (!matches) {
       challenge.attemptsLeft -= 1;
       await challenge.save();
+      await logSecurityEvent({
+        userId: 'anonymous',
+        action: 'RESET_PASSWORD_WRONG_OTP',
+        severity: 'warn',
+        req,
+        details: { targetEmail: maskEmail(email) }
+      });
       return res.status(400).json({ error: 'Incorrect reset code.' });
     }
 
     await challenge.deleteOne();
-    const passwordHash = await bcrypt.hash(newPassword, 10);
+    const passwordHash = await bcrypt.hash(newPassword, 12);
     await User.updateOne(
       { email },
-      { $set: { passwordHash, passwordUpdatedAt: new Date() } }
+      {
+        $set: {
+          passwordHash,
+          passwordUpdatedAt: new Date(),
+          failedLoginAttempts: 0,
+          loginLockedUntil: null
+        },
+        $inc: { tokenVersion: 1 }
+      }
     );
+
+    await logSecurityEvent({
+      userId: 'anonymous',
+      action: 'PASSWORD_RESET_SUCCESS',
+      severity: 'info',
+      req,
+      details: { targetEmail: maskEmail(email) }
+    });
 
     return res.json({ ok: true });
   } catch (err) {
@@ -891,4 +1215,5 @@ router.post('/forgot-password/reset', requireDatabase, authLimiter, async (req, 
   }
 });
 
+router.isValidStrongPassword = isValidStrongPassword;
 module.exports = router;

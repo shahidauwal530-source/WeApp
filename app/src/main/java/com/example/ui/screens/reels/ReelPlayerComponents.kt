@@ -55,6 +55,7 @@ fun ReelVideoPlayerBox(
     filter: ReelFilter = ReelFilter.NORMAL,
     isPlaying: Boolean,
     isMuted: Boolean,
+    allowAutoPreload: Boolean = true,
     trimStartMs: Long? = null,
     trimEndMs: Long? = null,
     accentTheme: String = "purple_blue",
@@ -62,6 +63,7 @@ fun ReelVideoPlayerBox(
 ) {
     val cleanVideo = videoUrl?.trim().orEmpty()
     val cleanSource = sourceVideoUrl.trim()
+    val shouldLoadStream = isPlaying || allowAutoPreload || !cleanVideo.startsWith("http", ignoreCase = true)
 
     if (cleanVideo.isEmpty()) {
         val bgGradient = when (accentTheme) {
@@ -75,7 +77,11 @@ fun ReelVideoPlayerBox(
                 .fillMaxSize()
                 .background(Brush.verticalGradient(bgGradient))
         ) {
-            ReelFilterOverlayCanvas(filter = filter, modifier = Modifier.fillMaxSize())
+            ReelFilterOverlayCanvas(
+                filter = filter,
+                animateFx = isPlaying,
+                modifier = Modifier.fillMaxSize()
+            )
         }
         return
     }
@@ -96,6 +102,7 @@ fun ReelVideoPlayerBox(
                     filter = ReelFilter.NORMAL,
                     isPlaying = isPlaying,
                     isMuted = isMuted,
+                    shouldLoadStream = shouldLoadStream,
                     label = if (sourceAuthorName.isNotBlank()) "@$sourceAuthorName" else "Original",
                     modifier = Modifier.fillMaxSize()
                 )
@@ -116,10 +123,15 @@ fun ReelVideoPlayerBox(
                     filter = filter,
                     isPlaying = isPlaying,
                     isMuted = isMuted,
+                    shouldLoadStream = shouldLoadStream,
                     label = "Duet",
                     modifier = Modifier.fillMaxSize()
                 )
-                ReelFilterOverlayCanvas(filter = filter, modifier = Modifier.fillMaxSize())
+                ReelFilterOverlayCanvas(
+                    filter = filter,
+                    animateFx = isPlaying,
+                    modifier = Modifier.fillMaxSize()
+                )
             }
         }
     } else if (reelMode.equals("stitch", ignoreCase = true) && cleanSource.isNotEmpty()) {
@@ -147,10 +159,15 @@ fun ReelVideoPlayerBox(
                 filter = filter,
                 isPlaying = isPlaying,
                 isMuted = isMuted,
+                shouldLoadStream = shouldLoadStream,
                 label = null,
                 modifier = Modifier.fillMaxSize()
             )
-            ReelFilterOverlayCanvas(filter = filter, modifier = Modifier.fillMaxSize())
+            ReelFilterOverlayCanvas(
+                filter = filter,
+                animateFx = isPlaying,
+                modifier = Modifier.fillMaxSize()
+            )
         }
     } else {
         val item = remember(cleanVideo, trimStartMs, trimEndMs) {
@@ -166,10 +183,15 @@ fun ReelVideoPlayerBox(
                 filter = filter,
                 isPlaying = isPlaying,
                 isMuted = isMuted,
+                shouldLoadStream = shouldLoadStream,
                 label = null,
                 modifier = Modifier.fillMaxSize()
             )
-            ReelFilterOverlayCanvas(filter = filter, modifier = Modifier.fillMaxSize())
+            ReelFilterOverlayCanvas(
+                filter = filter,
+                animateFx = isPlaying,
+                modifier = Modifier.fillMaxSize()
+            )
         }
     }
 }
@@ -198,27 +220,17 @@ private fun SingleExoPlayerSurface(
     filter: ReelFilter,
     isPlaying: Boolean,
     isMuted: Boolean,
+    shouldLoadStream: Boolean,
     label: String?,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    var isBuffering by remember { mutableStateOf(true) }
+    var isBuffering by remember { mutableStateOf(false) }
     var hasError by remember { mutableStateOf(false) }
+    var hasPreparedCurrentItems by remember(mediaItems) { mutableStateOf(false) }
     var lifecycleResumed by remember {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
-    }
-
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> lifecycleResumed = true
-                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> lifecycleResumed = false
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val exoPlayer = remember(context) {
@@ -227,18 +239,50 @@ private fun SingleExoPlayerSurface(
         }
     }
 
-    LaunchedEffect(exoPlayer, mediaItems, filter) {
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> lifecycleResumed = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    lifecycleResumed = false
+                    exoPlayer.playWhenReady = false
+                    exoPlayer.pause()
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(exoPlayer, mediaItems, filter, shouldLoadStream) {
         hasError = false
+        if (!shouldLoadStream && !hasPreparedCurrentItems) {
+            isBuffering = false
+            exoPlayer.playWhenReady = false
+            return@LaunchedEffect
+        }
         isBuffering = true
         runCatching {
             exoPlayer.setVideoEffects(filter.toMedia3Effects())
         }
-        exoPlayer.setMediaItems(mediaItems, true)
-        exoPlayer.prepare()
+        if (!hasPreparedCurrentItems) {
+            exoPlayer.setMediaItems(mediaItems, true)
+            exoPlayer.prepare()
+            hasPreparedCurrentItems = true
+        }
     }
 
-    LaunchedEffect(exoPlayer, isPlaying, lifecycleResumed) {
-        exoPlayer.playWhenReady = isPlaying && lifecycleResumed
+    LaunchedEffect(exoPlayer, isPlaying, lifecycleResumed, hasPreparedCurrentItems) {
+        if (!hasPreparedCurrentItems) {
+            exoPlayer.playWhenReady = false
+        } else {
+            val active = isPlaying && lifecycleResumed
+            exoPlayer.playWhenReady = active
+            if (!active) {
+                exoPlayer.pause()
+            }
+        }
     }
 
     LaunchedEffect(exoPlayer, isMuted) {
@@ -248,7 +292,8 @@ private fun SingleExoPlayerSurface(
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
-                isBuffering = playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_IDLE
+                isBuffering = hasPreparedCurrentItems &&
+                    (playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_IDLE)
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -264,27 +309,39 @@ private fun SingleExoPlayerSurface(
     }
 
     Box(modifier = modifier) {
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    useController = false
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                    layoutParams = FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
+        if (!hasPreparedCurrentItems) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color(0xFF100B22), Color(0xFF1E1438), Color(0xFF000000))
+                        )
                     )
-                    player = exoPlayer
-                }
-            },
-            update = { view ->
-                if (view.player !== exoPlayer) {
-                    view.player = exoPlayer
-                }
-            },
-            modifier = Modifier.fillMaxSize()
-        )
+            )
+        } else {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        useController = false
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        player = exoPlayer
+                    }
+                },
+                update = { view ->
+                    if (view.player !== exoPlayer) {
+                        view.player = exoPlayer
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
-        if (isBuffering && !hasError) {
+        if (isBuffering && !hasError && hasPreparedCurrentItems) {
             CircularProgressIndicator(
                 color = Color.White.copy(alpha = 0.85f),
                 strokeWidth = 2.5.dp,

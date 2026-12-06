@@ -1,0 +1,189 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBlockedPair(uidA, uidB) {
+      return (
+        exists(/databases/$(database)/documents/safety_lists/$(uidA + '_' + uidB)) &&
+        get(/databases/$(database)/documents/safety_lists/$(uidA + '_' + uidB)).data.listType == 'blocked'
+      ) || (
+        exists(/databases/$(database)/documents/safety_lists/$(uidB + '_' + uidA)) &&
+        get(/databases/$(database)/documents/safety_lists/$(uidB + '_' + uidA)).data.listType == 'blocked'
+      );
+    }
+
+    function validText(val, minLen, maxLen) {
+      return val is string &&
+        val.size() >= minLen &&
+        val.size() <= maxLen &&
+        !val.matches('(?i).*<\\s*script.*');
+    }
+
+    function isHttpsUrlOrEmpty(val) {
+      return val is string && (val == '' || val.matches('^https://.+'));
+    }
+
+    function unchanged(field) {
+      return !(field in request.resource.data) ||
+        request.resource.data[field] == resource.data[field];
+    }
+
+    // 1. Private User Profile: ONLY owner can read/write. Server-owned balances & verification flags cannot be altered by client.
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId)
+        && (!('coins' in request.resource.data) || request.resource.data.coins == 0)
+        && (!('rankPoints' in request.resource.data) || request.resource.data.rankPoints == 0)
+        && (!('emailVerified' in request.resource.data) || request.resource.data.emailVerified == false)
+        && (!('plan' in request.resource.data) || request.resource.data.plan == 'FREE');
+      allow update: if isOwner(userId)
+        && unchanged('coins')
+        && unchanged('rankPoints')
+        && unchanged('emailVerified')
+        && unchanged('emailVerifiedAt')
+        && unchanged('plan')
+        && unchanged('passwordHash')
+        && unchanged('tokenVersion');
+      allow delete: if isOwner(userId);
+    }
+
+    // 2. Public User Directory: Readable by signed-in non-blocked users; NEVER contains email, phone, coins, passwordHash, or blocked list.
+    match /public_profiles/{userId} {
+      allow read: if isSignedIn() && (request.auth.uid == userId || !isBlockedPair(request.auth.uid, userId));
+      allow create, update: if isOwner(userId)
+        && !('email' in request.resource.data)
+        && !('phone' in request.resource.data)
+        && !('coins' in request.resource.data)
+        && !('passwordHash' in request.resource.data)
+        && !('blockedUsers' in request.resource.data);
+      allow delete: if isOwner(userId);
+    }
+
+    // 3. Posts & Comments: Public posts readable if not blocked; create requires verified email & <= 5000 chars; only owner can edit/delete.
+    match /posts/{postId} {
+      allow read: if isSignedIn()
+        && !isBlockedPair(request.auth.uid, resource.data.authorId)
+        && (resource.data.visibility == 'public' || resource.data.authorId == request.auth.uid);
+      allow create: if isSignedIn()
+        && isEmailVerified()
+        && request.resource.data.authorId == request.auth.uid
+        && validText(request.resource.data.content, 0, 5000)
+        && isHttpsUrlOrEmpty(request.resource.data.mediaUrl)
+        && (!('likesCount' in request.resource.data) || request.resource.data.likesCount == 0);
+      allow update: if isOwner(resource.data.authorId)
+        && validText(request.resource.data.content, 0, 5000)
+        && unchanged('authorId')
+        && unchanged('likesCount');
+      allow delete: if isOwner(resource.data.authorId);
+
+      match /comments/{commentId} {
+        allow read: if isSignedIn() && !isBlockedPair(request.auth.uid, resource.data.authorId);
+        allow create: if isSignedIn()
+          && isEmailVerified()
+          && !isBlockedPair(request.auth.uid, get(/databases/$(database)/documents/posts/$(postId)).data.authorId)
+          && request.resource.data.authorId == request.auth.uid
+          && validText(request.resource.data.text, 1, 1000);
+        allow update: if isOwner(resource.data.authorId)
+          && validText(request.resource.data.text, 1, 1000)
+          && unchanged('authorId');
+        allow delete: if isOwner(resource.data.authorId)
+          || isOwner(get(/databases/$(database)/documents/posts/$(postId)).data.authorId);
+      }
+    }
+
+    // 4. Reels / Videos & Stories: Owner-only mutation; non-blocked reads; verified-email create.
+    match /videos/{videoId} {
+      allow read: if isSignedIn() && !isBlockedPair(request.auth.uid, resource.data.authorId);
+      allow create: if isSignedIn()
+        && isEmailVerified()
+        && request.resource.data.authorId == request.auth.uid
+        && validText(request.resource.data.caption, 0, 5000)
+        && isHttpsUrlOrEmpty(request.resource.data.videoUrl);
+      allow update, delete: if isOwner(resource.data.authorId);
+    }
+
+    match /stories/{storyId} {
+      allow read: if isSignedIn() && !isBlockedPair(request.auth.uid, resource.data.authorId);
+      allow create: if isSignedIn()
+        && isEmailVerified()
+        && request.resource.data.authorId == request.auth.uid
+        && validText(request.resource.data.caption, 1, 120);
+      allow update, delete: if isOwner(resource.data.authorId);
+    }
+
+    // 5. Private Chats & Messages: ONLY participants (and non-blocked) can read or write.
+    match /chats/{chatId} {
+      allow read: if isSignedIn() && request.auth.uid in resource.data.participantIds;
+      allow create: if isSignedIn()
+        && request.auth.uid in request.resource.data.participantIds
+        && request.resource.data.participantIds.size() >= 2;
+      allow update: if isSignedIn() && request.auth.uid in resource.data.participantIds;
+      allow delete: if false;
+
+      match /messages/{messageId} {
+        allow read: if isSignedIn()
+          && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participantIds;
+        allow create: if isSignedIn()
+          && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participantIds
+          && request.resource.data.senderId == request.auth.uid
+          && validText(request.resource.data.text, 1, 1000);
+        allow update: if isSignedIn()
+          && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participantIds
+          && (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['starredBy', 'deletedFor', 'deletedForEveryone']));
+        allow delete: if isOwner(resource.data.senderId);
+      }
+    }
+
+    // 6. Safety Lists (Blocked / Muted / Restricted), Sessions & Notifications: Strictly Owner-Only
+    match /safety_lists/{entryId} {
+      allow read: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create, update: if isSignedIn() && request.resource.data.userId == request.auth.uid;
+      allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    match /login_sessions/{sessionId} {
+      allow read, write: if isSignedIn() && (
+        (resource == null && request.resource.data.userId == request.auth.uid) ||
+        (resource != null && resource.data.userId == request.auth.uid)
+      );
+    }
+
+    match /notifications/{notifId} {
+      allow read, update, delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if false;
+    }
+
+    // 7. Coins, Wallet Transactions, Withdrawals & Security Logs: Owner read only (none for audit logs); ALL writes server-only.
+    match /wallet_transactions/{txId} {
+      allow read: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow write: if false;
+    }
+
+    match /withdraw_requests/{reqId} {
+      allow read: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow write: if false;
+    }
+
+    match /security_audit_logs/{logId} {
+      allow read, write: if false;
+    }
+
+    // 8. Default Deny Everything Else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

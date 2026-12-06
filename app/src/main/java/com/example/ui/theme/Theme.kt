@@ -5,8 +5,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+
+val LocalReduceAnimations = staticCompositionLocalOf { false }
 
 private val WeDarkColorScheme = darkColorScheme(
     primary = WePurple,
@@ -56,6 +60,7 @@ private val WeLightColorScheme = lightColorScheme(
 fun WeAppTheme(
     themeMode: String = "light",
     fontSize: String = "medium",
+    reduceAnimations: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val isDark = when (themeMode) {
@@ -65,9 +70,11 @@ fun WeAppTheme(
     }
     val colorScheme = if (isDark) WeDarkColorScheme else WeLightColorScheme
     val typography = remember(fontSize) { weAppTypography(fontSize) }
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = typography,
-        content = content
-    )
+    CompositionLocalProvider(LocalReduceAnimations provides reduceAnimations) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = typography,
+            content = content
+        )
+    }
 }

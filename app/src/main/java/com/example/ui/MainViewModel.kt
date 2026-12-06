@@ -79,8 +79,24 @@ class MainViewModel(
     val postsState: StateFlow<UiState<List<Post>>> =
         repository.observePosts().toUiStateFlow("posts")
 
+    val hasMorePosts: StateFlow<Boolean> = repository.hasMorePosts
+    val isLoadingMorePosts: StateFlow<Boolean> = repository.isLoadingMorePosts
+
+    val savedPostsState: StateFlow<UiState<List<Post>>> =
+        repository.observeSavedPosts().toUiStateFlow("saved_posts")
+
     val likedPostIds: StateFlow<Set<String>> =
         repository.observeLikedPostIds(currentUserId)
+            .catch { emit(emptySet()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptySet())
+
+    val savedPostIds: StateFlow<Set<String>> =
+        repository.observeSavedPostIds(currentUserId)
+            .catch { emit(emptySet()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptySet())
+
+    val likedCommentIds: StateFlow<Set<String>> =
+        repository.observeLikedCommentIds(currentUserId)
             .catch { emit(emptySet()) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptySet())
 
@@ -128,6 +144,9 @@ class MainViewModel(
     val walletTransactionsState: StateFlow<UiState<List<WalletTransaction>>> =
         repository.observeWalletTransactions(currentUserId).toUiStateFlow("wallet")
 
+    val withdrawalsState: StateFlow<UiState<List<WithdrawRecord>>> =
+        repository.observeWithdrawals(currentUserId).toUiStateFlow("withdrawals")
+
     val postComments: StateFlow<List<Comment>> = _activeCommentPostId
         .flatMapLatest { postId ->
             if (postId == null) flowOf(emptyList())
@@ -167,6 +186,12 @@ class MainViewModel(
     fun refreshAll() {
         launchMutation(ACTION_REFRESH_ALL, "Feed & profile refreshed") { repo ->
             repo.refreshAll()
+        }
+    }
+
+    fun loadMorePosts() {
+        viewModelScope.launch {
+            repository.loadNextPostsPage()
         }
     }
 
@@ -245,7 +270,6 @@ class MainViewModel(
         relationshipStatus: String,
         photoUrl: String,
         coverPhotoUrl: String,
-        emailVerified: Boolean? = null,
         onDone: () -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -267,8 +291,7 @@ class MainViewModel(
                     education = education,
                     relationshipStatus = relationshipStatus,
                     photoUrl = photoUrl,
-                    coverPhotoUrl = coverPhotoUrl,
-                    emailVerified = emailVerified
+                    coverPhotoUrl = coverPhotoUrl
                 )
                 res.fold(
                     onSuccess = {
@@ -283,11 +306,15 @@ class MainViewModel(
         }
     }
 
-    fun markEmailVerified(email: String, onDone: () -> Unit = {}) {
+    fun markEmailVerified(
+        email: String,
+        verificationProof: String = "",
+        onDone: () -> Unit = {}
+    ) {
         viewModelScope.launch {
             beginAction(ACTION_VERIFY_EMAIL)
             try {
-                val res = repository.markEmailVerified(email)
+                val res = repository.markEmailVerified(email, verificationProof = verificationProof)
                 res.fold(
                     onSuccess = {
                         _statusBanner.value = "Email verified!"
@@ -410,12 +437,13 @@ class MainViewModel(
         fontSize: String,
         language: String,
         dataSaver: Boolean,
+        batterySaver: Boolean,
         autoPlayVideos: Boolean,
         showFewerAds: Boolean
     ) {
         launchMutation(ACTION_SAVE_APPEARANCE) { r ->
             r.updateAppearanceAndAdsSettings(
-                themeMode, fontSize, language, dataSaver, autoPlayVideos, showFewerAds
+                themeMode, fontSize, language, dataSaver, batterySaver, autoPlayVideos, showFewerAds
             )
         }
     }
@@ -522,11 +550,103 @@ class MainViewModel(
         launchMutation("like_post_$postId") { repo -> repo.toggleLikePost(postId, liked) }
     }
 
+    fun toggleSavePost(postId: String) {
+        val saved = postId in savedPostIds.value
+        val msg = if (saved) "Removed from Saved Posts" else "Saved to your Saved Posts"
+        launchMutation("save_post_$postId", msg) { repo -> repo.toggleSavePost(postId, saved) }
+    }
+
+    fun refreshSavedPosts() = launchMutation("refresh_saved_posts") { repo ->
+        repo.refreshSavedPosts()
+    }
+
+    fun editPostCaption(postId: String, newCaption: String, onDone: () -> Unit = {}) {
+        val key = "edit_post_$postId"
+        if (key in _loadingActions.value) return
+        viewModelScope.launch {
+            beginAction(key)
+            try {
+                repository.editPostCaption(postId, newCaption).fold(
+                    onSuccess = {
+                        _statusBanner.value = "Post caption updated"
+                        onDone()
+                    },
+                    onFailure = { err ->
+                        _statusBanner.value = err.localizedMessage ?: "Failed to update post"
+                    }
+                )
+            } finally {
+                endAction(key)
+            }
+        }
+    }
+
+    fun deletePost(postId: String) =
+        launchMutation("delete_post_$postId", "Post deleted for everyone") { repo ->
+            repo.deletePost(postId)
+        }
+
     fun addPostComment(postId: String, text: String) =
         launchMutation("comment_post_$postId") { repo -> repo.addPostComment(postId, text) }
 
+    fun toggleLikeComment(commentId: String) {
+        val liked = commentId in likedCommentIds.value
+        launchMutation("like_comment_$commentId") { repo -> repo.toggleLikeComment(commentId, liked) }
+    }
+
+    fun deleteComment(commentId: String) =
+        launchMutation("delete_comment_$commentId", "Comment deleted") { repo ->
+            repo.deleteComment(commentId)
+        }
+
     fun sharePost(postId: String) =
         launchMutation("share_post_$postId") { repo -> repo.sharePost(postId) }
+
+    fun sharePostToChat(
+        targetChatId: String?,
+        targetPeerId: String?,
+        targetPeerName: String?,
+        post: Post,
+        onDone: () -> Unit = {}
+    ) {
+        val key = "share_chat_${post.id}"
+        if (key in _loadingActions.value) return
+        viewModelScope.launch {
+            beginAction(key)
+            try {
+                val resolvedChatId = when {
+                    !targetChatId.isNullOrBlank() -> Result.success(targetChatId)
+                    !targetPeerId.isNullOrBlank() -> repository.startOrGetChat(
+                        targetPeerId,
+                        targetPeerName.orEmpty().ifBlank { "WeApp User" }
+                    )
+                    else -> Result.failure(IllegalArgumentException("Select a chat or user"))
+                }
+                resolvedChatId.fold(
+                    onSuccess = { chatId ->
+                        val preview = buildString {
+                            append("Shared post by @${post.authorName}")
+                            if (post.content.isNotBlank()) {
+                                append(": \"${post.content.take(240)}\"")
+                            }
+                            append("\nhttps://weapp-ynwd.onrender.com/post/${post.id}")
+                        }
+                        repository.sendChatMessage(chatId, preview).fold(
+                            onSuccess = {
+                                repository.sharePost(post.id)
+                                _statusBanner.value = "Shared post to chat"
+                                onDone()
+                            },
+                            onFailure = { e -> _statusBanner.value = e.localizedMessage ?: "Failed to share" }
+                        )
+                    },
+                    onFailure = { e -> _statusBanner.value = e.localizedMessage ?: "Failed to open chat" }
+                )
+            } finally {
+                endAction(key)
+            }
+        }
+    }
 
     fun toggleFollow(targetUserId: String, targetName: String) {
         val following = targetUserId in followingIds.value
@@ -659,8 +779,69 @@ class MainViewModel(
         }
     }
 
-    fun sendChatMessage(chatId: String, text: String) =
-        launchMutation(ACTION_SEND_CHAT) { repo -> repo.sendChatMessage(chatId, text) }
+    fun sendChatMessage(
+        chatId: String,
+        text: String,
+        replyToMessageId: String = "",
+        replyToSenderName: String = "",
+        replyToText: String = ""
+    ) = launchMutation(ACTION_SEND_CHAT) { repo ->
+        repo.sendChatMessage(chatId, text, replyToMessageId, replyToSenderName, replyToText)
+    }
+
+    fun toggleStarChatMessage(chatId: String, messageId: String, currentlyStarred: Boolean) {
+        val msg = if (currentlyStarred) "Removed star from message" else "Message starred"
+        launchMutation("star_msg_$messageId", msg) { repo ->
+            repo.toggleStarChatMessage(chatId, messageId, currentlyStarred)
+        }
+    }
+
+    fun deleteChatMessage(chatId: String, messageId: String, deleteForEveryone: Boolean) {
+        val msg = if (deleteForEveryone) "Deleted for everyone" else "Deleted for you"
+        launchMutation("delete_msg_$messageId", msg) { repo ->
+            repo.deleteChatMessage(chatId, messageId, deleteForEveryone)
+        }
+    }
+
+    fun forwardChatMessage(
+        targetChatId: String?,
+        targetPeerId: String?,
+        targetPeerName: String?,
+        text: String,
+        onDone: () -> Unit = {}
+    ) {
+        val key = "forward_msg"
+        if (key in _loadingActions.value) return
+        viewModelScope.launch {
+            beginAction(key)
+            try {
+                val resolvedChatId = when {
+                    !targetChatId.isNullOrBlank() -> Result.success(targetChatId)
+                    !targetPeerId.isNullOrBlank() -> repository.startOrGetChat(
+                        targetPeerId,
+                        targetPeerName.orEmpty().ifBlank { "WeApp User" }
+                    )
+                    else -> Result.failure(IllegalArgumentException("Select a chat or user"))
+                }
+                resolvedChatId.fold(
+                    onSuccess = { chatId ->
+                        val clean = text.trim().take(980)
+                        val forwardedText = if (clean.startsWith("Forwarded:")) clean else "Forwarded: $clean"
+                        repository.sendChatMessage(chatId, forwardedText).fold(
+                            onSuccess = {
+                                _statusBanner.value = "Message forwarded"
+                                onDone()
+                            },
+                            onFailure = { e -> _statusBanner.value = e.localizedMessage ?: "Failed to forward" }
+                        )
+                    },
+                    onFailure = { e -> _statusBanner.value = e.localizedMessage ?: "Failed to open chat" }
+                )
+            } finally {
+                endAction(key)
+            }
+        }
+    }
 
     fun setTyping(chatId: String, typing: Boolean) {
         viewModelScope.launch { repository.setTypingStatus(chatId, typing) }
@@ -670,8 +851,36 @@ class MainViewModel(
         repo.claimDailyCoins()
     }
 
-    fun upgradePlan(plan: SubscriptionPlan) = launchMutation("upgrade_${plan.code}", "Upgraded to ${plan.code}!") { repo ->
-        repo.upgradeSubscription(plan)
+    fun upgradePlan(plan: SubscriptionPlan, paystackReference: String = "") =
+        launchMutation("upgrade_${plan.code}", "Upgraded to ${plan.code}!") { repo ->
+            repo.upgradeSubscription(plan, paystackReference)
+        }
+
+    fun withdrawCoins(
+        amountCoins: Long,
+        payoutMethod: String,
+        destination: String,
+        idempotencyKey: String,
+        onDone: () -> Unit = {}
+    ) {
+        val key = "withdraw_coins"
+        if (key in _loadingActions.value) return
+        viewModelScope.launch {
+            beginAction(key)
+            try {
+                repository.withdrawCoins(amountCoins, payoutMethod, destination, idempotencyKey).fold(
+                    onSuccess = {
+                        _statusBanner.value = "Withdrawal request submitted ($amountCoins WeCoins)"
+                        onDone()
+                    },
+                    onFailure = { e ->
+                        _statusBanner.value = e.localizedMessage ?: "Withdrawal failed"
+                    }
+                )
+            } finally {
+                endAction(key)
+            }
+        }
     }
 
     fun createListing(

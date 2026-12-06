@@ -59,9 +59,9 @@ fun EditProfileScreen(
         education: String,
         relationshipStatus: String,
         photoUrl: String,
-        coverPhotoUrl: String,
-        emailVerified: Boolean?
+        coverPhotoUrl: String
     ) -> Unit,
+    onEmailVerified: (email: String, verificationProof: String) -> Unit = { _, _ -> },
     onShowMessage: (String) -> Unit,
     onBack: () -> Unit
 ) {
@@ -122,8 +122,17 @@ fun EditProfileScreen(
                     )
                 }
             } else {
-                photoUrl = uri.toString()
-                onShowMessage("Selected photo locally. Add Cloudinary Cloud Name + Preset above for cloud URL.")
+                uploadingMedia = true
+                scope.launch {
+                    val compressed = encodeCompressedWebpDataUri(context, uri)
+                    uploadingMedia = false
+                    if (!compressed.isNullOrBlank()) {
+                        photoUrl = compressed
+                        onShowMessage("Profile photo compressed cleanly. Ready to save.")
+                    } else {
+                        onShowMessage("Unable to process selected image. Choose a JPG/PNG under 5MB.")
+                    }
+                }
             }
         }
     }
@@ -149,8 +158,17 @@ fun EditProfileScreen(
                     )
                 }
             } else {
-                coverPhotoUrl = uri.toString()
-                onShowMessage("Selected cover photo locally. Add Cloudinary Cloud Name + Preset above for cloud URL.")
+                uploadingMedia = true
+                scope.launch {
+                    val compressed = encodeCompressedWebpDataUri(context, uri)
+                    uploadingMedia = false
+                    if (!compressed.isNullOrBlank()) {
+                        coverPhotoUrl = compressed
+                        onShowMessage("Cover photo compressed cleanly. Ready to save.")
+                    } else {
+                        onShowMessage("Unable to process selected image. Choose a JPG/PNG under 5MB.")
+                    }
+                }
             }
         }
     }
@@ -179,8 +197,9 @@ fun EditProfileScreen(
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Profile & Cover Photos", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     if (coverPhotoUrl.isNotBlank()) {
+                        val coverReq = rememberWeAppImageRequest(coverPhotoUrl)
                         AsyncImage(
-                            model = coverPhotoUrl,
+                            model = coverReq,
                             contentDescription = "Cover preview",
                             modifier = Modifier.fillMaxWidth().height(110.dp).clip(RoundedCornerShape(12.dp)),
                             contentScale = ContentScale.Crop
@@ -245,7 +264,10 @@ fun EditProfileScreen(
                 strings = strings,
                 currentLanguage = currentUser.language,
                 darkSurface = false,
-                onVerified = { verifiedEmail -> verifiedEmailAddress = verifiedEmail }
+                onVerified = { verifiedEmail, proof ->
+                    verifiedEmailAddress = verifiedEmail
+                    onEmailVerified(verifiedEmail, proof)
+                }
             )
             OutlinedTextField(value = phone, onValueChange = { phone = it.take(25) }, label = { Text(strings.phoneLabel) }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = dob, onValueChange = { dob = it.take(30) }, label = { Text("Date of Birth (e.g. 1999-05-12)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -310,12 +332,11 @@ fun EditProfileScreen(
                 modifier = Modifier.fillMaxWidth(),
                 testTag = "save_account_settings_button",
                 onClick = {
-                    val isEmailVerifiedNow = verifiedEmailAddress?.equals(email.trim(), ignoreCase = true) == true
                     onSaveCloudinaryConfig(cloudNameInput, uploadPresetInput)
                     onSaveAccount(
                         displayName, username, email, phone, dob, gender,
                         selectedCountry, selectedState, city, bio, website, work, education,
-                        relationshipStatus, photoUrl, coverPhotoUrl, isEmailVerifiedNow
+                        relationshipStatus, photoUrl, coverPhotoUrl
                     )
                 }
             )

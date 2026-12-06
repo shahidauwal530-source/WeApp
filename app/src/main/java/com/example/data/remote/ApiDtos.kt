@@ -17,6 +17,7 @@ import com.example.data.Story
 import com.example.data.UserNotification
 import com.example.data.VideoReel
 import com.example.data.WalletTransaction
+import com.example.data.WithdrawRecord
 
 @Keep
 data class ApiErrorEnvelope(
@@ -41,7 +42,11 @@ data class CheckUsernameResponse(val available: Boolean = false)
 data class AuthResponse(
     val token: String = "",
     val user: PrivateUser? = null,
-    val isNewUser: Boolean = false
+    val isNewUser: Boolean = false,
+    val requiresTwoFactor: Boolean = false,
+    val challengeToken: String = "",
+    val twoFactorEmailMasked: String = "",
+    val userId: String = ""
 )
 
 @Keep
@@ -70,7 +75,8 @@ data class SendEmailOtpResponse(
 @Keep
 data class VerifyEmailOtpResponse(
     val verified: Boolean = false,
-    val email: String = ""
+    val email: String = "",
+    val verificationProof: String = ""
 )
 
 @Keep
@@ -83,13 +89,24 @@ data class StoriesResponse(val stories: List<Story> = emptyList())
 data class StoryResponse(val story: Story? = null)
 
 @Keep
-data class PostsResponse(val posts: List<Post> = emptyList())
+data class PostsResponse(
+    val posts: List<Post> = emptyList(),
+    val page: Int = 1,
+    val limit: Int = 10,
+    val hasMore: Boolean = false
+)
 
 @Keep
 data class PostResponse(val post: Post? = null)
 
 @Keep
 data class LikeResponse(val liked: Boolean = false)
+
+@Keep
+data class SavePostResponse(val saved: Boolean = false)
+
+@Keep
+data class StarMessageResponse(val starred: Boolean = false)
 
 @Keep
 data class CommentsResponse(val comments: List<Comment> = emptyList())
@@ -131,6 +148,22 @@ data class LiveMessagesResponse(val messages: List<LiveMessage> = emptyList())
 data class WalletTransactionsResponse(val transactions: List<WalletTransaction> = emptyList())
 
 @Keep
+data class WithdrawalsListResponse(val withdrawals: List<WithdrawRecord> = emptyList())
+
+@Keep
+data class WithdrawResponse(
+    val user: PrivateUser? = null,
+    val withdraw: WithdrawRecord? = null,
+    val idempotentReplay: Boolean = false
+)
+
+@Keep
+data class WatchVideoRewardResponse(
+    val user: PrivateUser? = null,
+    val awardedCoins: Long = 0L
+)
+
+@Keep
 data class SafetyListResponse(val safetyList: List<SafetyListEntry> = emptyList())
 
 @Keep
@@ -143,7 +176,9 @@ data class SessionsResponse(val sessions: List<LoginSession> = emptyList())
 data class FeedPrefsResponse(
     val likedPostIds: List<String> = emptyList(),
     val likedVideoIds: List<String> = emptyList(),
+    val likedCommentIds: List<String> = emptyList(),
     val hiddenPostIds: List<String> = emptyList(),
+    val savedPostIds: List<String> = emptyList(),
     val followingIds: List<String> = emptyList()
 )
 
@@ -180,6 +215,20 @@ data class LoginRequest(
     val password: String,
     val deviceName: String,
     val deviceKey: String
+)
+
+@Keep
+data class VerifyTwoFactorRequest(
+    val challengeToken: String,
+    val code: String,
+    val deviceName: String,
+    val deviceKey: String
+)
+
+@Keep
+data class LogoutRequest(
+    val deviceKey: String,
+    val allDevices: Boolean = false
 )
 
 @Keep
@@ -232,7 +281,8 @@ data class UpdatePasswordRequest(
 data class SendEmailOtpRequest(
     val email: String,
     val purpose: String = "verify_email",
-    val language: String = "en"
+    val language: String = "en",
+    val challengeToken: String = ""
 )
 
 @Keep
@@ -269,12 +319,15 @@ data class UpdateAccountRequest(
     val education: String,
     val relationshipStatus: String,
     val photoUrl: String,
-    val coverPhotoUrl: String,
-    val emailVerified: Boolean? = null
+    val coverPhotoUrl: String
 )
 
 @Keep
-data class MarkEmailVerifiedRequest(val email: String)
+data class MarkEmailVerifiedRequest(
+    val email: String,
+    val verificationProof: String = "",
+    val code: String = ""
+)
 
 @Keep
 data class UpdatePrivacyRequest(
@@ -318,9 +371,13 @@ data class UpdateAppearanceRequest(
     val fontSize: String,
     val language: String,
     val dataSaver: Boolean,
+    val batterySaver: Boolean = false,
     val autoPlayVideos: Boolean,
     val showFewerAds: Boolean
 )
+
+@Keep
+data class RegisterPushTokenRequest(val fcmToken: String)
 
 @Keep
 data class SessionRegisterRequest(
@@ -343,6 +400,9 @@ data class CreatePostRequest(
     val mediaUrl: String = "",
     val mediaType: String = "none"
 )
+
+@Keep
+data class UpdatePostRequest(val content: String)
 
 @Keep
 data class CreateCommentRequest(val text: String)
@@ -382,7 +442,12 @@ data class CreateGroupChatRequest(
 )
 
 @Keep
-data class SendMessageRequest(val text: String)
+data class SendMessageRequest(
+    val text: String,
+    val replyToMessageId: String = "",
+    val replyToSenderName: String = "",
+    val replyToText: String = ""
+)
 
 @Keep
 data class TypingStatusRequest(val typing: Boolean)
@@ -402,7 +467,24 @@ data class CreateLiveRoomRequest(val title: String, val topic: String)
 data class AdjustViewerRequest(val delta: Int)
 
 @Keep
-data class UpgradePlanRequest(val plan: String)
+data class UpgradePlanRequest(
+    val plan: String,
+    val paystackReference: String = ""
+)
+
+@Keep
+data class WithdrawRequest(
+    val amountCoins: Long,
+    val payoutMethod: String,
+    val destination: String,
+    val idempotencyKey: String
+)
+
+@Keep
+data class WatchVideoRewardRequest(
+    val videoId: String,
+    val watchSeconds: Int
+)
 
 @Keep
 data class SafetyEntryRequest(val targetName: String, val listType: String)

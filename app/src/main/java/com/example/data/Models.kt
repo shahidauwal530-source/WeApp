@@ -40,6 +40,7 @@ data class PrivateUser(
     val fontSize: String = "medium",
     val language: String = "en",
     val dataSaver: Boolean = false,
+    val batterySaver: Boolean = false,
     val autoPlayVideos: Boolean = true,
     val showFewerAds: Boolean = false,
     val twoFactorEnabled: Boolean = false,
@@ -146,10 +147,12 @@ data class Post(
 @Keep
 data class Comment(
     val id: String = "",
+    val parentType: String = "post",
     val parentId: String = "",
     val authorId: String = "",
     val authorName: String = "",
     val text: String = "",
+    val likesCount: Long = 0L,
     val visibility: String = "public",
     val createdAt: Long? = null
 )
@@ -228,6 +231,11 @@ data class ChatMessage(
     val senderId: String = "",
     val senderName: String = "",
     val text: String = "",
+    val replyToMessageId: String = "",
+    val replyToSenderName: String = "",
+    val replyToText: String = "",
+    val starredBy: List<String> = emptyList(),
+    val deletedForEveryone: Boolean = false,
     val createdAt: Long? = null
 )
 
@@ -282,6 +290,18 @@ data class WalletTransaction(
     val title: String = "",
     val txType: String = "earn",
     val amount: Long = 0L,
+    val createdAt: Long? = null
+)
+
+@Keep
+data class WithdrawRecord(
+    val id: String = "",
+    val userId: String = "",
+    val amountCoins: Long = 0L,
+    val payoutMethod: String = "bank_transfer",
+    val destinationMasked: String = "",
+    val status: String = "pending",
+    val accountAgeHours: Long = 0L,
     val createdAt: Long? = null
 )
 

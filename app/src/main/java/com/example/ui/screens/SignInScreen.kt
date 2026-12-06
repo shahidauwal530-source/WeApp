@@ -40,6 +40,7 @@ import com.example.data.PrivateUser
 import com.example.data.remote.ApiClient
 import com.example.data.remote.ForgotPasswordResetRequest
 import com.example.data.remote.LoginRequest
+import com.example.data.remote.VerifyTwoFactorRequest
 import com.example.localization.AppStrings
 import com.example.security.EmailSendResult
 import com.example.security.EmailVerificationService
@@ -95,6 +96,8 @@ fun SignInScreen(
     var showSignInDialPicker by remember { mutableStateOf(false) }
     var showForgotPasswordDialog by remember { mutableStateOf(false) }
     var showPhoneOtpDialog by remember { mutableStateOf(false) }
+    var twoFactorChallengeToken by remember { mutableStateOf<String?>(null) }
+    var twoFactorMaskedEmail by remember { mutableStateOf("") }
     val scrollState = rememberScrollState()
 
     BackHandler(enabled = usePhoneSignIn) {
@@ -163,13 +166,21 @@ fun SignInScreen(
                     )
                 )
                 val user = response.user
-                if (response.token.isBlank() || user == null) {
-                    errorMessage = "Unable to start login session. Please try again."
-                } else {
-                    val savedHint = activeIdentifier.ifBlank { user.email.ifBlank { user.phone } }
-                    signInPassword = ""
-                    onRememberSessionChanged(rememberSession, savedHint)
-                    onLoginSuccess(response.token, user, rememberSession, savedHint)
+                when {
+                    response.requiresTwoFactor && response.challengeToken.isNotBlank() -> {
+                        twoFactorChallengeToken = response.challengeToken
+                        twoFactorMaskedEmail = response.twoFactorEmailMasked.ifBlank { activeIdentifier }
+                        errorMessage = null
+                    }
+                    response.token.isBlank() || user == null -> {
+                        errorMessage = "Unable to start login session. Please try again."
+                    }
+                    else -> {
+                        val savedHint = activeIdentifier.ifBlank { user.email.ifBlank { user.phone } }
+                        signInPassword = ""
+                        onRememberSessionChanged(rememberSession, savedHint)
+                        onLoginSuccess(response.token, user, rememberSession, savedHint)
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -695,6 +706,179 @@ fun SignInScreen(
             }
         )
     }
+
+    val activeTwoFactorToken = twoFactorChallengeToken
+    if (!activeTwoFactorToken.isNullOrBlank()) {
+        TwoFactorLoginDialog(
+            challengeToken = activeTwoFactorToken,
+            maskedEmail = twoFactorMaskedEmail,
+            currentLanguage = currentLanguage,
+            onDismiss = {
+                twoFactorChallengeToken = null
+                twoFactorMaskedEmail = ""
+            },
+            onVerified = { token, user ->
+                twoFactorChallengeToken = null
+                twoFactorMaskedEmail = ""
+                signInPassword = ""
+                val savedHint = signInIdentifier.trim().ifBlank { user.email.ifBlank { user.phone } }
+                onRememberSessionChanged(rememberSession, savedHint)
+                onLoginSuccess(token, user, rememberSession, savedHint)
+            }
+        )
+    }
+}
+
+@Composable
+private fun TwoFactorLoginDialog(
+    challengeToken: String,
+    maskedEmail: String,
+    currentLanguage: String,
+    onDismiss: () -> Unit,
+    onVerified: (token: String, user: PrivateUser) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var codeInput by remember { mutableStateOf("") }
+    var isVerifying by remember { mutableStateOf(false) }
+    var isResending by remember { mutableStateOf(false) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var isError by remember { mutableStateOf(false) }
+    val lightFieldColors = weAppLightAuthFieldColors()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color.White,
+        titleContentColor = Color(0xFF0F172A),
+        textContentColor = Color(0xFF0F172A),
+        title = { Text("Two-Factor Verification", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Enter the 6-digit login verification code sent to ${maskedEmail.ifBlank { "your email" }}.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color(0xFF334155)
+                )
+                OutlinedTextField(
+                    value = codeInput,
+                    onValueChange = { raw ->
+                        codeInput = raw.filter { it.isDigit() }.take(6)
+                        statusMessage = null
+                        isError = false
+                    },
+                    label = { Text("6-Digit 2FA Code") },
+                    placeholder = { Text("123456") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Done
+                    ),
+                    colors = lightFieldColors,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("two_factor_code_input")
+                )
+                WeAppOutlinedButton(
+                    onClick = {
+                        if (isResending || isVerifying) return@WeAppOutlinedButton
+                        scope.launch {
+                            isResending = true
+                            statusMessage = null
+                            isError = false
+                            when (
+                                val res = EmailVerificationService.sendVerification(
+                                    email = "",
+                                    language = currentLanguage,
+                                    purpose = "2fa_login",
+                                    challengeToken = challengeToken
+                                )
+                            ) {
+                                is EmailSendResult.OtpCodeSent -> {
+                                    isError = false
+                                    statusMessage = "New 6-digit 2FA code sent. Expires in ${res.expiresMinutes} min."
+                                }
+                                is EmailSendResult.AlreadyVerified -> Unit
+                                is EmailSendResult.Error -> {
+                                    isError = true
+                                    statusMessage = res.message
+                                }
+                            }
+                            isResending = false
+                        }
+                    },
+                    enabled = !isResending && !isVerifying,
+                    isLoading = isResending,
+                    autoTapLoading = false,
+                    border = BorderStroke(1.2.dp, WePurple),
+                    spinnerColor = WePurple,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("two_factor_resend_button")
+                ) {
+                    Text("Resend 2FA Code", color = WePurple, fontWeight = FontWeight.Bold)
+                }
+                if (statusMessage != null) {
+                    Text(
+                        text = statusMessage ?: "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isError) WeRose else WeEmerald
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            WeAppButton(
+                onClick = {
+                    if (isVerifying) return@WeAppButton
+                    if (codeInput.length != 6) {
+                        isError = true
+                        statusMessage = "Enter the 6-digit code sent to your email."
+                        return@WeAppButton
+                    }
+                    scope.launch {
+                        isVerifying = true
+                        statusMessage = null
+                        isError = false
+                        try {
+                            val res = ApiClient.service().verifyTwoFactor(
+                                VerifyTwoFactorRequest(
+                                    challengeToken = challengeToken,
+                                    code = codeInput,
+                                    deviceName = ApiClient.currentDeviceName(),
+                                    deviceKey = ApiClient.currentDeviceKey()
+                                )
+                            )
+                            val user = res.user
+                            if (res.token.isBlank() || user == null) {
+                                isError = true
+                                statusMessage = "Could not complete 2FA verification."
+                            } else {
+                                onVerified(res.token, user)
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            isError = true
+                            statusMessage = ApiClient.parseErrorMessage(e, "Invalid or expired 2FA code.")
+                        } finally {
+                            isVerifying = false
+                        }
+                    }
+                },
+                enabled = codeInput.length == 6 && !isVerifying,
+                isLoading = isVerifying,
+                autoTapLoading = false,
+                modifier = Modifier.testTag("two_factor_verify_button")
+            ) {
+                Text("Verify & Sign In")
+            }
+        },
+        dismissButton = {
+            WeAppTextButton(onClick = onDismiss) {
+                Text("Cancel", color = Color(0xFF475569))
+            }
+        }
+    )
 }
 
 @Composable

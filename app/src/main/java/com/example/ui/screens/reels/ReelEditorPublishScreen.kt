@@ -49,6 +49,8 @@ fun ReelEditorPublishScreen(
     initialMusic: ReelMusicTrack,
     cloudinaryCloudName: String,
     cloudinaryUploadPreset: String,
+    dataSaver: Boolean = false,
+    batterySaver: Boolean = false,
     onSaveCloudinaryConfig: (cloudName: String, uploadPreset: String) -> Unit,
     onBack: () -> Unit,
     onPublishReel: (
@@ -92,9 +94,22 @@ fun ReelEditorPublishScreen(
     var showCloudinarySetupDialog by remember { mutableStateOf(false) }
 
     val audioLoopPlayer = remember(context) { ReelAudioLoopPlayer(context) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
 
-    DisposableEffect(Unit) {
-        onDispose { audioLoopPlayer.release() }
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE ||
+                event == androidx.lifecycle.Lifecycle.Event.ON_STOP
+            ) {
+                isPreviewPlaying = false
+                audioLoopPlayer.sync(null, shouldPlay = false)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            audioLoopPlayer.release()
+        }
     }
 
     LaunchedEffect(videoUri) {
@@ -128,9 +143,11 @@ fun ReelEditorPublishScreen(
                 trimEndMs = trimEndMs,
                 totalDurationMs = totalDurationMs,
                 filter = selectedFilter,
+                lowBitrateMode = dataSaver || batterySaver,
+                lowestMode = dataSaver && batterySaver,
                 onProgress = { p ->
                     uploadProgress = (p * 0.35f).coerceIn(0.05f, 0.35f)
-                    uploadStatusText = "Applying effects & trim (${(p * 100).toInt()}%)..."
+                    uploadStatusText = "Compressing 720p & effects (${(p * 100).toInt()}%)..."
                 }
             )
 
@@ -401,7 +418,7 @@ fun ReelEditorPublishScreen(
             // Caption Input
             OutlinedTextField(
                 value = caption,
-                onValueChange = { caption = it.take(400) },
+                onValueChange = { caption = it.take(5000) },
                 label = { Text("Write a caption & #hashtags...", color = Color.White.copy(alpha = 0.7f)) },
                 maxLines = 3,
                 enabled = !isUploading,

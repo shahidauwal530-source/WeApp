@@ -2,6 +2,7 @@ require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
+const rateLimit = require('express-rate-limit');
 const { connectDatabase, getDbStatus } = require('./config/db');
 const { sanitizeInputs } = require('./middleware/sanitize');
 
@@ -15,12 +16,30 @@ const marketplaceRoutes = require('./routes/marketplace');
 const liveRoutes = require('./routes/live');
 const walletRoutes = require('./routes/wallet');
 const safetyRoutes = require('./routes/safety');
+const uploadRoutes = require('./routes/uploads');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 5000;
 
 app.set('trust proxy', 1);
-app.use(helmet());
+app.use(
+  helmet({
+    hsts: { maxAge: 31536000, includeSubDomains: true, preload: true },
+    referrerPolicy: { policy: 'no-referrer' }
+  })
+);
+
+// Enforce HTTPS in production environments (or when ENFORCE_HTTPS=true)
+const enforceHttps = process.env.NODE_ENV === 'production' || process.env.ENFORCE_HTTPS === 'true';
+app.use((req, res, next) => {
+  if (!enforceHttps) return next();
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  const isSecure = req.secure || forwardedProto === 'https';
+  if (!isSecure) {
+    return res.status(403).json({ error: 'HTTPS is required for all WeApp API requests.' });
+  }
+  return next();
+});
 
 const allowedOrigins = (process.env.CORS_ORIGIN || '')
   .split(',')
@@ -30,24 +49,39 @@ const allowedOrigins = (process.env.CORS_ORIGIN || '')
 app.use(
   cors({
     origin(origin, callback) {
-      // Allow native Android / curl clients with no Origin header, or explicitly configured browser origins
-      if (!origin || allowedOrigins.includes(origin)) {
+      // Allow native mobile clients without an Origin header, or explicitly configured WeApp origins
+      if (!origin) {
+        return callback(null, true);
+      }
+      if (allowedOrigins.includes(origin)) {
         return callback(null, true);
       }
       return callback(new Error('Origin not allowed by CORS policy'));
     },
+    methods: ['GET', 'POST', 'PUT', 'DELETE'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key', 'X-Device-Key'],
     credentials: false
   })
 );
 
-app.use(express.json({ limit: '4mb' }));
+const globalLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many requests. Please slow down.' }
+});
+app.use('/api/', globalLimiter);
+
+app.use(express.json({ limit: '6mb' }));
 app.use(sanitizeInputs);
 
 app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
-    server: 'WeApp Node.js + MongoDB Atlas API',
+    server: 'WeApp API',
     database: getDbStatus(),
+    httpsEnforced: enforceHttps,
     timestampMillis: Date.now()
   });
 });
@@ -62,6 +96,7 @@ app.use('/api/marketplace', marketplaceRoutes);
 app.use('/api/live', liveRoutes);
 app.use('/api/wallet', walletRoutes);
 app.use('/api/safety', safetyRoutes);
+app.use('/api/upload', uploadRoutes);
 
 app.use((_req, res) => {
   res.status(404).json({ error: 'Endpoint not found.' });
@@ -85,8 +120,12 @@ async function start() {
     console.error('[DB] Initial MongoDB Atlas connection failed:', err.message);
   }
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`[SERVER] WeApp API listening on http://0.0.0.0:${PORT}`);
+    console.log(`[SERVER] WeApp API listening on port ${PORT}`);
   });
 }
 
-start();
+if (require.main === module) {
+  start();
+}
+
+module.exports = { app, start };

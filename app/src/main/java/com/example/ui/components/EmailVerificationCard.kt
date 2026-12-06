@@ -32,7 +32,7 @@ fun EmailVerificationCard(
     strings: AppStrings,
     currentLanguage: String = "en",
     darkSurface: Boolean = true,
-    onVerified: (String) -> Unit,
+    onVerified: (email: String, verificationProof: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val normalizedEmail = email.trim().lowercase()
@@ -111,7 +111,7 @@ fun EmailVerificationCard(
                     codeRequested = false
                     statusIsError = false
                     statusMessage = null
-                    onVerified(res.email)
+                    onVerified(res.email, "")
                 }
                 is EmailSendResult.Error -> {
                     if (res.cooldownRemainingSeconds > 0) {
@@ -235,7 +235,7 @@ fun EmailVerificationCard(
                                         statusMessage = null
                                         codeInput = ""
                                         codeRequested = false
-                                        onVerified(check.email)
+                                        onVerified(check.email, check.verificationProof)
                                     }
                                     is EmailVerifyResult.Invalid -> {
                                         statusIsError = true

@@ -3,14 +3,18 @@ const mongoose = require('mongoose');
 const { LiveRoom, LiveMessage, serializeEntity } = require('../models');
 const { requireDatabase } = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
-const { cleanString, cleanInt } = require('../middleware/sanitize');
+const { cleanString, cleanInt, rejectSuspiciousPayload } = require('../middleware/sanitize');
+const { getBlockedUserIdsFor, areUsersBlocked } = require('../utils/blocks');
 
 const router = express.Router();
 
 // GET /api/live
-router.get('/', requireDatabase, requireAuth, async (_req, res, next) => {
+router.get('/', requireDatabase, requireAuth, async (req, res, next) => {
   try {
-    const docs = await LiveRoom.find({ visibility: 'public' }).sort({ createdAt: -1 }).limit(30).lean();
+    const blockedIds = Array.from(await getBlockedUserIdsFor(req.userId));
+    const query = { visibility: 'public' };
+    if (blockedIds.length > 0) query.hostId = { $nin: blockedIds };
+    const docs = await LiveRoom.find(query).sort({ createdAt: -1 }).limit(30).lean();
     return res.json({ rooms: docs.map((d) => serializeEntity(d)) });
   } catch (err) {
     return next(err);
@@ -20,6 +24,9 @@ router.get('/', requireDatabase, requireAuth, async (_req, res, next) => {
 // POST /api/live
 router.post('/', requireDatabase, requireAuth, async (req, res, next) => {
   try {
+    if (await rejectSuspiciousPayload(req, res, { fields: ['title', 'topic'], routeName: 'live/create' })) {
+      return;
+    }
     const title = cleanString(req.body.title, 100);
     if (!title) return res.status(400).json({ error: 'Live room title is required.' });
     const doc = await LiveRoom.create({
@@ -58,7 +65,10 @@ router.post('/:roomId/viewer', requireDatabase, requireAuth, async (req, res, ne
 router.get('/:roomId/messages', requireDatabase, requireAuth, async (req, res, next) => {
   try {
     const roomId = cleanString(req.params.roomId, 64);
-    const docs = await LiveMessage.find({ roomId, visibility: 'public' }).sort({ createdAt: 1 }).limit(120).lean();
+    const blockedIds = Array.from(await getBlockedUserIdsFor(req.userId));
+    const query = { roomId, visibility: 'public' };
+    if (blockedIds.length > 0) query.senderId = { $nin: blockedIds };
+    const docs = await LiveMessage.find(query).sort({ createdAt: 1 }).limit(120).lean();
     return res.json({ messages: docs.map((d) => serializeEntity(d)) });
   } catch (err) {
     return next(err);
@@ -68,7 +78,16 @@ router.get('/:roomId/messages', requireDatabase, requireAuth, async (req, res, n
 // POST /api/live/:roomId/messages
 router.post('/:roomId/messages', requireDatabase, requireAuth, async (req, res, next) => {
   try {
+    if (await rejectSuspiciousPayload(req, res, { fields: ['text'], routeName: 'live/messages' })) {
+      return;
+    }
     const roomId = cleanString(req.params.roomId, 64);
+    if (mongoose.isValidObjectId(roomId)) {
+      const room = await LiveRoom.findById(roomId).select('hostId').lean();
+      if (room && (await areUsersBlocked(req.userId, room.hostId))) {
+        return res.status(403).json({ error: 'Cannot message in this live room.' });
+      }
+    }
     const text = cleanString(req.body.text, 300);
     if (!text) return res.status(400).json({ error: 'Message cannot be empty.' });
     const doc = await LiveMessage.create({

@@ -59,12 +59,13 @@ object PasswordSecurity {
     }
 
     fun validateNewPassword(password: String, confirmPassword: String): String? {
-        val strength = evaluateStrength(password)
+        val hasUppercase = password.any { it.isUpperCase() }
+        val hasDigit = password.any { it.isDigit() }
         return when {
             password.length < 8 -> "Password must be at least 8 characters long."
             password.length > 128 -> "Password must be 128 characters or fewer."
-            !strength.hasLetter || !strength.hasDigit ->
-                "Password must include at least one letter and one number."
+            !hasUppercase -> "Password must include at least one capital letter."
+            !hasDigit -> "Password must include at least one number."
             password != confirmPassword -> "Password and Confirm Password do not match."
             else -> null
         }

@@ -28,6 +28,12 @@ interface WeAppApiService {
     @POST("api/auth/login")
     suspend fun login(@Body body: LoginRequest): AuthResponse
 
+    @POST("api/auth/login/verify-2fa")
+    suspend fun verifyTwoFactor(@Body body: VerifyTwoFactorRequest): AuthResponse
+
+    @POST("api/auth/logout")
+    suspend fun logout(@Body body: LogoutRequest): OkResponse
+
     @POST("api/auth/google")
     suspend fun googleAuth(@Body body: GoogleAuthRequest): AuthResponse
 
@@ -114,10 +120,31 @@ interface WeAppApiService {
     suspend fun createStory(@Body body: CreateStoryRequest): StoryResponse
 
     @GET("api/feed/posts")
-    suspend fun getPosts(): PostsResponse
+    suspend fun getPosts(
+        @Query("page") page: Int = 1,
+        @Query("limit") limit: Int = 10
+    ): PostsResponse
 
     @POST("api/feed/posts")
     suspend fun createPost(@Body body: CreatePostRequest): PostResponse
+
+    @PUT("api/feed/posts/{postId}")
+    suspend fun updatePost(
+        @Path("postId") postId: String,
+        @Body body: UpdatePostRequest
+    ): PostResponse
+
+    @DELETE("api/feed/posts/{postId}")
+    suspend fun deletePost(@Path("postId") postId: String): OkResponse
+
+    @POST("api/feed/posts/{postId}/save")
+    suspend fun savePost(@Path("postId") postId: String): SavePostResponse
+
+    @DELETE("api/feed/posts/{postId}/save")
+    suspend fun unsavePost(@Path("postId") postId: String): SavePostResponse
+
+    @GET("api/feed/saved")
+    suspend fun getSavedPosts(): PostsResponse
 
     @POST("api/feed/posts/{postId}/like")
     suspend fun likePost(@Path("postId") postId: String): LikeResponse
@@ -133,6 +160,15 @@ interface WeAppApiService {
         @Path("postId") postId: String,
         @Body body: CreateCommentRequest
     ): CommentResponse
+
+    @POST("api/feed/comments/{commentId}/like")
+    suspend fun likeComment(@Path("commentId") commentId: String): LikeResponse
+
+    @DELETE("api/feed/comments/{commentId}/like")
+    suspend fun unlikeComment(@Path("commentId") commentId: String): LikeResponse
+
+    @DELETE("api/feed/comments/{commentId}")
+    suspend fun deleteComment(@Path("commentId") commentId: String): OkResponse
 
     @POST("api/feed/posts/{postId}/share")
     suspend fun sharePost(@Path("postId") postId: String): OkResponse
@@ -203,6 +239,25 @@ interface WeAppApiService {
         @Body body: SendMessageRequest
     ): OkResponse
 
+    @POST("api/chats/{chatId}/messages/{messageId}/star")
+    suspend fun starChatMessage(
+        @Path("chatId") chatId: String,
+        @Path("messageId") messageId: String
+    ): StarMessageResponse
+
+    @DELETE("api/chats/{chatId}/messages/{messageId}/star")
+    suspend fun unstarChatMessage(
+        @Path("chatId") chatId: String,
+        @Path("messageId") messageId: String
+    ): StarMessageResponse
+
+    @DELETE("api/chats/{chatId}/messages/{messageId}")
+    suspend fun deleteChatMessage(
+        @Path("chatId") chatId: String,
+        @Path("messageId") messageId: String,
+        @Query("scope") scope: String = "me"
+    ): OkResponse
+
     @POST("api/chats/{chatId}/typing")
     suspend fun setTypingStatus(
         @Path("chatId") chatId: String,
@@ -251,11 +306,20 @@ interface WeAppApiService {
     @GET("api/wallet/transactions")
     suspend fun getWalletTransactions(): WalletTransactionsResponse
 
+    @GET("api/wallet/withdrawals")
+    suspend fun getWithdrawals(): WithdrawalsListResponse
+
     @POST("api/wallet/claim-daily")
     suspend fun claimDailyCoins(): UserResponse
 
+    @POST("api/wallet/watch-video")
+    suspend fun watchVideoReward(@Body body: WatchVideoRewardRequest): WatchVideoRewardResponse
+
     @POST("api/wallet/upgrade-plan")
     suspend fun upgradePlan(@Body body: UpgradePlanRequest): UserResponse
+
+    @POST("api/wallet/withdraw")
+    suspend fun withdrawCoins(@Body body: WithdrawRequest): WithdrawResponse
 
     // --- Safety & Notifications ---
 
@@ -279,4 +343,7 @@ interface WeAppApiService {
 
     @POST("api/safety/notifications/read-all")
     suspend fun markAllNotificationsRead(): OkResponse
+
+    @PUT("api/safety/push-token")
+    suspend fun registerPushToken(@Body body: RegisterPushTokenRequest): OkResponse
 }

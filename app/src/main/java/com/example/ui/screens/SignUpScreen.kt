@@ -390,7 +390,7 @@ fun SignUpScreen(
                     value = signUpPassword,
                     onValueChange = { signUpPassword = it.take(128); errorMessage = null },
                     label = { Text("Password") },
-                    placeholder = { Text("Min. 8 chars with letters & numbers") },
+                    placeholder = { Text("8+ chars, 1 capital letter & 1 number") },
                     leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
                     trailingIcon = {
                         WeAppIconButton(

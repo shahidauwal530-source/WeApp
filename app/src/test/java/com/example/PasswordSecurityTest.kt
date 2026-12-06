@@ -16,6 +16,7 @@ class PasswordSecurityTest {
         assertNotNull(PasswordSecurity.validateNewPassword("short1", "short1"))
         assertNotNull(PasswordSecurity.validateNewPassword("onlyletters", "onlyletters"))
         assertNotNull(PasswordSecurity.validateNewPassword("12345678", "12345678"))
+        assertNotNull(PasswordSecurity.validateNewPassword("weapp123", "weapp123"))
         assertNotNull(PasswordSecurity.validateNewPassword("WeApp2026", "Mismatch2026"))
         assertNull(PasswordSecurity.validateNewPassword("WeApp2026!", "WeApp2026!"))
     }

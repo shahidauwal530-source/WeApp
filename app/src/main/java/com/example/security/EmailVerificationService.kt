@@ -4,6 +4,8 @@ import com.example.data.remote.ApiClient
 import com.example.data.remote.SendEmailOtpRequest
 import com.example.data.remote.VerifyEmailOtpRequest
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import java.io.IOException
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 
@@ -20,7 +22,11 @@ sealed class EmailSendResult {
 }
 
 sealed class EmailVerifyResult {
-    data class Verified(val email: String, val method: String) : EmailVerifyResult()
+    data class Verified(
+        val email: String,
+        val method: String,
+        val verificationProof: String = ""
+    ) : EmailVerifyResult()
     data class Invalid(val message: String, val attemptsRemaining: Int? = null) : EmailVerifyResult()
 }
 
@@ -154,10 +160,12 @@ object EmailVerificationService {
     suspend fun sendVerification(
         email: String,
         language: String = "en",
-        purpose: String = "verify_email"
+        purpose: String = "verify_email",
+        challengeToken: String = ""
     ): EmailSendResult {
         val normalized = email.trim().lowercase()
-        if (!isValidEmail(normalized)) {
+        val hasChallenge = purpose == "2fa_login" && challengeToken.isNotBlank()
+        if (!hasChallenge && !isValidEmail(normalized)) {
             val msg = if (language == "ha") {
                 "Shigar da ingantaccen adireshin imel tukuna."
             } else {
@@ -166,27 +174,40 @@ object EmailVerificationService {
             return EmailSendResult.Error(msg)
         }
 
-        return try {
-            val res = ApiClient.service().sendEmailOtp(
-                SendEmailOtpRequest(
+        val request = SendEmailOtpRequest(
+            email = normalized,
+            purpose = purpose,
+            language = language,
+            challengeToken = challengeToken
+        )
+        var lastError: Exception? = null
+        for (attempt in 0..1) {
+            try {
+                val res = ApiClient.service().sendEmailOtp(request)
+                return EmailSendResult.OtpCodeSent(
                     email = normalized,
-                    purpose = purpose,
-                    language = language
+                    expiresMinutes = res.expiresMinutes,
+                    cooldownSeconds = res.cooldownSeconds
                 )
-            )
-            EmailSendResult.OtpCodeSent(
-                email = normalized,
-                expiresMinutes = res.expiresMinutes,
-                cooldownSeconds = res.cooldownSeconds
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            val envelope = ApiClient.parseErrorEnvelope(e)
-            val cooldown = envelope?.cooldownRemainingSeconds ?: 0
-            val msg = ApiClient.parseErrorMessage(e, "Failed to send verification code email.")
-            EmailSendResult.Error(message = msg, cooldownRemainingSeconds = cooldown)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IOException) {
+                lastError = e
+                if (attempt == 0) {
+                    delay(1200L)
+                    continue
+                }
+            } catch (e: Exception) {
+                lastError = e
+                break
+            }
         }
+
+        val err = lastError ?: IllegalStateException("Failed to send verification code email.")
+        val envelope = ApiClient.parseErrorEnvelope(err)
+        val cooldown = envelope?.cooldownRemainingSeconds ?: 0
+        val msg = ApiClient.parseErrorMessage(err, "Failed to send verification code email.")
+        return EmailSendResult.Error(message = msg, cooldownRemainingSeconds = cooldown)
     }
 
     suspend fun verifyOtpViaServer(email: String, code: String): EmailVerifyResult {
@@ -200,7 +221,11 @@ object EmailVerificationService {
                 VerifyEmailOtpRequest(email = normalized, code = cleanCode)
             )
             if (res.verified) {
-                EmailVerifyResult.Verified(email = res.email.ifBlank { normalized }, method = "server_otp")
+                EmailVerifyResult.Verified(
+                    email = res.email.ifBlank { normalized },
+                    method = "server_otp",
+                    verificationProof = res.verificationProof
+                )
             } else {
                 EmailVerifyResult.Invalid("Verification code could not be confirmed.")
             }

@@ -30,16 +30,20 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.Presentation
 import androidx.media3.effect.RgbFilter
 import androidx.media3.effect.RgbMatrix
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
 import com.example.R
+import com.example.data.EfficiencyPolicy
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -258,20 +262,28 @@ class ReelAudioLoopPlayer(private val context: Context) {
 @Composable
 fun ReelFilterOverlayCanvas(
     filter: ReelFilter,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    animateFx: Boolean = true
 ) {
     if (filter == ReelFilter.NORMAL || filter == ReelFilter.BW) return
 
-    val infiniteTransition = rememberInfiniteTransition(label = "reel_filter_fx")
-    val pulse by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1800, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse"
-    )
+    val reduceAnimations = com.example.ui.theme.LocalReduceAnimations.current
+    val shouldAnimate = animateFx && !reduceAnimations
+    val pulse = if (shouldAnimate) {
+        val infiniteTransition = rememberInfiniteTransition(label = "reel_filter_fx")
+        val animated by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1800, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "pulse"
+        )
+        animated
+    } else {
+        0.5f
+    }
 
     Canvas(modifier = modifier.fillMaxSize()) {
         when (filter) {
@@ -417,6 +429,37 @@ fun formatDurationLabel(durationMs: Long): String {
     return String.format(Locale.US, "%d:%02d", mins, secs)
 }
 
+data class VideoProbeMetadata(
+    val durationMs: Long,
+    val width: Int,
+    val height: Int,
+    val bitrateBps: Int
+)
+
+suspend fun probeVideoMetadata(context: Context, uri: Uri): VideoProbeMetadata = withContext(Dispatchers.IO) {
+    val retriever = MediaMetadataRetriever()
+    try {
+        if (uri.scheme == "file") {
+            retriever.setDataSource(uri.path)
+        } else {
+            retriever.setDataSource(context, uri)
+        }
+        val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+            ?.toLongOrNull()?.coerceAtLeast(1000L) ?: 15_000L
+        val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+            ?.toIntOrNull() ?: 0
+        val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+            ?.toIntOrNull() ?: 0
+        val bitrate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)
+            ?.toIntOrNull() ?: 0
+        VideoProbeMetadata(durationMs = duration, width = width, height = height, bitrateBps = bitrate)
+    } catch (_: Exception) {
+        VideoProbeMetadata(durationMs = 15_000L, width = 0, height = 0, bitrateBps = 0)
+    } finally {
+        runCatching { retriever.release() }
+    }
+}
+
 @OptIn(UnstableApi::class)
 suspend fun exportEditedReelVideo(
     context: Context,
@@ -425,11 +468,23 @@ suspend fun exportEditedReelVideo(
     trimEndMs: Long,
     totalDurationMs: Long,
     filter: ReelFilter,
+    lowBitrateMode: Boolean = false,
+    lowestMode: Boolean = false,
     onProgress: (Float) -> Unit = {}
 ): Result<Uri> {
+    val metadata = probeVideoMetadata(context, sourceUri)
+    val shortSide = minOf(metadata.width, metadata.height)
+    val targetBitrate = when {
+        lowestMode -> EfficiencyPolicy.REEL_LOWEST_BITRATE_BPS
+        lowBitrateMode -> EfficiencyPolicy.REEL_SAVER_BITRATE_BPS
+        else -> EfficiencyPolicy.REEL_STANDARD_LOW_BITRATE_BPS
+    }
+    val needsResolutionDownscale = shortSide > EfficiencyPolicy.REEL_MAX_SHORT_SIDE_PX
+    val needsBitrateCompress = metadata.bitrateBps <= 0 || metadata.bitrateBps > (targetBitrate * 115 / 100)
     val needsTrim = trimStartMs > 250L || (totalDurationMs > 0L && trimEndMs < totalDurationMs - 400L)
-    val effects = filter.toMedia3Effects()
-    if (!needsTrim && effects.isEmpty()) {
+    val filterEffects = filter.toMedia3Effects()
+
+    if (!needsTrim && filterEffects.isEmpty() && !needsResolutionDownscale && !needsBitrateCompress) {
         onProgress(1f)
         return Result.success(sourceUri)
     }
@@ -446,12 +501,25 @@ suspend fun exportEditedReelVideo(
                 .build()
         )
     }
-    val editedItem = EditedMediaItem.Builder(mediaItemBuilder.build())
-        .apply {
-            if (effects.isNotEmpty()) {
-                setEffects(Effects(emptyList(), effects))
-            }
+
+    val maxShortSide = if (lowestMode) 480 else EfficiencyPolicy.REEL_MAX_SHORT_SIDE_PX
+    val targetHeight = if (metadata.width > 0 && metadata.height > metadata.width) {
+        val scaled = ((metadata.height.toFloat() / metadata.width.toFloat()) * maxShortSide)
+            .toInt()
+            .coerceIn(maxShortSide, 1280)
+        (scaled / 2) * 2
+    } else {
+        maxShortSide
+    }
+    val videoEffects = buildList<Effect> {
+        addAll(filterEffects)
+        if (shortSide <= 0 || shortSide > maxShortSide) {
+            add(Presentation.createForHeight(targetHeight))
         }
+    }
+
+    val editedItem = EditedMediaItem.Builder(mediaItemBuilder.build())
+        .setEffects(Effects(emptyList(), videoEffects))
         .build()
 
     return withContext(Dispatchers.Main) {
@@ -474,12 +542,27 @@ suspend fun exportEditedReelVideo(
                     progressJob?.cancel()
                     if (outputFile.exists()) outputFile.delete()
                     if (cont.isActive) {
-                        cont.resume(Result.failure(exportException))
+                        // If compression-only failed on a strict OEM codec without edits, fall back cleanly
+                        if (!needsTrim && filterEffects.isEmpty()) {
+                            onProgress(1f)
+                            cont.resume(Result.success(sourceUri))
+                        } else {
+                            cont.resume(Result.failure(exportException))
+                        }
                     }
                 }
             }
 
+            val encoderFactory = DefaultEncoderFactory.Builder(context)
+                .setRequestedVideoEncoderSettings(
+                    VideoEncoderSettings.Builder()
+                        .setBitrate(targetBitrate)
+                        .build()
+                )
+                .build()
+
             val transformer = Transformer.Builder(context)
+                .setEncoderFactory(encoderFactory)
                 .addListener(listener)
                 .build()
 

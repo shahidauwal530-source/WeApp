@@ -60,11 +60,13 @@ fun SettingsHubScreen(
     onOpenBlockedUsers: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onOpenSecuritySettings: () -> Unit,
+    onOpenDataBatterySettings: () -> Unit,
     onUpdateAppearanceAndAds: (
         themeMode: String,
         fontSize: String,
         language: String,
         dataSaver: Boolean,
+        batterySaver: Boolean,
         autoPlayVideos: Boolean,
         showFewerAds: Boolean
     ) -> Unit,
@@ -90,7 +92,7 @@ fun SettingsHubScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Facebook-Style Navigation Sections (1 to 5)
+            // Facebook-Style Navigation Sections (1 to 6)
             SettingsNavRow(
                 icon = Icons.Filled.ManageAccounts,
                 title = "1. Account Settings",
@@ -131,25 +133,38 @@ fun SettingsHubScreen(
                 testTag = "settings_security_nav",
                 onClick = onOpenSecuritySettings
             )
+            SettingsNavRow(
+                icon = Icons.Filled.BatterySaver,
+                title = "6. Data & Battery",
+                subtitle = buildString {
+                    append("Data Saver: ${if (localPrefs.dataSaver) "ON" else "OFF"}")
+                    append(" • ")
+                    append("Battery Saver: ${if (localPrefs.batterySaver) "ON" else "OFF"}")
+                },
+                tint = WeCyan,
+                testTag = "settings_data_battery_nav",
+                onClick = onOpenDataBatterySettings
+            )
 
-            // 6. APPEARANCE & APP (Facebook style)
+            // 7. APPEARANCE & APP (Facebook style)
             Card(
                 shape = RoundedCornerShape(18.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("6. Appearance & App", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("7. Appearance & App", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
 
                     Text("Theme", style = MaterialTheme.typography.labelLarge)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("dark" to "Dark", "light" to "Light", "system" to "System Default").forEach { (mode, label) ->
+                        listOf("dark" to "Dark (AMOLED)", "light" to "Light", "system" to "System").forEach { (mode, label) ->
                             FilterChip(
                                 selected = localPrefs.themeMode == mode,
                                 onClick = {
                                     onUpdateAppearanceAndAds(
                                         mode, localPrefs.fontSize, localPrefs.language,
-                                        localPrefs.dataSaver, localPrefs.autoPlayVideos, localPrefs.showFewerAds
+                                        localPrefs.dataSaver, localPrefs.batterySaver,
+                                        localPrefs.autoPlayVideos, localPrefs.showFewerAds
                                     )
                                 },
                                 label = { Text(label) }
@@ -165,7 +180,8 @@ fun SettingsHubScreen(
                                 onClick = {
                                     onUpdateAppearanceAndAds(
                                         localPrefs.themeMode, sz, localPrefs.language,
-                                        localPrefs.dataSaver, localPrefs.autoPlayVideos, localPrefs.showFewerAds
+                                        localPrefs.dataSaver, localPrefs.batterySaver,
+                                        localPrefs.autoPlayVideos, localPrefs.showFewerAds
                                     )
                                 },
                                 label = { Text(label) }
@@ -181,7 +197,8 @@ fun SettingsHubScreen(
                                 onClick = {
                                     onUpdateAppearanceAndAds(
                                         localPrefs.themeMode, localPrefs.fontSize, code,
-                                        localPrefs.dataSaver, localPrefs.autoPlayVideos, localPrefs.showFewerAds
+                                        localPrefs.dataSaver, localPrefs.batterySaver,
+                                        localPrefs.autoPlayVideos, localPrefs.showFewerAds
                                     )
                                 },
                                 label = { Text(label) }
@@ -190,24 +207,13 @@ fun SettingsHubScreen(
                     }
 
                     SettingsToggleRow(
-                        title = "Data Saver Mode",
-                        subtitle = "Reduce image & reel bandwidth usage",
-                        checked = localPrefs.dataSaver,
-                        onCheckedChange = {
-                            onUpdateAppearanceAndAds(
-                                localPrefs.themeMode, localPrefs.fontSize, localPrefs.language,
-                                it, localPrefs.autoPlayVideos, localPrefs.showFewerAds
-                            )
-                        }
-                    )
-                    SettingsToggleRow(
-                        title = "Auto-Play Videos",
-                        subtitle = "Start Video Reels automatically when swiping",
+                        title = "Auto-Play Videos (Wi-Fi Only)",
+                        subtitle = "Auto-play Reels on Wi-Fi unless Data/Battery Saver is ON",
                         checked = localPrefs.autoPlayVideos,
                         onCheckedChange = {
                             onUpdateAppearanceAndAds(
                                 localPrefs.themeMode, localPrefs.fontSize, localPrefs.language,
-                                localPrefs.dataSaver, it, localPrefs.showFewerAds
+                                localPrefs.dataSaver, localPrefs.batterySaver, it, localPrefs.showFewerAds
                             )
                         }
                     )
@@ -223,14 +229,14 @@ fun SettingsHubScreen(
                 }
             }
 
-            // 7. ADS & MONETIZATION
+            // 8. ADS & MONETIZATION
             Card(
                 shape = RoundedCornerShape(18.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("7. Ads & Monetization", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("8. Ads & Monetization", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     SettingsToggleRow(
                         title = "Show Fewer Ads",
                         subtitle = if (currentUser.plan == "FREE") "Minimize sponsored promotions in feed" else "Ads automatically hidden for ${currentUser.plan} plan",
@@ -238,7 +244,8 @@ fun SettingsHubScreen(
                         onCheckedChange = {
                             onUpdateAppearanceAndAds(
                                 localPrefs.themeMode, localPrefs.fontSize, localPrefs.language,
-                                localPrefs.dataSaver, localPrefs.autoPlayVideos, it
+                                localPrefs.dataSaver, localPrefs.batterySaver,
+                                localPrefs.autoPlayVideos, it
                             )
                         }
                     )
@@ -623,7 +630,7 @@ fun SecuritySettingsScreen(
     loadingActions: Set<String> = emptySet(),
     onSaveSecurity: (twoFactor: Boolean, loginAlerts: Boolean, passwordLock: Boolean) -> Unit,
     onUpdatePassword: (currentPassword: String, newPassword: String, confirmPassword: String, onDone: () -> Unit) -> Unit = { _, _, _, onDone -> onDone() },
-    onEmailVerified: (email: String) -> Unit = {},
+    onEmailVerified: (email: String, verificationProof: String) -> Unit = { _, _ -> },
     onRevokeOtherSessions: () -> Unit,
     onDownloadData: (onReady: (String) -> Unit) -> Unit,
     onDeactivateAccount: () -> Unit,
@@ -673,7 +680,7 @@ fun SecuritySettingsScreen(
                     strings = strings,
                     currentLanguage = currentUser.language,
                     darkSurface = false,
-                    onVerified = { verifiedEmail -> onEmailVerified(verifiedEmail) },
+                    onVerified = { verifiedEmail, proof -> onEmailVerified(verifiedEmail, proof) },
                     modifier = Modifier.testTag("security_email_verification_card")
                 )
             }
@@ -770,9 +777,9 @@ fun SecuritySettingsScreen(
                                     3 -> WeBlue
                                     else -> WeEmerald
                                 }
-                                Text("Strength: ${newStrength.label} • 8+ chars, letters & numbers", color = barColor)
+                                Text("Strength: ${newStrength.label} • 8+ chars, 1 capital letter & 1 number", color = barColor)
                             } else {
-                                Text("Minimum 8 characters with letters & numbers")
+                                Text("Minimum 8 characters, 1 capital letter & 1 number")
                             }
                         },
                         singleLine = true,

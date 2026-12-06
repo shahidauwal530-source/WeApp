@@ -398,6 +398,48 @@ object GlobalFormatters {
 }
 
 object CloudinaryUploader {
+    private val ALLOWED_IMAGE_MIME_TYPES = setOf("image/jpeg", "image/jpg", "image/png", "image/webp")
+    private val ALLOWED_VIDEO_MIME_TYPES = setOf("video/mp4")
+    private val FORBIDDEN_EXTENSION_REGEX = Regex(
+        "\\.(exe|js|mjs|cjs|html|htm|svg|php|py|rb|sh|bat|cmd|ps1|dll|msi|apk)$",
+        RegexOption.IGNORE_CASE
+    )
+    const val MAX_UPLOAD_IMAGE_BYTES = 5 * 1024 * 1024L
+
+    fun isSafeUploadExtensionAndMime(
+        fileName: String?,
+        mimeType: String?,
+        isVideo: Boolean
+    ): Boolean {
+        val cleanName = fileName?.trim().orEmpty()
+        if (cleanName.isNotEmpty() && FORBIDDEN_EXTENSION_REGEX.containsMatchIn(cleanName)) {
+            return false
+        }
+        val cleanMime = mimeType?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (cleanMime.isBlank()) return false
+        return if (isVideo) {
+            cleanMime in ALLOWED_VIDEO_MIME_TYPES
+        } else {
+            cleanMime in ALLOWED_IMAGE_MIME_TYPES
+        }
+    }
+
+    private fun resolveUriDisplayName(context: Context, uri: Uri): String {
+        if (uri.scheme == "file") return File(uri.path ?: "").name
+        return runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else ""
+            }.orEmpty()
+        }.getOrDefault("")
+    }
+
     suspend fun uploadImage(
         context: Context,
         imageUri: Uri,
@@ -412,9 +454,32 @@ object CloudinaryUploader {
             )
         }
         try {
-            val bytes = context.contentResolver.openInputStream(imageUri)?.use { it.readBytes() }
-                ?: return@withContext Result.failure(IllegalStateException("Unable to read selected image"))
+            val mimeType = context.contentResolver.getType(imageUri) ?: "image/jpeg"
+            val fileName = resolveUriDisplayName(context, imageUri)
+            if (!isSafeUploadExtensionAndMime(fileName, mimeType, isVideo = false)) {
+                return@withContext Result.failure(
+                    IllegalStateException("Only JPG and PNG images are allowed.")
+                )
+            }
+            val rawSize = context.contentResolver.openAssetFileDescriptor(imageUri, "r")?.use { it.length } ?: -1L
+            if (rawSize > MAX_UPLOAD_IMAGE_BYTES * 3L) {
+                return@withContext Result.failure(
+                    IllegalStateException("Selected image is too large. Max 5MB allowed.")
+                )
+            }
 
+            val bytes = compressImageToWebpMax200Kb(
+                context = context,
+                uri = imageUri,
+                maxWidthPx = EfficiencyPolicy.MAX_UPLOAD_IMAGE_WIDTH_PX,
+                maxBytes = EfficiencyPolicy.MAX_UPLOAD_IMAGE_BYTES
+            ) ?: return@withContext Result.failure(IllegalStateException("Unable to read or compress selected image"))
+
+            if (bytes.size > MAX_UPLOAD_IMAGE_BYTES) {
+                return@withContext Result.failure(IllegalStateException("Image exceeds 5MB upload limit."))
+            }
+
+            val randomFileName = "weapp_${java.util.UUID.randomUUID()}.jpg"
             val boundary = "----WeAppBoundary${System.currentTimeMillis()}"
             val url = URL("https://api.cloudinary.com/v1_1/$cleanCloud/image/upload")
             val conn = (url.openConnection() as HttpURLConnection).apply {
@@ -431,7 +496,7 @@ object CloudinaryUploader {
                 out.writeBytes("$cleanPreset\r\n")
 
                 out.writeBytes("--$boundary\r\n")
-                out.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"weapp_upload.jpg\"\r\n")
+                out.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"$randomFileName\"\r\n")
                 out.writeBytes("Content-Type: image/jpeg\r\n\r\n")
                 out.write(bytes)
                 out.writeBytes("\r\n--$boundary--\r\n")
@@ -445,10 +510,10 @@ object CloudinaryUploader {
                 return@withContext Result.failure(IllegalStateException("Cloudinary upload error ($code): $body"))
             }
             val secureUrl = JSONObject(body).optString("secure_url", "")
-            if (secureUrl.isBlank()) {
-                Result.failure(IllegalStateException("Cloudinary did not return secure_url"))
+            if (secureUrl.isBlank() || !secureUrl.startsWith("https://")) {
+                Result.failure(IllegalStateException("Cloudinary did not return a valid HTTPS secure_url"))
             } else {
-                Result.success(secureUrl)
+                Result.success(CloudinaryUrlOptimizer.optimizeImageUrl(secureUrl, ImageQualityMode.HIGH))
             }
         } catch (e: Exception) {
             Result.failure(e)
@@ -471,14 +536,22 @@ object CloudinaryUploader {
         }
         try {
             val mimeType = context.contentResolver.getType(videoUri) ?: "video/mp4"
+            val fileName = resolveUriDisplayName(context, videoUri)
+            if (!isSafeUploadExtensionAndMime(fileName, mimeType, isVideo = true)) {
+                return@withContext Result.failure(
+                    IllegalStateException("Only MP4 video files are allowed.")
+                )
+            }
+
             val totalBytes: Long = if (videoUri.scheme == "file") {
                 File(videoUri.path ?: "").length()
             } else {
                 context.contentResolver.openAssetFileDescriptor(videoUri, "r")?.use { it.length } ?: -1L
             }
 
+            val randomVideoName = "weapp_reel_${java.util.UUID.randomUUID()}.mp4"
             val streamingBody = object : RequestBody() {
-                override fun contentType() = mimeType.toMediaTypeOrNull()
+                override fun contentType() = "video/mp4".toMediaTypeOrNull()
                 override fun contentLength(): Long = totalBytes
                 override fun writeTo(sink: BufferedSink) {
                     val input = if (videoUri.scheme == "file") {
@@ -507,7 +580,7 @@ object CloudinaryUploader {
                 .setType(MultipartBody.FORM)
                 .addFormDataPart("upload_preset", cleanPreset)
                 .addFormDataPart("resource_type", "video")
-                .addFormDataPart("file", "weapp_reel_${System.currentTimeMillis()}.mp4", streamingBody)
+                .addFormDataPart("file", randomVideoName, streamingBody)
                 .build()
 
             val client = OkHttpClient.Builder()
@@ -529,8 +602,8 @@ object CloudinaryUploader {
                     )
                 }
                 val secureUrl = JSONObject(body).optString("secure_url", "")
-                if (secureUrl.isBlank()) {
-                    Result.failure(IllegalStateException("Cloudinary did not return secure_url"))
+                if (secureUrl.isBlank() || !secureUrl.startsWith("https://")) {
+                    Result.failure(IllegalStateException("Cloudinary did not return a valid HTTPS secure_url"))
                 } else {
                     onProgress(1f)
                     Result.success(secureUrl)

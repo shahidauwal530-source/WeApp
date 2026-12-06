@@ -1,4 +1,5 @@
 const express = require('express');
+const bcrypt = require('bcryptjs');
 const {
   User,
   Post,
@@ -7,30 +8,51 @@ const {
   MarketplaceListing,
   LoginSession,
   WalletTransaction,
+  WithdrawRecord,
   UserNotification,
   SafetyListEntry,
   UserLike,
   UserFollow,
   HiddenPost,
+  SavedPost,
+  ContentReport,
   Comment,
   GameChallenge,
   LiveRoom,
+  LiveMessage,
   ChatThread,
+  ChatMessage,
   VerificationCode,
   toPrivateUser,
   toPublicUser,
   serializeEntity
 } = require('../models');
 const { requireDatabase } = require('../config/db');
-const { requireAuth } = require('../middleware/auth');
-const { cleanString, cleanBoolean } = require('../middleware/sanitize');
+const { requireAuth, verifyChallengeToken, revokeJwtToken } = require('../middleware/auth');
+const {
+  cleanString,
+  cleanBoolean,
+  sanitizeHttpsMediaUrl,
+  rejectSuspiciousPayload
+} = require('../middleware/sanitize');
+const { getBlockedUserIdsFor, areUsersBlocked } = require('../utils/blocks');
+const { logSecurityEvent } = require('../utils/securityAudit');
 
 const router = express.Router();
 
 // GET /api/users/public
-router.get('/public', requireDatabase, requireAuth, async (_req, res, next) => {
+router.get('/public', requireDatabase, requireAuth, async (req, res, next) => {
   try {
-    const docs = await User.find({ visibility: 'public', accountStatus: { $ne: 'deleted' } })
+    const blockedIds = await getBlockedUserIdsFor(req.userId);
+    const excludeIds = Array.from(blockedIds);
+    const query = {
+      visibility: 'public',
+      accountStatus: { $ne: 'deleted' }
+    };
+    if (excludeIds.length > 0) {
+      query.userId = { $nin: excludeIds };
+    }
+    const docs = await User.find(query)
       .sort({ rankPoints: -1 })
       .limit(100)
       .lean();
@@ -43,6 +65,25 @@ router.get('/public', requireDatabase, requireAuth, async (_req, res, next) => {
 // PUT /api/users/me (account profile update)
 router.put('/me', requireDatabase, requireAuth, async (req, res, next) => {
   try {
+    if (
+      await rejectSuspiciousPayload(req, res, {
+        fields: [
+          'displayName',
+          'username',
+          'bio',
+          'website',
+          'work',
+          'education',
+          'relationshipStatus',
+          'city',
+          'state'
+        ],
+        routeName: 'users/me'
+      })
+    ) {
+      return;
+    }
+
     const uid = req.userId;
     const displayName = cleanString(req.body.displayName, 50);
     const username = cleanString(req.body.username, 30).toLowerCase().replace(/^@/, '');
@@ -67,10 +108,17 @@ router.put('/me', requireDatabase, requireAuth, async (req, res, next) => {
         error: conflict.username === username
           ? `Username @${username} is already taken.`
           : conflict.email === email
-          ? 'Email is already in use.'
-          : 'Phone number is already in use.'
+            ? 'Email is already in use.'
+            : 'Phone number is already in use.'
       });
     }
+
+    const safePhotoUrl = req.body.photoUrl
+      ? sanitizeHttpsMediaUrl(req.body.photoUrl, { allowDataImage: true, maxLen: 1500 })
+      : '';
+    const safeCoverUrl = req.body.coverPhotoUrl
+      ? sanitizeHttpsMediaUrl(req.body.coverPhotoUrl, { allowDataImage: true, maxLen: 1500 })
+      : '';
 
     const updates = {
       displayName,
@@ -84,23 +132,23 @@ router.put('/me', requireDatabase, requireAuth, async (req, res, next) => {
       state: cleanString(req.body.state, 60),
       city: cleanString(req.body.city, 60, req.user.city),
       bio: cleanString(req.body.bio, 200),
-      website: cleanString(req.body.website, 150),
+      website: sanitizeHttpsMediaUrl(req.body.website, { allowDataImage: false, maxLen: 150 }),
       work: cleanString(req.body.work, 100),
       education: cleanString(req.body.education, 100),
       relationshipStatus: cleanString(req.body.relationshipStatus, 40),
-      photoUrl: cleanString(req.body.photoUrl, 500),
-      coverPhotoUrl: cleanString(req.body.coverPhotoUrl, 500),
+      photoUrl: safePhotoUrl || req.user.photoUrl || '',
+      coverPhotoUrl: safeCoverUrl || req.user.coverPhotoUrl || '',
       accountStatus: 'active'
     };
 
-    if (email) updates.email = email;
-    if (phone) updates.phone = phone;
-
-    if (typeof req.body.emailVerified === 'boolean') {
-      updates.emailVerified = req.body.emailVerified;
-      if (req.body.emailVerified) {
-        updates.emailVerifiedAt = new Date();
-      }
+    if (email && email !== (req.user.email || '').toLowerCase()) {
+      updates.email = email;
+      updates.emailVerified = false;
+      updates.emailVerifiedAt = null;
+    }
+    if (phone && phone !== (req.user.phone || '')) {
+      updates.phone = phone;
+      updates.phoneVerified = false;
     }
 
     const updated = await User.findOneAndUpdate(
@@ -119,7 +167,48 @@ router.put('/me', requireDatabase, requireAuth, async (req, res, next) => {
 router.put('/me/email-verified', requireDatabase, requireAuth, async (req, res, next) => {
   try {
     const email = cleanString(req.body.email, 120).toLowerCase();
-    if (!email.includes('@')) return res.status(400).json({ error: 'Valid email is required.' });
+    const verificationProof = typeof req.body.verificationProof === 'string' ? req.body.verificationProof.trim() : '';
+    const code = cleanString(req.body.code, 10);
+
+    if (!email.includes('@')) {
+      return res.status(400).json({ error: 'Valid email is required.' });
+    }
+
+    let verified = false;
+
+    if (verificationProof) {
+      try {
+        const decoded = verifyChallengeToken(verificationProof, 'email_verified_proof');
+        if (String(decoded.email || '').toLowerCase() === email) {
+          verified = true;
+        }
+      } catch (_) {
+        verified = false;
+      }
+    } else if (/^\d{6}$/.test(code)) {
+      const challenge = await VerificationCode.findOne({ target: email, purpose: 'verify_email' });
+      if (challenge && challenge.expiresAt.getTime() >= Date.now() && challenge.attemptsLeft > 0) {
+        const matches = await bcrypt.compare(`${email}:${code}`, challenge.codeHash);
+        if (matches) {
+          await challenge.deleteOne();
+          verified = true;
+        }
+      }
+    }
+
+    if (!verified) {
+      await logSecurityEvent({
+        userId: req.userId,
+        action: 'EMAIL_VERIFICATION_BYPASS_ATTEMPT',
+        severity: 'critical',
+        req,
+        details: { emailPreview: email.slice(0, 64) }
+      });
+      return res.status(403).json({
+        error: 'Email verification requires a valid OTP confirmation.'
+      });
+    }
+
     const updated = await User.findOneAndUpdate(
       { userId: req.userId },
       { $set: { email, emailVerified: true, emailVerifiedAt: new Date() } },
@@ -190,11 +279,15 @@ router.put('/me/notifications', requireDatabase, requireAuth, async (req, res, n
 // PUT /api/users/me/security
 router.put('/me/security', requireDatabase, requireAuth, async (req, res, next) => {
   try {
+    const wantTwoFactor = cleanBoolean(req.body.twoFactorEnabled, false);
+    if (wantTwoFactor && !req.user.email) {
+      return res.status(400).json({ error: 'Add and verify an email address before enabling 2FA.' });
+    }
     const updated = await User.findOneAndUpdate(
       { userId: req.userId },
       {
         $set: {
-          twoFactorEnabled: cleanBoolean(req.body.twoFactorEnabled, false),
+          twoFactorEnabled: wantTwoFactor,
           loginAlertsEnabled: cleanBoolean(req.body.loginAlertsEnabled, true),
           passwordLockEnabled: cleanBoolean(req.body.passwordLockEnabled, false)
         }
@@ -210,7 +303,7 @@ router.put('/me/security', requireDatabase, requireAuth, async (req, res, next) 
 // PUT /api/users/me/appearance
 router.put('/me/appearance', requireDatabase, requireAuth, async (req, res, next) => {
   try {
-    const themeMode = ['dark', 'light', 'system'].includes(req.body.themeMode) ? req.body.themeMode : 'dark';
+    const themeMode = ['dark', 'light', 'system'].includes(req.body.themeMode) ? req.body.themeMode : 'light';
     const fontSize = ['small', 'medium', 'large'].includes(req.body.fontSize) ? req.body.fontSize : 'medium';
     const language = cleanString(req.body.language, 10, 'en');
     const updated = await User.findOneAndUpdate(
@@ -222,6 +315,7 @@ router.put('/me/appearance', requireDatabase, requireAuth, async (req, res, next
           fontSize,
           language,
           dataSaver: cleanBoolean(req.body.dataSaver, false),
+          batterySaver: cleanBoolean(req.body.batterySaver, false),
           autoPlayVideos: cleanBoolean(req.body.autoPlayVideos, true),
           showFewerAds: cleanBoolean(req.body.showFewerAds, false)
         }
@@ -267,7 +361,10 @@ router.delete('/me/sessions/others', requireDatabase, requireAuth, async (req, r
   try {
     const currentKey = cleanString(req.query.deviceKey || req.body?.deviceKey, 80);
     const filter = currentKey ? { userId: req.userId, deviceKey: { $ne: currentKey } } : { userId: req.userId };
-    await LoginSession.deleteMany(filter);
+    await Promise.all([
+      LoginSession.deleteMany(filter),
+      User.updateOne({ userId: req.userId }, { $inc: { tokenVersion: 1 } })
+    ]);
     return res.json({ ok: true });
   } catch (err) {
     return next(err);
@@ -293,23 +390,35 @@ router.delete('/me', requireDatabase, requireAuth, async (req, res, next) => {
       Story.deleteMany({ authorId: uid }),
       VideoReel.deleteMany({ authorId: uid }),
       Comment.deleteMany({ authorId: uid }),
-      GameChallenge.deleteMany({ creatorId: uid, status: 'open' }),
+      GameChallenge.deleteMany({ creatorId: uid }),
       LiveRoom.deleteMany({ hostId: uid }),
+      LiveMessage.deleteMany({ senderId: uid }),
       ChatThread.deleteMany({ participantIds: uid, isGroup: false }),
+      ChatMessage.deleteMany({ senderId: uid }),
       MarketplaceListing.deleteMany({ sellerId: uid }),
       WalletTransaction.deleteMany({ userId: uid }),
+      WithdrawRecord.deleteMany({ userId: uid }),
       UserNotification.deleteMany({ userId: uid }),
       LoginSession.deleteMany({ userId: uid }),
       SafetyListEntry.deleteMany({ $or: [{ userId: uid }, { targetUserId: uid }] }),
       UserLike.deleteMany({ userId: uid }),
       UserFollow.deleteMany({ $or: [{ userId: uid }, { targetUserId: uid }] }),
       HiddenPost.deleteMany({ userId: uid }),
-      User.deleteOne({ userId: uid })
+      SavedPost.deleteMany({ userId: uid }),
+      ContentReport.deleteMany({ reporterId: uid }),
+      User.deleteOne({ userId: uid }),
+      revokeJwtToken(req.authTokenPayload)
     ];
     if (req.user && req.user.email) {
       tasks.push(VerificationCode.deleteMany({ target: req.user.email }));
     }
     await Promise.all(tasks);
+    await logSecurityEvent({
+      userId: uid,
+      action: 'ACCOUNT_PERMANENTLY_DELETED',
+      severity: 'info',
+      req
+    });
     return res.json({ ok: true });
   } catch (err) {
     return next(err);
@@ -320,16 +429,26 @@ router.delete('/me', requireDatabase, requireAuth, async (req, res, next) => {
 router.get('/me/export', requireDatabase, requireAuth, async (req, res, next) => {
   try {
     const uid = req.userId;
-    const [posts, transactions] = await Promise.all([
+    const [posts, videos, comments, messages, transactions, withdrawals, safetyList] = await Promise.all([
       Post.find({ authorId: uid }).lean(),
-      WalletTransaction.find({ userId: uid }).lean()
+      VideoReel.find({ authorId: uid }).lean(),
+      Comment.find({ authorId: uid }).lean(),
+      ChatMessage.find({ senderId: uid }).lean(),
+      WalletTransaction.find({ userId: uid }).lean(),
+      WithdrawRecord.find({ userId: uid }).select('-ip -deviceKey').lean(),
+      SafetyListEntry.find({ userId: uid }).lean()
     ]);
     return res.json({
       app: 'WeApp',
       exportedAtMillis: Date.now(),
       profile: toPrivateUser(req.user),
       posts: posts.map((p) => serializeEntity(p)),
-      walletTransactions: transactions.map((t) => serializeEntity(t))
+      videos: videos.map((v) => serializeEntity(v)),
+      comments: comments.map((c) => serializeEntity(c)),
+      chatMessages: messages.map((m) => serializeEntity(m)),
+      walletTransactions: transactions.map((t) => serializeEntity(t)),
+      withdrawals: withdrawals.map((w) => serializeEntity(w)),
+      safetyList: safetyList.map((s) => serializeEntity(s))
     });
   } catch (err) {
     return next(err);
@@ -344,6 +463,9 @@ router.post('/:targetId/follow', requireDatabase, requireAuth, async (req, res, 
     const targetName = cleanString(req.body.targetName, 50, 'WeApp User');
     if (!targetUserId || targetUserId === uid) {
       return res.json({ ok: true });
+    }
+    if (await areUsersBlocked(uid, targetUserId)) {
+      return res.status(403).json({ error: 'Cannot follow this user due to block settings.' });
     }
     const existing = await UserFollow.findOne({ userId: uid, targetUserId });
     if (!existing) {

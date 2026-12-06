@@ -2,10 +2,7 @@ package com.example.ui.screens
 
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
-import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,6 +14,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -42,12 +40,12 @@ import com.example.ui.MainViewModel
 import com.example.ui.UiState
 import com.example.ui.components.*
 import com.example.ui.theme.*
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
-import kotlin.math.max
-import kotlin.math.roundToInt
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -57,27 +55,48 @@ fun HomeFeedScreen(
     postsState: UiState<List<Post>>,
     feedFilter: GlobalFeedFilter,
     likedPostIds: Set<String>,
+    savedPostIds: Set<String> = emptySet(),
+    likedCommentIds: Set<String> = emptySet(),
     hiddenPostIds: Set<String>,
     followingIds: Set<String>,
     safetyList: List<SafetyListEntry>,
+    publicUsersState: UiState<List<PublicUser>> = UiState.Success(emptyList()),
+    chatsState: UiState<List<ChatThread>> = UiState.Success(emptyList()),
     unreadNotificationsCount: Int,
     showFewerAds: Boolean,
     activeCommentPostId: String?,
     postComments: List<Comment>,
     strings: AppStrings,
     loadingActions: Set<String> = emptySet(),
+    hasMorePosts: Boolean = false,
+    isLoadingMorePosts: Boolean = false,
+    onLoadMorePosts: () -> Unit = {},
+    cloudinaryCloudName: String = "",
+    cloudinaryUploadPreset: String = "",
     onSelectFeedFilter: (GlobalFeedFilter) -> Unit,
     onCreateStory: (caption: String, accentStyle: String) -> Unit,
     onCreatePost: (content: String, category: String, mediaUrl: String, mediaType: String) -> Unit,
     onToggleLike: (String) -> Unit,
+    onToggleSavePost: (String) -> Unit = {},
+    onEditPostCaption: (postId: String, newCaption: String, onDone: () -> Unit) -> Unit = { _, _, d -> d() },
+    onDeletePost: (String) -> Unit = {},
     onOpenComments: (String?) -> Unit,
     onAddComment: (postId: String, text: String) -> Unit,
+    onToggleLikeComment: (String) -> Unit = {},
+    onDeleteComment: (String) -> Unit = {},
+    onReportComment: (commentId: String, reason: String, details: String) -> Unit = { _, _, _ -> },
     onSharePost: (String) -> Unit,
+    onSharePostToChat: (chatId: String?, peerId: String?, peerName: String?, post: Post, onDone: () -> Unit) -> Unit = { _, _, _, _, d -> d() },
     onToggleFollow: (targetUserId: String, targetName: String) -> Unit,
+    onStartChatWith: (peerId: String, peerName: String) -> Unit = { _, _ -> },
     onHidePost: (String) -> Unit,
     onMuteUser: (targetUserId: String, targetName: String) -> Unit,
+    onUnmuteUser: (targetUserId: String, targetName: String) -> Unit = { _, _ -> },
     onBlockUser: (targetUserId: String, targetName: String) -> Unit,
+    onUnblockUser: (targetUserId: String, targetName: String) -> Unit = { _, _ -> },
+    onReportUser: (targetUserId: String, reason: String, details: String) -> Unit = { _, _, _ -> },
     onReportPost: (postId: String, reason: String, details: String) -> Unit,
+    onShowMessage: (String) -> Unit = {},
     onOpenSearch: () -> Unit,
     onOpenNotifications: () -> Unit,
     onOpenLive: () -> Unit,
@@ -87,7 +106,9 @@ fun HomeFeedScreen(
     onOpenSettings: () -> Unit
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
+    val feedListState = rememberLazyListState()
     var postText by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("Social") }
     var selectedMediaUrl by remember { mutableStateOf("") }
@@ -97,6 +118,25 @@ fun HomeFeedScreen(
     var showStoryDialog by remember { mutableStateOf(false) }
     var viewingStory by remember { mutableStateOf<Story?>(null) }
     var reportingPostId by remember { mutableStateOf<String?>(null) }
+    var editingPost by remember { mutableStateOf<Post?>(null) }
+    var sharingPostToChat by remember { mutableStateOf<Post?>(null) }
+    var inspectedAuthorPost by remember { mutableStateOf<Post?>(null) }
+    var reportingUserTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    val shouldTriggerLoadMore by remember(hasMorePosts, isLoadingMorePosts) {
+        derivedStateOf {
+            val layoutInfo = feedListState.layoutInfo
+            val totalItems = layoutInfo.totalItemsCount
+            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            hasMorePosts && !isLoadingMorePosts && totalItems > 0 && lastVisible >= totalItems - 3
+        }
+    }
+
+    LaunchedEffect(shouldTriggerLoadMore) {
+        if (shouldTriggerLoadMore) {
+            onLoadMorePosts()
+        }
+    }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -104,11 +144,23 @@ fun HomeFeedScreen(
         if (uri != null) {
             isProcessingMedia = true
             scope.launch {
-                val encoded = encodeResizedImageDataUri(context, uri)
+                val uploadedUrl = if (cloudinaryCloudName.isNotBlank() && cloudinaryUploadPreset.isNotBlank()) {
+                    CloudinaryUploader.uploadImage(
+                        context = context,
+                        imageUri = uri,
+                        cloudName = cloudinaryCloudName,
+                        uploadPreset = cloudinaryUploadPreset
+                    ).getOrNull()
+                } else {
+                    null
+                }
+                val resolved = uploadedUrl ?: encodeCompressedWebpDataUri(context, uri)
                 isProcessingMedia = false
-                if (!encoded.isNullOrBlank()) {
-                    selectedMediaUrl = encoded
+                if (!resolved.isNullOrBlank()) {
+                    selectedMediaUrl = resolved
                     selectedMediaType = "image"
+                } else {
+                    onShowMessage("Unable to process selected photo")
                 }
             }
         }
@@ -262,6 +314,7 @@ fun HomeFeedScreen(
         }
 
         LazyColumn(
+            state = feedListState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -365,7 +418,7 @@ fun HomeFeedScreen(
                             )
                             OutlinedTextField(
                                 value = postText,
-                                onValueChange = { postText = it.take(1000) },
+                                onValueChange = { postText = it.take(5000) },
                                 placeholder = { Text(strings.whatsOnYourMind) },
                                 modifier = Modifier
                                     .weight(1f)
@@ -525,6 +578,10 @@ fun HomeFeedScreen(
                                 isLoading = MainViewModel.ACTION_CREATE_POST in loadingActions,
                                 testTag = "publish_post_button",
                                 onClick = {
+                                    if (!currentUser.emailVerified) {
+                                        onShowMessage("Please verify your email in Account or Security settings before posting.")
+                                        return@WeAppGradientButton
+                                    }
                                     onCreatePost(postText.trim(), selectedCategory, selectedMediaUrl, selectedMediaType)
                                     postText = ""
                                     selectedMediaUrl = ""
@@ -627,6 +684,7 @@ fun HomeFeedScreen(
                                 post = post,
                                 isSelf = post.authorId == currentUser.userId,
                                 isLiked = post.id in likedPostIds,
+                                isSaved = post.id in savedPostIds,
                                 isFollowing = post.authorId in followingIds,
                                 isLikeLoading = "like_post_${post.id}" in loadingActions,
                                 isShareLoading = "share_post_${post.id}" in loadingActions,
@@ -638,16 +696,79 @@ fun HomeFeedScreen(
                                     onSharePost(post.id)
                                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                         type = "text/plain"
-                                        putExtra(Intent.EXTRA_TEXT, "${post.authorName} on WeApp: ${post.content}")
+                                        putExtra(
+                                            Intent.EXTRA_TEXT,
+                                            "${post.authorName} on WeApp: ${post.content}\nhttps://weapp-ynwd.onrender.com/post/${post.id}"
+                                        )
                                     }
                                     runCatching { context.startActivity(Intent.createChooser(shareIntent, strings.share)) }
                                 },
                                 onFollow = { onToggleFollow(post.authorId, post.authorName) },
+                                onSaveToggle = { onToggleSavePost(post.id) },
+                                onEditCaption = { editingPost = post },
+                                onDeletePost = { onDeletePost(post.id) },
+                                onCopyLink = {
+                                    clipboard.setText(AnnotatedString("https://weapp-ynwd.onrender.com/post/${post.id}"))
+                                    onShowMessage("Post link copied")
+                                },
+                                onShareToChat = { sharingPostToChat = post },
+                                onShareToWhatsApp = {
+                                    onSharePost(post.id)
+                                    sharePostToWhatsApp(context, post)
+                                },
                                 onHide = { onHidePost(post.id) },
-                                onMuteAuthor = { onMuteUser(post.authorId, post.authorName) },
-                                onBlockAuthor = { onBlockUser(post.authorId, post.authorName) },
-                                onReport = { reportingPostId = post.id }
+                                onReport = { reportingPostId = post.id },
+                                onAuthorClick = { inspectedAuthorPost = post }
                             )
+                        }
+                        item(key = "feed_pagination_footer") {
+                            when {
+                                isLoadingMorePosts -> {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 12.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(20.dp),
+                                            color = WePurple,
+                                            strokeWidth = 2.2.dp
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(
+                                            text = "Loading next 10 posts...",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                hasMorePosts -> {
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        WeAppOutlinedButton(
+                                            onClick = onLoadMorePosts,
+                                            modifier = Modifier.testTag("load_more_posts_button")
+                                        ) {
+                                            Text("Load More Posts")
+                                        }
+                                    }
+                                }
+                                else -> {
+                                    Text(
+                                        text = "You're all caught up",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 8.dp)
+                                            .wrapContentWidth(Alignment.CenterHorizontally)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -682,16 +803,13 @@ fun HomeFeedScreen(
                 WeAppButton(
                     onClick = {
                         val trimmed = videoUrlInput.trim()
-                        if (trimmed.startsWith("http://", ignoreCase = true) ||
-                            trimmed.startsWith("https://", ignoreCase = true)
-                        ) {
+                        if (trimmed.startsWith("https://", ignoreCase = true)) {
                             selectedMediaUrl = trimmed
                             selectedMediaType = "video"
                             showVideoLinkDialog = false
                         }
                     },
-                    enabled = videoUrlInput.trim().startsWith("http://", ignoreCase = true) ||
-                        videoUrlInput.trim().startsWith("https://", ignoreCase = true)
+                    enabled = videoUrlInput.trim().startsWith("https://", ignoreCase = true)
                 ) {
                     Text("Attach")
                 }
@@ -759,6 +877,83 @@ fun HomeFeedScreen(
         )
     }
 
+    editingPost?.let { post ->
+        EditPostCaptionDialog(
+            initialCaption = post.content,
+            isLoading = "edit_post_${post.id}" in loadingActions,
+            onDismiss = { editingPost = null },
+            onSave = { updated ->
+                onEditPostCaption(post.id, updated) {
+                    editingPost = null
+                }
+            }
+        )
+    }
+
+    sharingPostToChat?.let { post ->
+        ShareTargetPickerPinkSheet(
+            title = "Share Post to Chat",
+            subtitle = "Post by @${post.authorName}",
+            currentUserId = currentUser.userId,
+            chats = (chatsState as? UiState.Success)?.data ?: emptyList(),
+            publicUsers = (publicUsersState as? UiState.Success)?.data ?: emptyList(),
+            onDismiss = { sharingPostToChat = null },
+            onSelectChat = { chatId ->
+                onSharePostToChat(chatId, null, null, post) {}
+            },
+            onSelectUser = { peerId, peerName ->
+                onSharePostToChat(null, peerId, peerName, post) {}
+            }
+        )
+    }
+
+    inspectedAuthorPost?.let { authorPost ->
+        val matchedPublic = ((publicUsersState as? UiState.Success)?.data ?: emptyList())
+            .firstOrNull { it.userId == authorPost.authorId }
+        val safetyType = safetyList.firstOrNull { it.targetUserId == authorPost.authorId }?.listType
+        val isBlocked = safetyType == "blocked"
+        val isMuted = safetyType == "muted"
+        val displayName = matchedPublic?.displayName?.ifBlank { matchedPublic.username } ?: authorPost.authorName
+        PublicUserProfilePinkSheet(
+            userId = authorPost.authorId,
+            displayName = displayName,
+            username = matchedPublic?.username.orEmpty(),
+            bio = matchedPublic?.bio.orEmpty(),
+            city = matchedPublic?.city ?: authorPost.authorCity,
+            countryFlag = matchedPublic?.countryFlag ?: authorPost.authorCountryFlag,
+            photoUrl = matchedPublic?.photoUrl.orEmpty(),
+            followersCount = matchedPublic?.followersCount ?: 0L,
+            isSelf = authorPost.authorId == currentUser.userId,
+            isFollowing = authorPost.authorId in followingIds,
+            isBlocked = isBlocked,
+            isMuted = isMuted,
+            onDismiss = { inspectedAuthorPost = null },
+            onToggleFollow = { onToggleFollow(authorPost.authorId, displayName) },
+            onMessage = { onStartChatWith(authorPost.authorId, displayName) },
+            onBlock = { onBlockUser(authorPost.authorId, displayName) },
+            onUnblock = { onUnblockUser(authorPost.authorId, displayName) },
+            onMuteToggle = {
+                if (isMuted) onUnmuteUser(authorPost.authorId, displayName)
+                else onMuteUser(authorPost.authorId, displayName)
+            },
+            onReport = {
+                reportingUserTarget = authorPost.authorId to displayName
+                inspectedAuthorPost = null
+            }
+        )
+    }
+
+    reportingUserTarget?.let { (targetId, targetName) ->
+        ReportContentDialog(
+            title = "Report $targetName",
+            onDismiss = { reportingUserTarget = null },
+            onSubmit = { reason, details ->
+                onReportUser(targetId, reason, details)
+                reportingUserTarget = null
+            }
+        )
+    }
+
     reportingPostId?.let { targetPostId ->
         ReportContentDialog(
             title = "Report Post",
@@ -771,13 +966,21 @@ fun HomeFeedScreen(
     }
 
     if (activeCommentPostId != null) {
+        val targetPost = ((postsState as? UiState.Success)?.data ?: emptyList())
+            .firstOrNull { it.id == activeCommentPostId }
         CommentsBottomSheet(
             title = strings.commentsTitle,
             comments = postComments,
             placeholder = strings.writeComment,
             sendLabel = strings.send,
+            currentUserId = currentUser.userId,
+            parentAuthorId = targetPost?.authorId.orEmpty(),
+            likedCommentIds = likedCommentIds,
             onDismiss = { onOpenComments(null) },
-            onSend = { text -> onAddComment(activeCommentPostId, text) }
+            onSend = { text -> onAddComment(activeCommentPostId, text) },
+            onToggleLikeComment = onToggleLikeComment,
+            onDeleteComment = onDeleteComment,
+            onReportComment = onReportComment
         )
     }
 }
@@ -787,6 +990,7 @@ fun PostCard(
     post: Post,
     isSelf: Boolean,
     isLiked: Boolean,
+    isSaved: Boolean = false,
     isFollowing: Boolean,
     isLikeLoading: Boolean = false,
     isShareLoading: Boolean = false,
@@ -796,13 +1000,18 @@ fun PostCard(
     onComment: () -> Unit,
     onShare: () -> Unit,
     onFollow: () -> Unit,
-    onHide: () -> Unit,
-    onMuteAuthor: () -> Unit,
-    onBlockAuthor: () -> Unit,
-    onReport: () -> Unit
+    onSaveToggle: () -> Unit = {},
+    onEditCaption: () -> Unit = {},
+    onDeletePost: () -> Unit = {},
+    onCopyLink: () -> Unit = {},
+    onShareToChat: () -> Unit = {},
+    onShareToWhatsApp: () -> Unit = {},
+    onHide: () -> Unit = {},
+    onReport: () -> Unit = {},
+    onAuthorClick: () -> Unit = {}
 ) {
     val timeLabel = remember(post.createdAt) { GlobalFormatters.formatRelativeTime(post.createdAt) }
-    var menuExpanded by remember { mutableStateOf(false) }
+    var showOptionsSheet by remember { mutableStateOf(false) }
 
     Card(
         modifier = Modifier
@@ -824,7 +1033,11 @@ fun PostCard(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClick = onAuthorClick)
+                        .padding(vertical = 2.dp)
                 ) {
                     WeAppAvatar(name = post.authorName, size = 42.dp)
                     Column {
@@ -865,51 +1078,40 @@ fun PostCard(
                             )
                         }
                     }
-                    Box {
-                        WeAppIconButton(onClick = { menuExpanded = true }) {
-                            Icon(Icons.Filled.MoreVert, contentDescription = "Post options")
-                        }
-                        DropdownMenu(
-                            expanded = menuExpanded,
-                            onDismissRequest = { menuExpanded = false }
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("Hide Post") },
-                                leadingIcon = { Icon(Icons.Outlined.VisibilityOff, null) },
-                                onClick = {
-                                    menuExpanded = false
-                                    onHide()
-                                }
-                            )
-                            if (!isSelf) {
-                                DropdownMenuItem(
-                                    text = { Text("Mute ${post.authorName}") },
-                                    leadingIcon = { Icon(Icons.Outlined.VolumeOff, null) },
-                                    onClick = {
-                                        menuExpanded = false
-                                        onMuteAuthor()
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Block ${post.authorName}") },
-                                    leadingIcon = { Icon(Icons.Outlined.Block, null, tint = WeRose) },
-                                    onClick = {
-                                        menuExpanded = false
-                                        onBlockAuthor()
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Report Post") },
-                                    leadingIcon = { Icon(Icons.Outlined.Flag, null, tint = WeRose) },
-                                    onClick = {
-                                        menuExpanded = false
-                                        onReport()
-                                    }
-                                )
-                            }
-                        }
+                    if (isSaved) {
+                        Icon(
+                            imageVector = Icons.Filled.Bookmark,
+                            contentDescription = "Saved post",
+                            tint = WePink,
+                            modifier = Modifier
+                                .padding(start = 6.dp)
+                                .size(18.dp)
+                        )
+                    }
+                    WeAppIconButton(
+                        onClick = { showOptionsSheet = true },
+                        modifier = Modifier.testTag("post_more_button_${post.id}")
+                    ) {
+                        Icon(Icons.Filled.MoreVert, contentDescription = "Post options", tint = WePink)
                     }
                 }
+            }
+
+            if (showOptionsSheet) {
+                PostOptionsPinkSheet(
+                    post = post,
+                    isSelf = isSelf,
+                    isSaved = isSaved,
+                    onDismiss = { showOptionsSheet = false },
+                    onSaveToggle = onSaveToggle,
+                    onEditCaption = onEditCaption,
+                    onDeletePost = onDeletePost,
+                    onCopyLink = onCopyLink,
+                    onShareToChat = onShareToChat,
+                    onShareToWhatsApp = onShareToWhatsApp,
+                    onHidePost = onHide,
+                    onReportPost = onReport
+                )
             }
 
             AssistChip(
@@ -926,15 +1128,73 @@ fun PostCard(
             }
 
             if (post.mediaType == "image" && post.mediaUrl.isNotBlank()) {
-                AsyncImage(
-                    model = post.mediaUrl,
-                    contentDescription = "Post photo by ${post.authorName}",
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 180.dp, max = 320.dp)
-                        .clip(RoundedCornerShape(14.dp)),
-                    contentScale = ContentScale.Crop
-                )
+                val autoDownloadEnabled = LocalAutoDownloadEnabled.current
+                var manualImageLoad by remember(post.id, post.mediaUrl) { mutableStateOf(false) }
+                var cacheMissedUnderSaver by remember(post.id, post.mediaUrl, autoDownloadEnabled) {
+                    mutableStateOf(false)
+                }
+                val isRemoteHttp = post.mediaUrl.startsWith("http", ignoreCase = true)
+
+                if (!autoDownloadEnabled && !manualImageLoad && cacheMissedUnderSaver && isRemoteHttp) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 120.dp)
+                            .testTag("load_post_image_${post.id}")
+                            .clickable {
+                                manualImageLoad = true
+                                cacheMissedUnderSaver = false
+                            }
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Image,
+                                contentDescription = "Tap to load photo",
+                                tint = WePurple,
+                                modifier = Modifier.size(30.dp)
+                            )
+                            Text(
+                                text = "Data / Battery Saver active",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Tap to load image",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                } else {
+                    val imageRequest = rememberWeAppImageRequest(
+                        rawUrl = post.mediaUrl,
+                        manualLoadOverride = manualImageLoad
+                    )
+                    AsyncImage(
+                        model = imageRequest,
+                        contentDescription = "Post photo by ${post.authorName}",
+                        onSuccess = { cacheMissedUnderSaver = false },
+                        onError = {
+                            if (!autoDownloadEnabled && !manualImageLoad && isRemoteHttp) {
+                                cacheMissedUnderSaver = true
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 180.dp, max = 320.dp)
+                            .clip(RoundedCornerShape(14.dp)),
+                        contentScale = ContentScale.Crop
+                    )
+                }
             } else if (post.mediaType == "video" && post.mediaUrl.isNotBlank()) {
                 val postContext = LocalContext.current
                 Surface(
@@ -1148,17 +1408,26 @@ private fun CreateStoryDialog(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun CommentsBottomSheet(
     title: String,
     comments: List<Comment>,
     placeholder: String,
     sendLabel: String,
+    currentUserId: String = "",
+    parentAuthorId: String = "",
+    likedCommentIds: Set<String> = emptySet(),
     onDismiss: () -> Unit,
-    onSend: (String) -> Unit
+    onSend: (String) -> Unit,
+    onToggleLikeComment: (String) -> Unit = {},
+    onDeleteComment: (String) -> Unit = {},
+    onReportComment: (commentId: String, reason: String, details: String) -> Unit = { _, _, _ -> }
 ) {
     var text by remember { mutableStateOf("") }
+    var selectedCommentForMenu by remember { mutableStateOf<Comment?>(null) }
+    var reportingComment by remember { mutableStateOf<Comment?>(null) }
+
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -1179,18 +1448,72 @@ fun CommentsBottomSheet(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 260.dp),
+                        .heightIn(max = 300.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(comments, key = { it.id }) { comment ->
+                        val isLiked = comment.id in likedCommentIds
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.Top
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .combinedClickable(
+                                    onClick = {},
+                                    onLongClick = { selectedCommentForMenu = comment }
+                                )
+                                .padding(vertical = 4.dp)
                         ) {
-                            WeAppAvatar(name = comment.authorName, size = 32.dp)
-                            Column {
+                            WeAppAvatar(name = comment.authorName, size = 34.dp)
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(comment.authorName, style = MaterialTheme.typography.labelLarge)
                                 Text(comment.text, style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    text = GlobalFormatters.formatRelativeTime(comment.createdAt),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = { onToggleLikeComment(comment.id) },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("like_comment_button_${comment.id}")
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                                            contentDescription = if (isLiked) "Unlike comment" else "Like comment",
+                                            tint = if (isLiked) WePink else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        if (comment.likesCount > 0L) {
+                                            Text(
+                                                text = comment.likesCount.toString(),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (isLiked) WePink else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { selectedCommentForMenu = comment },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("comment_options_button_${comment.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.MoreVert,
+                                        contentDescription = "Comment options",
+                                        tint = WePink,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -1203,7 +1526,7 @@ fun CommentsBottomSheet(
             ) {
                 OutlinedTextField(
                     value = text,
-                    onValueChange = { text = it.take(400) },
+                    onValueChange = { text = it.take(1000) },
                     placeholder = { Text(placeholder) },
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(14.dp)
@@ -1222,39 +1545,31 @@ fun CommentsBottomSheet(
             }
         }
     }
-}
 
-private suspend fun encodeResizedImageDataUri(context: Context, uri: Uri): String? =
-    withContext(Dispatchers.IO) {
-        runCatching {
-            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                ?: return@runCatching null
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-            val maxDim = max(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
-            var sampleSize = 1
-            while (maxDim / sampleSize > 1200) {
-                sampleSize *= 2
-            }
-            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
-                ?: return@runCatching null
-            val scale = 800f / max(decoded.width, decoded.height).coerceAtLeast(1)
-            val finalBitmap = if (scale < 1f) {
-                Bitmap.createScaledBitmap(
-                    decoded,
-                    (decoded.width * scale).roundToInt().coerceAtLeast(1),
-                    (decoded.height * scale).roundToInt().coerceAtLeast(1),
-                    true
-                )
-            } else {
-                decoded
-            }
-            val out = ByteArrayOutputStream()
-            finalBitmap.compress(Bitmap.CompressFormat.JPEG, 78, out)
-            if (finalBitmap !== decoded) decoded.recycle()
-            finalBitmap.recycle()
-            val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-            "data:image/jpeg;base64,$b64"
-        }.getOrNull()
+    selectedCommentForMenu?.let { comment ->
+        val isSelfComment = currentUserId.isNotBlank() && comment.authorId == currentUserId
+        val canDelete = currentUserId.isNotBlank() &&
+            (comment.authorId == currentUserId || (parentAuthorId.isNotBlank() && parentAuthorId == currentUserId))
+        CommentOptionsPinkSheet(
+            comment = comment,
+            isLiked = comment.id in likedCommentIds,
+            canDelete = canDelete,
+            isSelfComment = isSelfComment,
+            onDismiss = { selectedCommentForMenu = null },
+            onToggleLike = { onToggleLikeComment(comment.id) },
+            onDeleteComment = { onDeleteComment(comment.id) },
+            onReportComment = { reportingComment = comment }
+        )
     }
+
+    reportingComment?.let { targetComment ->
+        ReportContentDialog(
+            title = "Report Comment",
+            onDismiss = { reportingComment = null },
+            onSubmit = { reason, details ->
+                onReportComment(targetComment.id, reason, details)
+                reportingComment = null
+            }
+        )
+    }
+}

@@ -61,4 +61,14 @@ class EmailVerificationTest {
         // Even correct code is rejected after max attempts reached
         assertTrue(coordinator.verifyCode("user2@example.com", code2, nowMillis = now + 3_000L) is EmailVerifyResult.Invalid)
     }
+
+    @Test
+    fun sendVerification_rejectsInvalidEmailBeforeNetworkCall() = kotlinx.coroutines.test.runTest {
+        val enErr = EmailVerificationService.sendVerification("invalid-email", language = "en")
+        assertTrue(enErr is com.example.security.EmailSendResult.Error)
+
+        val haErr = EmailVerificationService.sendVerification("   ", language = "ha")
+        assertTrue(haErr is com.example.security.EmailSendResult.Error)
+        assertTrue((haErr as com.example.security.EmailSendResult.Error).message.contains("imel"))
+    }
 }

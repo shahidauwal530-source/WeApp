@@ -25,5 +25,8 @@ npm start
 2. Add environment variables in your host dashboard:
    - `MONGODB_URI`
    - `JWT_SECRET` (random 48+ hex string)
-   - `RESEND_API_KEY` (optional, for email OTP codes)
+   - Email OTP (set any one provider):
+     - Gmail / Custom SMTP: `SMTP_USER`, `SMTP_PASS` (Gmail App Password), optional `SMTP_HOST` / `SMTP_PORT`
+     - Brevo (300 free emails/day, no domain required): `BREVO_API_KEY`, `BREVO_FROM_EMAIL`
+     - Resend (requires verified domain in `RESEND_FROM_EMAIL`): `RESEND_API_KEY`, `RESEND_FROM_EMAIL`
 3. Open WeApp -> tap **Server URL** on Sign In or Settings -> enter your `https://your-service.onrender.com/` URL.

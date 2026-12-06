@@ -34,12 +34,26 @@ import com.example.ui.theme.*
 fun WalletScreen(
     currentUser: PrivateUser,
     transactionsState: UiState<List<WalletTransaction>>,
+    withdrawalsState: UiState<List<WithdrawRecord>> = UiState.Success(emptyList()),
     strings: AppStrings,
     loadingActions: Set<String> = emptySet(),
     onClaimDaily: () -> Unit,
+    onWithdrawCoins: (
+        amountCoins: Long,
+        payoutMethod: String,
+        destination: String,
+        idempotencyKey: String,
+        onDone: () -> Unit
+    ) -> Unit = { _, _, _, _, onDone -> onDone() },
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
+    var showWithdrawDialog by remember { mutableStateOf(false) }
+    val accountAgeHours = remember(currentUser.createdAt) {
+        val created = currentUser.createdAt ?: System.currentTimeMillis()
+        ((System.currentTimeMillis() - created).coerceAtLeast(0L)) / 3_600_000L
+    }
+    val canWithdraw = currentUser.coins >= 1000L && currentUser.emailVerified && accountAgeHours >= 24L
     val userCountry = remember(currentUser.countryCode) { GlobalCountries.byCode(currentUser.countryCode) }
     val balanceLocal = remember(currentUser.coins, userCountry) {
         GlobalFormatters.formatCoinsValue(currentUser.coins, userCountry)
@@ -90,15 +104,102 @@ fun WalletScreen(
                                 )
                             }
                         }
-                        WeAppButton(
-                            onClick = onClaimDaily,
-                            isLoading = MainViewModel.ACTION_CLAIM_DAILY in loadingActions,
-                            spinnerColor = Color.Black,
-                            modifier = Modifier.testTag("claim_daily_coins_button"),
-                            colors = ButtonDefaults.buttonColors(containerColor = WeGold, contentColor = Color.Black),
-                            shape = RoundedCornerShape(14.dp)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(strings.claimDailyBonus, fontWeight = FontWeight.Bold)
+                            WeAppButton(
+                                onClick = onClaimDaily,
+                                isLoading = MainViewModel.ACTION_CLAIM_DAILY in loadingActions,
+                                spinnerColor = Color.Black,
+                                modifier = Modifier.testTag("claim_daily_coins_button"),
+                                colors = ButtonDefaults.buttonColors(containerColor = WeGold, contentColor = Color.Black),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Text(strings.claimDailyBonus, fontWeight = FontWeight.Bold)
+                            }
+                            WeAppOutlinedButton(
+                                onClick = { showWithdrawDialog = true },
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.7f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.testTag("open_withdraw_dialog_button")
+                            ) {
+                                Icon(Icons.Filled.AccountBalanceWallet, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Withdraw", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text("Withdrawal Security Rules", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (currentUser.coins >= 1000L) "✓ Balance >= 1,000 WeCoins" else "• Need at least 1,000 WeCoins (${currentUser.coins}/1000)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (currentUser.coins >= 1000L) WeEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = if (currentUser.emailVerified) "✓ Email verified" else "• Verify your email address in Settings",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (currentUser.emailVerified) WeEmerald else WeRose
+                        )
+                        Text(
+                            text = if (accountAgeHours >= 24L) "✓ Account age >= 24 hours (${accountAgeHours}h)" else "• Account must be 24h+ old (${accountAgeHours}h/24h)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (accountAgeHours >= 24L) WeEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            val withdrawals = (withdrawalsState as? UiState.Success)?.data ?: emptyList()
+            if (withdrawals.isNotEmpty()) {
+                item {
+                    Text("Withdrawal History", style = MaterialTheme.typography.titleLarge)
+                }
+                items(withdrawals, key = { "w_${it.id}" }) { record ->
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(
+                                    text = "${record.payoutMethod.replace('_', ' ').uppercase()} • ${record.destinationMasked}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "${record.status.uppercase()} • ${GlobalFormatters.formatRelativeTime(record.createdAt)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(
+                                text = "-${record.amountCoins} Coins",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = WeGold,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }
@@ -153,6 +254,98 @@ fun WalletScreen(
                 }
             }
         }
+    }
+
+    if (showWithdrawDialog) {
+        var amountInput by remember { mutableStateOf("1000") }
+        var payoutMethod by remember { mutableStateOf("bank_transfer") }
+        var destinationInput by remember { mutableStateOf("") }
+        var localError by remember { mutableStateOf<String?>(null) }
+        val idempotencyKey = remember { java.util.UUID.randomUUID().toString() }
+        val isWithdrawing = "withdraw_coins" in loadingActions
+
+        AlertDialog(
+            onDismissRequest = { if (!isWithdrawing) showWithdrawDialog = false },
+            title = { Text("Withdraw WeCoins", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!canWithdraw) {
+                        Text(
+                            text = "Note: Server requires >= 1,000 WeCoins, verified email, and 24h+ account age.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = WeRose
+                        )
+                    }
+                    OutlinedTextField(
+                        value = amountInput,
+                        onValueChange = { raw ->
+                            amountInput = raw.filter { it.isDigit() }.take(7)
+                            localError = null
+                        },
+                        label = { Text("Amount (min 1000 WeCoins)") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("withdraw_amount_input")
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = payoutMethod == "bank_transfer",
+                            onClick = { payoutMethod = "bank_transfer" },
+                            label = { Text("Bank Transfer") }
+                        )
+                        FilterChip(
+                            selected = payoutMethod == "mobile_money",
+                            onClick = { payoutMethod = "mobile_money" },
+                            label = { Text("Mobile Money") }
+                        )
+                    }
+                    OutlinedTextField(
+                        value = destinationInput,
+                        onValueChange = {
+                            destinationInput = it.take(120)
+                            localError = null
+                        },
+                        label = { Text(if (payoutMethod == "mobile_money") "Mobile Money Number" else "Bank Name & Account Number") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("withdraw_destination_input")
+                    )
+                    if (localError != null) {
+                        Text(localError ?: "", style = MaterialTheme.typography.bodySmall, color = WeRose)
+                    }
+                }
+            },
+            confirmButton = {
+                WeAppButton(
+                    onClick = {
+                        val coins = amountInput.toLongOrNull() ?: 0L
+                        if (coins < 1000L) {
+                            localError = "Minimum withdrawal is 1,000 WeCoins."
+                            return@WeAppButton
+                        }
+                        if (destinationInput.trim().length < 4) {
+                            localError = "Enter valid payout account details."
+                            return@WeAppButton
+                        }
+                        onWithdrawCoins(coins, payoutMethod, destinationInput.trim(), idempotencyKey) {
+                            showWithdrawDialog = false
+                        }
+                    },
+                    enabled = !isWithdrawing,
+                    isLoading = isWithdrawing,
+                    modifier = Modifier.testTag("submit_withdraw_button")
+                ) {
+                    Text("Submit Request")
+                }
+            },
+            dismissButton = {
+                WeAppTextButton(onClick = { if (!isWithdrawing) showWithdrawDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 
@@ -522,10 +715,11 @@ fun SubscriptionScreen(
     countryCode: String,
     strings: AppStrings,
     loadingActions: Set<String> = emptySet(),
-    onSelectPlan: (SubscriptionPlan) -> Unit,
+    onSelectPlan: (SubscriptionPlan, paystackReference: String) -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
+    var pendingPaidPlan by remember { mutableStateOf<SubscriptionPlan?>(null) }
     val userCountry = remember(countryCode) { GlobalCountries.byCode(countryCode) }
     val perks = mapOf(
         SubscriptionPlan.FREE to listOf("Social feed, Reels & Chat", "Gaming Arena access", "Earn WeCoins daily"),
@@ -591,12 +785,68 @@ fun SubscriptionScreen(
                                 isLoading = "upgrade_${plan.code}" in loadingActions,
                                 modifier = Modifier.fillMaxWidth(),
                                 testTag = "select_plan_${plan.code}",
-                                onClick = { onSelectPlan(plan) }
+                                onClick = {
+                                    if (plan == SubscriptionPlan.FREE) {
+                                        onSelectPlan(plan, "")
+                                    } else {
+                                        pendingPaidPlan = plan
+                                    }
+                                }
                             )
                         }
                     }
                 }
             }
         }
+    }
+
+    pendingPaidPlan?.let { targetPlan ->
+        var referenceInput by remember { mutableStateOf("") }
+        var refError by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { pendingPaidPlan = null },
+            title = { Text("Verify ${targetPlan.code} Payment") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Enter your Paystack payment reference so the server can verify your ${targetPlan.code} upgrade before crediting +${targetPlan.bonusCoins} WeCoins.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = referenceInput,
+                        onValueChange = {
+                            referenceInput = it.take(120)
+                            refError = null
+                        },
+                        label = { Text("Paystack Reference") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (refError != null) {
+                        Text(refError ?: "", style = MaterialTheme.typography.bodySmall, color = WeRose)
+                    }
+                }
+            },
+            confirmButton = {
+                WeAppButton(
+                    onClick = {
+                        val ref = referenceInput.trim()
+                        if (ref.isEmpty()) {
+                            refError = "Paystack payment reference is required."
+                            return@WeAppButton
+                        }
+                        pendingPaidPlan = null
+                        onSelectPlan(targetPlan, ref)
+                    }
+                ) {
+                    Text("Verify & Upgrade")
+                }
+            },
+            dismissButton = {
+                WeAppTextButton(onClick = { pendingPaidPlan = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }

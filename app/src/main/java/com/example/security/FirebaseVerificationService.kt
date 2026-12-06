@@ -85,18 +85,29 @@ object FirebaseVerificationService {
         }
         return when (val result = EmailVerificationService.verifyOtpViaServer(email, cleanCode)) {
             is EmailVerifyResult.Verified -> {
-                val updatedUser = runCatching {
-                    ApiClient.service().markEmailVerified(
-                        MarkEmailVerifiedRequest(email = result.email)
+                try {
+                    val serverUser = ApiClient.service().markEmailVerified(
+                        MarkEmailVerifiedRequest(
+                            email = result.email,
+                            verificationProof = result.verificationProof,
+                            code = cleanCode
+                        )
                     ).user
-                }.getOrNull() ?: currentUser.copy(
-                    emailVerified = true,
-                    emailVerifiedAt = System.currentTimeMillis()
-                )
-                FirebaseVerifyCodeResult.Success(updatedUser)
+                    if (serverUser != null) {
+                        FirebaseVerifyCodeResult.Success(serverUser)
+                    } else {
+                        FirebaseVerifyCodeResult.Error("Server did not return updated verified profile.")
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    FirebaseVerifyCodeResult.Error(
+                        ApiClient.parseErrorMessage(e, "Failed to confirm email verification on server.")
+                    )
+                }
             }
             is EmailVerifyResult.Invalid -> {
-                FirebaseVerifyCodeResult.InvalidCode("Incorrect code, try again")
+                FirebaseVerifyCodeResult.InvalidCode(result.message.ifBlank { "Incorrect code, try again" })
             }
         }
     }
@@ -107,7 +118,8 @@ object FirebaseVerificationService {
         resendToken: PhoneAuthProvider.ForceResendingToken? = null,
         currentUser: PrivateUser
     ): FirebaseSmsSendResult {
-        val normalizedPhone = phoneE164.trim()
+        val digitsOnly = phoneE164.filter { it.isDigit() }
+        val normalizedPhone = if (digitsOnly.length in 7..15) "+$digitsOnly" else phoneE164.trim()
         if (!normalizedPhone.matches(Regex("^\\+[1-9]\\d{6,14}$"))) {
             return FirebaseSmsSendResult.Error("Please enter a valid phone number with country code.")
         }

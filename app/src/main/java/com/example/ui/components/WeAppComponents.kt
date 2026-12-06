@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.data.rememberWeAppImageRequest
 import com.example.localization.AppStrings
 import com.example.ui.theme.*
 import kotlinx.coroutines.delay
@@ -61,11 +62,12 @@ internal fun rememberButtonTapLoader(
     val scope = rememberCoroutineScope()
     var tapLoading by remember { mutableStateOf(false) }
     val latestOnClick by rememberUpdatedState(onClick)
+    val reduceAnimations = LocalReduceAnimations.current
     val effectiveLoading = isLoading || tapLoading
 
     val trigger: () -> Unit = {
         if (!effectiveLoading) {
-            if (autoTapLoading) {
+            if (autoTapLoading && !reduceAnimations) {
                 scope.launch {
                     tapLoading = true
                     try {
@@ -99,13 +101,18 @@ fun WeAppGradientButton(
         autoTapLoading = autoTapLoading,
         onClick = onClick
     )
+    val reduceAnimations = LocalReduceAnimations.current
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed && enabled && !effectiveLoading) 0.97f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "gradient_btn_scale"
-    )
+    val scale by if (reduceAnimations) {
+        remember { mutableFloatStateOf(1f) }
+    } else {
+        animateFloatAsState(
+            targetValue = if (isPressed && enabled && !effectiveLoading) 0.97f else 1f,
+            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+            label = "gradient_btn_scale"
+        )
+    }
     val active = enabled && !effectiveLoading
     val brush = if (enabled) WeBrandGradient else Brush.linearGradient(
         listOf(Color.Gray.copy(alpha = 0.42f), Color.Gray.copy(alpha = 0.42f))
@@ -196,13 +203,18 @@ fun WeAppButton(
     content: @Composable RowScope.() -> Unit
 ) {
     val (effectiveLoading, handleClick) = rememberButtonTapLoader(isLoading, autoTapLoading, onClick)
+    val reduceAnimations = LocalReduceAnimations.current
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed && enabled && !effectiveLoading) 0.97f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "button_scale"
-    )
+    val scale by if (reduceAnimations) {
+        remember { mutableFloatStateOf(1f) }
+    } else {
+        animateFloatAsState(
+            targetValue = if (isPressed && enabled && !effectiveLoading) 0.97f else 1f,
+            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+            label = "button_scale"
+        )
+    }
     Button(
         onClick = handleClick,
         enabled = enabled && !effectiveLoading,
@@ -242,13 +254,18 @@ fun WeAppOutlinedButton(
     content: @Composable RowScope.() -> Unit
 ) {
     val (effectiveLoading, handleClick) = rememberButtonTapLoader(isLoading, autoTapLoading, onClick)
+    val reduceAnimations = LocalReduceAnimations.current
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed && enabled && !effectiveLoading) 0.97f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "outlined_btn_scale"
-    )
+    val scale by if (reduceAnimations) {
+        remember { mutableFloatStateOf(1f) }
+    } else {
+        animateFloatAsState(
+            targetValue = if (isPressed && enabled && !effectiveLoading) 0.97f else 1f,
+            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+            label = "outlined_btn_scale"
+        )
+    }
     OutlinedButton(
         onClick = handleClick,
         enabled = enabled && !effectiveLoading,
@@ -480,8 +497,9 @@ fun WeAppAvatar(
             fontSize = (size.value * 0.36f).sp
         )
         if (photoUrl.isNotBlank()) {
+            val avatarRequest = rememberWeAppImageRequest(photoUrl)
             AsyncImage(
-                model = photoUrl,
+                model = avatarRequest,
                 contentDescription = name,
                 modifier = Modifier.fillMaxSize().clip(CircleShape),
                 contentScale = ContentScale.Crop
@@ -696,10 +714,16 @@ private fun BottomNavItem(
         autoTapLoading = true,
         onClick = onClick
     )
-    val pillColor by animateColorAsState(
-        targetValue = if (selected) WePurple.copy(alpha = 0.18f) else Color.Transparent,
-        label = "nav_pill_color"
-    )
+    val reduceAnimations = LocalReduceAnimations.current
+    val targetPill = if (selected) WePurple.copy(alpha = 0.18f) else Color.Transparent
+    val pillColor by if (reduceAnimations) {
+        remember(targetPill) { mutableStateOf(targetPill) }
+    } else {
+        animateColorAsState(
+            targetValue = targetPill,
+            label = "nav_pill_color"
+        )
+    }
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier

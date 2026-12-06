@@ -53,6 +53,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.VideoReel
 import com.example.media.ReelAudioLoopPlayer
@@ -128,10 +130,32 @@ fun ReelCameraStudioScreen(
     var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
     var activeRecording by remember { mutableStateOf<Recording?>(null) }
 
+    var isLifecycleActive by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+
     val studioAudioPlayer = remember(context) { ReelAudioLoopPlayer(context) }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isLifecycleActive = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    isLifecycleActive = false
+                    countdownRemaining = 0
+                    flashOn = false
+                    if (isRecording) {
+                        runCatching { activeRecording?.stop() }
+                    }
+                    runCatching { activeCamera?.cameraControl?.enableTorch(false) }
+                    studioAudioPlayer.sync(null, shouldPlay = false)
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
             runCatching { activeRecording?.stop() }
             runCatching { activeCamera?.cameraControl?.enableTorch(false) }
             studioAudioPlayer.release()
@@ -315,6 +339,7 @@ fun ReelCameraStudioScreen(
                             useFrontCamera = useFrontCamera,
                             filter = selectedFilter,
                             lifecycleOwner = lifecycleOwner,
+                            isLifecycleActive = isLifecycleActive,
                             onCameraBound = { cam, vc ->
                                 activeCamera = cam
                                 videoCapture = vc
@@ -322,7 +347,11 @@ fun ReelCameraStudioScreen(
                             },
                             onError = { cameraError = it }
                         )
-                        ReelFilterOverlayCanvas(filter = selectedFilter, modifier = Modifier.fillMaxSize())
+                        ReelFilterOverlayCanvas(
+                            filter = selectedFilter,
+                            animateFx = isLifecycleActive,
+                            modifier = Modifier.fillMaxSize()
+                        )
                     }
                 }
             } else {
@@ -331,6 +360,7 @@ fun ReelCameraStudioScreen(
                         useFrontCamera = useFrontCamera,
                         filter = selectedFilter,
                         lifecycleOwner = lifecycleOwner,
+                        isLifecycleActive = isLifecycleActive,
                         onCameraBound = { cam, vc ->
                             activeCamera = cam
                             videoCapture = vc
@@ -338,7 +368,11 @@ fun ReelCameraStudioScreen(
                         },
                         onError = { cameraError = it }
                     )
-                    ReelFilterOverlayCanvas(filter = selectedFilter, modifier = Modifier.fillMaxSize())
+                    ReelFilterOverlayCanvas(
+                        filter = selectedFilter,
+                        animateFx = isLifecycleActive,
+                        modifier = Modifier.fillMaxSize()
+                    )
 
                     if (reelMode == "stitch" && sourceReel?.videoUrl?.isNotBlank() == true) {
                         Column(
@@ -737,6 +771,7 @@ private fun CameraPreviewSurface(
     useFrontCamera: Boolean,
     filter: ReelFilter,
     lifecycleOwner: androidx.lifecycle.LifecycleOwner,
+    isLifecycleActive: Boolean,
     onCameraBound: (Camera, VideoCapture<Recorder>) -> Unit,
     onError: (String) -> Unit
 ) {
@@ -748,8 +783,8 @@ private fun CameraPreviewSurface(
         }
     }
 
-    LaunchedEffect(filter, previewView) {
-        val colorFilter = filter.toColorMatrixColorFilter()
+    LaunchedEffect(filter, previewView, isLifecycleActive) {
+        val colorFilter = if (isLifecycleActive) filter.toColorMatrixColorFilter() else null
         if (colorFilter == null) {
             previewView.setLayerType(View.LAYER_TYPE_NONE, null)
         } else {
@@ -758,10 +793,18 @@ private fun CameraPreviewSurface(
         }
     }
 
-    DisposableEffect(useFrontCamera, lifecycleOwner) {
+    DisposableEffect(useFrontCamera, lifecycleOwner, isLifecycleActive) {
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
         val executor = ContextCompat.getMainExecutor(context)
         var providerRef: ProcessCameraProvider? = null
+        if (!isLifecycleActive) {
+            cameraProviderFuture.addListener({
+                runCatching { cameraProviderFuture.get().unbindAll() }
+            }, executor)
+            return@DisposableEffect onDispose {
+                runCatching { providerRef?.unbindAll() }
+            }
+        }
         cameraProviderFuture.addListener({
             runCatching {
                 val provider = cameraProviderFuture.get()

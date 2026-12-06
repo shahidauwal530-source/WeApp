@@ -34,10 +34,10 @@ fun normalizeApiBaseUrl(raw: String): String {
     ) {
         return BuildConfig.WEAPP_API_BASE_URL
     }
-    val withScheme = if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
-        trimmed
-    } else {
-        "https://$trimmed"
+    val withScheme = when {
+        trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+        trimmed.startsWith("http://", ignoreCase = true) -> "https://${trimmed.substring(7)}"
+        else -> "https://$trimmed"
     }
     return if (withScheme.endsWith("/")) withScheme else "$withScheme/"
 }
@@ -68,7 +68,9 @@ data class SavedAccountRecord(
     val passwordHash: String,
     val passwordSalt: String,
     val passwordLockEnabled: Boolean,
-    val emailVerified: Boolean
+    val emailVerified: Boolean,
+    val dataSaver: Boolean = false,
+    val batterySaver: Boolean = false
 ) {
     fun toPrivateUser(): PrivateUser = PrivateUser(
         id = userId,
@@ -98,7 +100,9 @@ data class SavedAccountRecord(
         passwordLockEnabled = passwordLockEnabled,
         hasPassword = passwordHash.isNotBlank() || true,
         passwordHash = passwordHash,
-        passwordSalt = passwordSalt
+        passwordSalt = passwordSalt,
+        dataSaver = dataSaver,
+        batterySaver = batterySaver
     )
 
     fun toJson(): JSONObject = JSONObject().apply {
@@ -128,6 +132,8 @@ data class SavedAccountRecord(
         put("passwordSalt", passwordSalt)
         put("passwordLockEnabled", passwordLockEnabled)
         put("emailVerified", emailVerified)
+        put("dataSaver", dataSaver)
+        put("batterySaver", batterySaver)
     }
 
     companion object {
@@ -157,7 +163,9 @@ data class SavedAccountRecord(
             passwordHash = user.passwordHash,
             passwordSalt = user.passwordSalt,
             passwordLockEnabled = user.passwordLockEnabled,
-            emailVerified = user.emailVerified
+            emailVerified = user.emailVerified,
+            dataSaver = user.dataSaver,
+            batterySaver = user.batterySaver
         )
 
         fun fromJson(obj: JSONObject): SavedAccountRecord? {
@@ -189,7 +197,9 @@ data class SavedAccountRecord(
                 passwordHash = obj.optString("passwordHash", ""),
                 passwordSalt = obj.optString("passwordSalt", ""),
                 passwordLockEnabled = obj.optBoolean("passwordLockEnabled", false),
-                emailVerified = obj.optBoolean("emailVerified", false)
+                emailVerified = obj.optBoolean("emailVerified", false),
+                dataSaver = obj.optBoolean("dataSaver", false),
+                batterySaver = obj.optBoolean("batterySaver", false)
             )
         }
 
@@ -276,8 +286,10 @@ data class LocalAppPrefs(
     val fontSize: String = "medium",
     val language: String = GlobalLanguages.detectDeviceLanguage(),
     val dataSaver: Boolean = false,
+    val batterySaver: Boolean = false,
     val autoPlayVideos: Boolean = true,
     val showFewerAds: Boolean = false,
+    val fcmToken: String = "",
     val cloudinaryCloudName: String = "",
     val cloudinaryUploadPreset: String = "",
     val savedAccounts: List<SavedAccountRecord> = emptyList()
@@ -298,8 +310,10 @@ class UserPreferencesDataStore(context: Context) {
         val FONT_SIZE = stringPreferencesKey("font_size")
         val LANGUAGE = stringPreferencesKey("language")
         val DATA_SAVER = booleanPreferencesKey("data_saver")
+        val BATTERY_SAVER = booleanPreferencesKey("battery_saver")
         val AUTO_PLAY = booleanPreferencesKey("auto_play_videos")
         val FEWER_ADS = booleanPreferencesKey("show_fewer_ads")
+        val FCM_TOKEN = stringPreferencesKey("fcm_token")
         val CLOUDINARY_CLOUD = stringPreferencesKey("cloudinary_cloud")
         val CLOUDINARY_PRESET = stringPreferencesKey("cloudinary_preset")
         val SAVED_ACCOUNTS_JSON = stringPreferencesKey("saved_accounts_json")
@@ -326,8 +340,10 @@ class UserPreferencesDataStore(context: Context) {
                 fontSize = prefs[Keys.FONT_SIZE] ?: "medium",
                 language = prefs[Keys.LANGUAGE] ?: GlobalLanguages.detectDeviceLanguage(),
                 dataSaver = prefs[Keys.DATA_SAVER] ?: false,
+                batterySaver = prefs[Keys.BATTERY_SAVER] ?: false,
                 autoPlayVideos = prefs[Keys.AUTO_PLAY] ?: true,
                 showFewerAds = prefs[Keys.FEWER_ADS] ?: false,
+                fcmToken = prefs[Keys.FCM_TOKEN] ?: "",
                 cloudinaryCloudName = prefs[Keys.CLOUDINARY_CLOUD] ?: "",
                 cloudinaryUploadPreset = prefs[Keys.CLOUDINARY_PRESET] ?: "",
                 savedAccounts = SavedAccountRecord.decodeList(prefs[Keys.SAVED_ACCOUNTS_JSON].orEmpty())
@@ -410,12 +426,20 @@ class UserPreferencesDataStore(context: Context) {
         dataStore.edit { it[Keys.DATA_SAVER] = enabled }
     }
 
+    suspend fun setBatterySaver(enabled: Boolean) {
+        dataStore.edit { it[Keys.BATTERY_SAVER] = enabled }
+    }
+
     suspend fun setAutoPlayVideos(enabled: Boolean) {
         dataStore.edit { it[Keys.AUTO_PLAY] = enabled }
     }
 
     suspend fun setShowFewerAds(enabled: Boolean) {
         dataStore.edit { it[Keys.FEWER_ADS] = enabled }
+    }
+
+    suspend fun setFcmToken(token: String) {
+        dataStore.edit { it[Keys.FCM_TOKEN] = token.trim() }
     }
 
     suspend fun setCloudinaryConfig(cloudName: String, uploadPreset: String) {

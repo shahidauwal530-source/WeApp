@@ -29,24 +29,32 @@ const UserSchema = new Schema(
     photoUrl: { type: String, default: '' },
     coverPhotoUrl: { type: String, default: '' },
     plan: { type: String, enum: ['FREE', 'PRO', 'VIP'], default: 'FREE' },
-    coins: { type: Number, default: 100 },
+    coins: { type: Number, default: 100, min: 0 },
     lastDailyClaimAt: { type: Date, default: null },
-    rankPoints: { type: Number, default: 10 },
-    followersCount: { type: Number, default: 0 },
-    followingCount: { type: Number, default: 0 },
-    postsCount: { type: Number, default: 0 },
+    rankPoints: { type: Number, default: 10, min: 0 },
+    followersCount: { type: Number, default: 0, min: 0 },
+    followingCount: { type: Number, default: 0, min: 0 },
+    postsCount: { type: Number, default: 0, min: 0 },
     darkMode: { type: Boolean, default: false },
     themeMode: { type: String, default: 'light' },
     fontSize: { type: String, default: 'medium' },
     language: { type: String, default: 'en' },
     dataSaver: { type: Boolean, default: false },
+    batterySaver: { type: Boolean, default: false },
     autoPlayVideos: { type: Boolean, default: true },
     showFewerAds: { type: Boolean, default: false },
+    fcmToken: { type: String, default: '' },
     twoFactorEnabled: { type: Boolean, default: false },
     loginAlertsEnabled: { type: Boolean, default: true },
     passwordLockEnabled: { type: Boolean, default: false },
     passwordHash: { type: String, default: '' },
     passwordUpdatedAt: { type: Date, default: null },
+    failedLoginAttempts: { type: Number, default: 0, min: 0 },
+    loginLockedUntil: { type: Date, default: null },
+    tokenVersion: { type: Number, default: 0, min: 0 },
+    registrationIp: { type: String, default: '' },
+    lastIp: { type: String, default: '' },
+    lastDeviceKey: { type: String, default: '' },
     accountStatus: { type: String, enum: ['active', 'deactivated', 'deleted'], default: 'active' },
     privacyPosts: { type: String, default: 'Everyone' },
     privacyFollow: { type: String, default: 'Everyone' },
@@ -94,7 +102,7 @@ const PostSchema = new Schema(
     authorCountryCode: { type: String, default: 'US' },
     authorCountryFlag: { type: String, default: '🇺🇸' },
     authorPlan: { type: String, default: 'FREE' },
-    content: { type: String, default: '' },
+    content: { type: String, default: '', maxlength: 5000 },
     mediaUrl: { type: String, default: '' },
     mediaType: { type: String, enum: ['none', 'image', 'video'], default: 'none' },
     category: { type: String, default: 'Social' },
@@ -113,7 +121,8 @@ const CommentSchema = new Schema(
     parentId: { type: String, required: true, index: true },
     authorId: { type: String, required: true, index: true },
     authorName: { type: String, required: true },
-    text: { type: String, required: true },
+    text: { type: String, required: true, maxlength: 1000 },
+    likesCount: { type: Number, default: 0 },
     visibility: { type: String, default: 'public' }
   },
   { timestamps: true }
@@ -128,7 +137,7 @@ const VideoReelSchema = new Schema(
     authorCountryCode: { type: String, default: 'US' },
     authorCountryFlag: { type: String, default: '🇺🇸' },
     title: { type: String, required: true },
-    caption: { type: String, default: '' },
+    caption: { type: String, default: '', maxlength: 5000 },
     category: { type: String, default: 'Trending' },
     durationLabel: { type: String, default: '0:30' },
     videoUrl: { type: String, default: null },
@@ -154,13 +163,18 @@ const GameChallengeSchema = new Schema(
     mode: { type: String, default: 'Challenge' },
     creatorId: { type: String, required: true, index: true },
     creatorName: { type: String, required: true },
+    creatorIp: { type: String, default: '' },
+    creatorDeviceKey: { type: String, default: '' },
     city: { type: String, default: 'Global' },
     note: { type: String, default: '' },
     stakeCoins: { type: Number, default: 0 },
     status: { type: String, enum: ['open', 'accepted', 'completed'], default: 'open' },
     opponentId: { type: String, default: null },
     opponentName: { type: String, default: null },
+    opponentIp: { type: String, default: '' },
+    opponentDeviceKey: { type: String, default: '' },
     winnerId: { type: String, default: null },
+    completionIdempotencyKey: { type: String, default: '' },
     visibility: { type: String, default: 'public', index: true }
   },
   { timestamps: true }
@@ -189,7 +203,13 @@ const ChatMessageSchema = new Schema(
     participantIds: { type: [String], required: true },
     senderId: { type: String, required: true },
     senderName: { type: String, required: true },
-    text: { type: String, required: true }
+    text: { type: String, required: true, maxlength: 1000 },
+    replyToMessageId: { type: String, default: '' },
+    replyToSenderName: { type: String, default: '' },
+    replyToText: { type: String, default: '' },
+    starredBy: { type: [String], default: [] },
+    deletedFor: { type: [String], default: [] },
+    deletedForEveryone: { type: Boolean, default: false }
   },
   { timestamps: true }
 );
@@ -240,16 +260,34 @@ const WalletTransactionSchema = new Schema(
   {
     userId: { type: String, required: true, index: true },
     title: { type: String, required: true },
-    txType: { type: String, enum: ['earn', 'spend'], default: 'earn' },
-    amount: { type: Number, required: true }
+    txType: { type: String, enum: ['earn', 'spend', 'withdraw'], default: 'earn' },
+    amount: { type: Number, required: true },
+    idempotencyKey: { type: String, default: undefined }
   },
   { timestamps: true }
 );
+WalletTransactionSchema.index({ userId: 1, idempotencyKey: 1 }, { unique: true, sparse: true });
+
+const WithdrawRecordSchema = new Schema(
+  {
+    userId: { type: String, required: true, index: true },
+    amountCoins: { type: Number, required: true, min: 1000 },
+    payoutMethod: { type: String, default: 'bank_transfer' },
+    destinationMasked: { type: String, required: true },
+    status: { type: String, enum: ['pending', 'completed', 'rejected'], default: 'pending' },
+    ip: { type: String, default: '' },
+    deviceKey: { type: String, default: '' },
+    accountAgeHours: { type: Number, default: 0 },
+    idempotencyKey: { type: String, required: true }
+  },
+  { timestamps: true }
+);
+WithdrawRecordSchema.index({ userId: 1, idempotencyKey: 1 }, { unique: true });
 
 const SafetyListEntrySchema = new Schema(
   {
     userId: { type: String, required: true, index: true },
-    targetUserId: { type: String, required: true },
+    targetUserId: { type: String, required: true, index: true },
     targetName: { type: String, required: true },
     listType: { type: String, enum: ['blocked', 'muted', 'restricted'], default: 'blocked' }
   },
@@ -297,7 +335,7 @@ const ContentReportSchema = new Schema(
 const UserLikeSchema = new Schema(
   {
     userId: { type: String, required: true, index: true },
-    targetType: { type: String, enum: ['post', 'video'], required: true },
+    targetType: { type: String, enum: ['post', 'video', 'comment'], required: true },
     targetId: { type: String, required: true }
   },
   { timestamps: true }
@@ -323,10 +361,23 @@ const HiddenPostSchema = new Schema(
 );
 HiddenPostSchema.index({ userId: 1, targetId: 1 }, { unique: true });
 
+const SavedPostSchema = new Schema(
+  {
+    userId: { type: String, required: true, index: true },
+    postId: { type: String, required: true }
+  },
+  { timestamps: true }
+);
+SavedPostSchema.index({ userId: 1, postId: 1 }, { unique: true });
+
 const VerificationCodeSchema = new Schema(
   {
     target: { type: String, required: true, lowercase: true, trim: true, index: true },
-    purpose: { type: String, enum: ['verify_email', 'reset_password', 'phone_auth'], default: 'verify_email' },
+    purpose: {
+      type: String,
+      enum: ['verify_email', 'reset_password', 'phone_auth', '2fa_login'],
+      default: 'verify_email'
+    },
     codeHash: { type: String, required: true },
     attemptsLeft: { type: Number, default: 5 },
     expiresAt: { type: Date, required: true, index: { expireAfterSeconds: 0 } },
@@ -335,6 +386,27 @@ const VerificationCodeSchema = new Schema(
   { timestamps: true }
 );
 VerificationCodeSchema.index({ target: 1, purpose: 1 }, { unique: true });
+
+const RevokedTokenSchema = new Schema(
+  {
+    jti: { type: String, required: true, unique: true, index: true },
+    userId: { type: String, required: true, index: true },
+    expiresAt: { type: Date, required: true, index: { expireAfterSeconds: 0 } }
+  },
+  { timestamps: true }
+);
+
+const SecurityAuditLogSchema = new Schema(
+  {
+    userId: { type: String, default: 'anonymous', index: true },
+    action: { type: String, required: true, index: true },
+    severity: { type: String, enum: ['info', 'warn', 'critical'], default: 'warn' },
+    ip: { type: String, default: '' },
+    deviceKey: { type: String, default: '' },
+    details: { type: Schema.Types.Mixed, default: {} }
+  },
+  { timestamps: true }
+);
 
 function toMillis(val) {
   if (!val) return null;
@@ -383,6 +455,7 @@ function toPrivateUser(doc) {
     fontSize: doc.fontSize || 'medium',
     language: doc.language || 'en',
     dataSaver: Boolean(doc.dataSaver),
+    batterySaver: Boolean(doc.batterySaver),
     autoPlayVideos: doc.autoPlayVideos !== false,
     showFewerAds: Boolean(doc.showFewerAds),
     twoFactorEnabled: Boolean(doc.twoFactorEnabled),
@@ -417,6 +490,10 @@ function toPrivateUser(doc) {
   };
 }
 
+/**
+ * Public projection returned to other authenticated users.
+ * Strictly strips email, phone, password hashes, wallet coins, and blocked lists.
+ */
 function toPublicUser(doc) {
   if (!doc) return null;
   return {
@@ -427,17 +504,10 @@ function toPublicUser(doc) {
     countryCode: doc.countryCode || 'US',
     countryName: doc.countryName || 'United States',
     countryFlag: doc.countryFlag || '🇺🇸',
-    state: doc.state || '',
     city: doc.city || 'New York',
-    bio: doc.bio || '',
-    website: doc.website || '',
-    work: doc.work || '',
-    education: doc.education || '',
-    relationshipStatus: doc.relationshipStatus || '',
     photoUrl: doc.photoUrl || '',
     coverPhotoUrl: doc.coverPhotoUrl || '',
     plan: doc.plan || 'FREE',
-    coins: Number(doc.coins || 0),
     rankPoints: Number(doc.rankPoints || 0),
     followersCount: Number(doc.followersCount || 0),
     followingCount: Number(doc.followingCount || 0),
@@ -446,9 +516,7 @@ function toPublicUser(doc) {
     privacyFollow: doc.privacyFollow || 'Everyone',
     searchableByUsername: doc.searchableByUsername !== false,
     accountStatus: doc.accountStatus || 'active',
-    visibility: doc.visibility || 'public',
-    createdAt: toMillis(doc.createdAt),
-    updatedAt: toMillis(doc.updatedAt)
+    visibility: doc.visibility || 'public'
   };
 }
 
@@ -457,6 +525,11 @@ function serializeEntity(doc, extraMapper) {
   const base = { ...doc };
   delete base._id;
   delete base.__v;
+  delete base.creatorIp;
+  delete base.creatorDeviceKey;
+  delete base.opponentIp;
+  delete base.opponentDeviceKey;
+  delete base.completionIdempotencyKey;
   base.id = id;
   if (doc.createdAt !== undefined) base.createdAt = toMillis(doc.createdAt);
   if (doc.updatedAt !== undefined) base.updatedAt = toMillis(doc.updatedAt);
@@ -477,6 +550,7 @@ module.exports = {
   LiveRoom: mongoose.model('LiveRoom', LiveRoomSchema),
   LiveMessage: mongoose.model('LiveMessage', LiveMessageSchema),
   WalletTransaction: mongoose.model('WalletTransaction', WalletTransactionSchema),
+  WithdrawRecord: mongoose.model('WithdrawRecord', WithdrawRecordSchema),
   SafetyListEntry: mongoose.model('SafetyListEntry', SafetyListEntrySchema),
   UserNotification: mongoose.model('UserNotification', UserNotificationSchema),
   LoginSession: mongoose.model('LoginSession', LoginSessionSchema),
@@ -484,7 +558,10 @@ module.exports = {
   UserLike: mongoose.model('UserLike', UserLikeSchema),
   UserFollow: mongoose.model('UserFollow', UserFollowSchema),
   HiddenPost: mongoose.model('HiddenPost', HiddenPostSchema),
+  SavedPost: mongoose.model('SavedPost', SavedPostSchema),
   VerificationCode: mongoose.model('VerificationCode', VerificationCodeSchema),
+  RevokedToken: mongoose.model('RevokedToken', RevokedTokenSchema),
+  SecurityAuditLog: mongoose.model('SecurityAuditLog', SecurityAuditLogSchema),
   toPrivateUser,
   toPublicUser,
   serializeEntity,

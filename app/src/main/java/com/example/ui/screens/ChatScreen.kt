@@ -41,12 +41,27 @@ import com.example.ui.components.WeAppTextButton
 import com.example.ui.components.rememberButtonTapLoader
 import com.example.ui.theme.*
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontStyle
+import com.example.data.SafetyListEntry
+import com.example.ui.components.ChatMessageOptionsPinkSheet
+import com.example.ui.components.ProfileOptionsPinkSheet
+import com.example.ui.components.ShareTargetPickerPinkSheet
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(
     currentUser: PrivateUser,
     chatsState: UiState<List<ChatThread>>,
     publicUsersState: UiState<List<PublicUser>>,
+    safetyList: List<SafetyListEntry> = emptyList(),
     activeChatId: String?,
     activeMessages: List<ChatMessage>,
     strings: AppStrings,
@@ -54,7 +69,21 @@ fun ChatScreen(
     onOpenChat: (String?) -> Unit,
     onStartChatWith: (peerId: String, peerName: String) -> Unit,
     onCreateGroupChat: (groupName: String, participantIds: List<String>) -> Unit,
-    onSendMessage: (chatId: String, participantIds: List<String>, text: String) -> Unit,
+    onSendMessage: (
+        chatId: String,
+        participantIds: List<String>,
+        text: String,
+        replyToMessageId: String,
+        replyToSenderName: String,
+        replyToText: String
+    ) -> Unit,
+    onToggleStarMessage: (chatId: String, messageId: String, currentlyStarred: Boolean) -> Unit = { _, _, _ -> },
+    onDeleteMessage: (chatId: String, messageId: String, deleteForEveryone: Boolean) -> Unit = { _, _, _ -> },
+    onForwardMessage: (chatId: String?, peerId: String?, peerName: String?, text: String, onDone: () -> Unit) -> Unit = { _, _, _, _, d -> d() },
+    onSetSafety: (targetUserId: String, targetName: String, listType: String) -> Unit = { _, _, _ -> },
+    onRemoveSafety: (targetUserId: String, targetName: String) -> Unit = { _, _ -> },
+    onReportUser: (targetUserId: String, reason: String, details: String) -> Unit = { _, _, _ -> },
+    onShowMessage: (String) -> Unit = {},
     onSetTyping: (chatId: String, typing: Boolean) -> Unit
 ) {
     val chats = (chatsState as? UiState.Success)?.data ?: emptyList()
@@ -69,6 +98,9 @@ fun ChatScreen(
             currentUserId = currentUser.userId,
             thread = activeThread,
             messages = activeMessages,
+            allChats = chats,
+            publicUsers = (publicUsersState as? UiState.Success)?.data ?: emptyList(),
+            safetyList = safetyList,
             isSending = MainViewModel.ACTION_SEND_CHAT in loadingActions,
             strings = strings,
             onBack = {
@@ -76,7 +108,20 @@ fun ChatScreen(
                 onOpenChat(null)
             },
             onTypingChanged = { typing -> onSetTyping(activeChatId, typing) },
-            onSend = { text -> onSendMessage(activeThread.id, activeThread.participantIds, text) }
+            onSend = { text, replyId, replySender, replyText ->
+                onSendMessage(activeThread.id, activeThread.participantIds, text, replyId, replySender, replyText)
+            },
+            onToggleStar = { messageId, currentlyStarred ->
+                onToggleStarMessage(activeThread.id, messageId, currentlyStarred)
+            },
+            onDeleteMessage = { messageId, deleteForEveryone ->
+                onDeleteMessage(activeThread.id, messageId, deleteForEveryone)
+            },
+            onForwardMessage = onForwardMessage,
+            onSetSafety = onSetSafety,
+            onRemoveSafety = onRemoveSafety,
+            onReportUser = onReportUser,
+            onShowMessage = onShowMessage
         )
         return
     }
@@ -406,17 +451,29 @@ fun ChatScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatDetailView(
     currentUserId: String,
     thread: ChatThread,
     messages: List<ChatMessage>,
+    allChats: List<ChatThread>,
+    publicUsers: List<PublicUser>,
+    safetyList: List<SafetyListEntry>,
     isSending: Boolean = false,
     strings: AppStrings,
     onBack: () -> Unit,
     onTypingChanged: (Boolean) -> Unit,
-    onSend: (String) -> Unit
+    onSend: (text: String, replyToMessageId: String, replyToSenderName: String, replyToText: String) -> Unit,
+    onToggleStar: (messageId: String, currentlyStarred: Boolean) -> Unit,
+    onDeleteMessage: (messageId: String, deleteForEveryone: Boolean) -> Unit,
+    onForwardMessage: (chatId: String?, peerId: String?, peerName: String?, text: String, onDone: () -> Unit) -> Unit,
+    onSetSafety: (targetUserId: String, targetName: String, listType: String) -> Unit,
+    onRemoveSafety: (targetUserId: String, targetName: String) -> Unit,
+    onReportUser: (targetUserId: String, reason: String, details: String) -> Unit,
+    onShowMessage: (String) -> Unit
 ) {
+    val clipboard = LocalClipboardManager.current
     val chatTitle = if (thread.isGroup) {
         thread.groupName.ifBlank { "Group Chat" }
     } else if (thread.creatorId == currentUserId) {
@@ -424,8 +481,26 @@ private fun ChatDetailView(
     } else {
         thread.creatorName
     }
+    val peerUserId = remember(thread, currentUserId) {
+        if (thread.isGroup) ""
+        else thread.participantIds.firstOrNull { it != currentUserId }
+            ?: if (thread.creatorId == currentUserId) thread.peerId else thread.creatorId
+    }
+    val isPeerBlocked = safetyList.any { it.targetUserId == peerUserId && it.listType == "blocked" }
+    val isPeerMuted = safetyList.any { it.targetUserId == peerUserId && it.listType == "muted" }
+
     val isPeerTyping = thread.typingUserIds.any { it != currentUserId }
     var draft by remember { mutableStateOf("") }
+    var showStarredOnly by remember { mutableStateOf(false) }
+    var replyingToMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var selectedMessageForMenu by remember { mutableStateOf<ChatMessage?>(null) }
+    var forwardingMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var showProfileOptions by remember { mutableStateOf(false) }
+    var showReportPeerDialog by remember { mutableStateOf(false) }
+
+    val displayedMessages = remember(messages, showStarredOnly, currentUserId) {
+        if (showStarredOnly) messages.filter { currentUserId in it.starredBy } else messages
+    }
 
     Column(
         modifier = Modifier
@@ -459,11 +534,39 @@ private fun ChatDetailView(
                             style = MaterialTheme.typography.labelSmall,
                             color = WeEmerald
                         )
+                    } else if (showStarredOnly) {
+                        Text(
+                            text = "Showing starred messages",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = WePink
+                        )
                     } else if (thread.isGroup) {
                         Text(
                             text = "${thread.participantIds.size} members",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                WeAppIconButton(
+                    onClick = { showStarredOnly = !showStarredOnly },
+                    modifier = Modifier.testTag("chat_filter_starred_button")
+                ) {
+                    Icon(
+                        imageVector = if (showStarredOnly) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                        contentDescription = if (showStarredOnly) "Show all messages" else "Show starred messages",
+                        tint = WePink
+                    )
+                }
+                if (!thread.isGroup && peerUserId.isNotBlank()) {
+                    WeAppIconButton(
+                        onClick = { showProfileOptions = true },
+                        modifier = Modifier.testTag("chat_profile_options_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.MoreVert,
+                            contentDescription = "Profile Options",
+                            tint = WePink
                         )
                     }
                 }
@@ -477,15 +580,16 @@ private fun ChatDetailView(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(messages, key = { it.id }) { msg ->
+            items(displayedMessages, key = { it.id }) { msg ->
                 val isMine = msg.senderId == currentUserId
+                val isStarred = currentUserId in msg.starredBy
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start
                 ) {
                     Box(
                         modifier = Modifier
-                            .widthIn(max = 280.dp)
+                            .widthIn(max = 285.dp)
                             .clip(
                                 RoundedCornerShape(
                                     topStart = 18.dp,
@@ -495,12 +599,22 @@ private fun ChatDetailView(
                                 )
                             )
                             .background(
-                                if (isMine) WeBrandGradient
-                                else androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.surfaceVariant)
+                                when {
+                                    msg.deletedForEveryone -> androidx.compose.ui.graphics.SolidColor(
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                    )
+                                    isMine -> WeBrandGradient
+                                    else -> androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.surfaceVariant)
+                                }
+                            )
+                            .combinedClickable(
+                                onClick = {},
+                                onLongClick = { selectedMessageForMenu = msg }
                             )
                             .padding(horizontal = 14.dp, vertical = 10.dp)
+                            .testTag("chat_message_bubble_${msg.id}")
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (!isMine && thread.isGroup && msg.senderName.isNotBlank()) {
                                 Text(
                                     text = msg.senderName,
@@ -509,11 +623,60 @@ private fun ChatDetailView(
                                     fontWeight = FontWeight.Bold
                                 )
                             }
+                            if (msg.replyToText.isNotBlank() && !msg.deletedForEveryone) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isMine) Color.Black.copy(alpha = 0.22f)
+                                    else WePink.copy(alpha = 0.12f),
+                                    border = BorderStroke(1.dp, WePink.copy(alpha = 0.45f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                                        Text(
+                                            text = msg.replyToSenderName.ifBlank { "Reply" },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isMine) WePinkLight else WePink
+                                        )
+                                        Text(
+                                            text = msg.replyToText,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (isMine) Color.White.copy(alpha = 0.9f)
+                                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
                             Text(
                                 text = msg.text,
-                                color = if (isMine) Color.White else MaterialTheme.colorScheme.onSurface,
+                                color = when {
+                                    msg.deletedForEveryone -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    isMine -> Color.White
+                                    else -> MaterialTheme.colorScheme.onSurface
+                                },
+                                fontStyle = if (msg.deletedForEveryone) FontStyle.Italic else FontStyle.Normal,
                                 style = MaterialTheme.typography.bodyLarge
                             )
+                            if (isStarred && !msg.deletedForEveryone) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Star,
+                                        contentDescription = "Starred message",
+                                        tint = if (isMine) WeGold else WePink,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = "Starred",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isMine) Color.White.copy(alpha = 0.85f) else WePink
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -521,42 +684,153 @@ private fun ChatDetailView(
         }
 
         Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 6.dp) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { newText ->
-                        val wasBlank = draft.isBlank()
-                        draft = newText.take(1000)
-                        if (wasBlank && draft.isNotBlank()) onTypingChanged(true)
-                        else if (!wasBlank && draft.isBlank()) onTypingChanged(false)
-                    },
-                    placeholder = { Text(strings.typeMessage) },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("chat_message_input"),
-                    shape = RoundedCornerShape(20.dp),
-                    maxLines = 3
-                )
-                WeAppIconButton(
-                    onClick = {
-                        if (draft.isNotBlank()) {
-                            onSend(draft)
-                            draft = ""
+            Column(modifier = Modifier.fillMaxWidth()) {
+                replyingToMessage?.let { reply ->
+                    Surface(
+                        color = WePink.copy(alpha = 0.10f),
+                        border = BorderStroke(1.dp, WePink.copy(alpha = 0.30f)),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Replying to ${reply.senderName}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = WePink,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = reply.text,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = { replyingToMessage = null },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(Icons.Filled.Close, contentDescription = "Cancel reply", tint = WePink)
+                            }
                         }
-                    },
-                    enabled = draft.isNotBlank(),
-                    isLoading = isSending,
-                    modifier = Modifier.testTag("chat_send_button")
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Filled.Send, contentDescription = strings.send, tint = MaterialTheme.colorScheme.primary)
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { newText ->
+                            val wasBlank = draft.isBlank()
+                            draft = newText.take(1000)
+                            if (wasBlank && draft.isNotBlank()) onTypingChanged(true)
+                            else if (!wasBlank && draft.isBlank()) onTypingChanged(false)
+                        },
+                        placeholder = { Text(strings.typeMessage) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("chat_message_input"),
+                        shape = RoundedCornerShape(20.dp),
+                        maxLines = 3
+                    )
+                    WeAppIconButton(
+                        onClick = {
+                            if (draft.isNotBlank()) {
+                                val r = replyingToMessage
+                                onSend(
+                                    draft,
+                                    r?.id.orEmpty(),
+                                    r?.senderName.orEmpty(),
+                                    r?.text.orEmpty()
+                                )
+                                draft = ""
+                                replyingToMessage = null
+                            }
+                        },
+                        enabled = draft.isNotBlank(),
+                        isLoading = isSending,
+                        modifier = Modifier.testTag("chat_send_button")
+                    ) {
+                        Icon(Icons.Filled.Send, contentDescription = strings.send, tint = MaterialTheme.colorScheme.primary)
+                    }
                 }
             }
         }
+    }
+
+    selectedMessageForMenu?.let { msg ->
+        val isMine = msg.senderId == currentUserId
+        val isStarred = currentUserId in msg.starredBy
+        ChatMessageOptionsPinkSheet(
+            message = msg,
+            isMine = isMine,
+            isStarred = isStarred,
+            onDismiss = { selectedMessageForMenu = null },
+            onReply = { replyingToMessage = msg },
+            onCopy = {
+                clipboard.setText(AnnotatedString(msg.text))
+                onShowMessage("Message copied")
+            },
+            onForward = { forwardingMessage = msg },
+            onToggleStar = { onToggleStar(msg.id, isStarred) },
+            onDeleteForMe = { onDeleteMessage(msg.id, false) },
+            onDeleteForEveryone = { onDeleteMessage(msg.id, true) }
+        )
+    }
+
+    forwardingMessage?.let { msg ->
+        ShareTargetPickerPinkSheet(
+            title = "Forward Message",
+            subtitle = msg.text.take(48),
+            currentUserId = currentUserId,
+            chats = allChats,
+            publicUsers = publicUsers,
+            onDismiss = { forwardingMessage = null },
+            onSelectChat = { targetChatId ->
+                onForwardMessage(targetChatId, null, null, msg.text) {}
+            },
+            onSelectUser = { peerId, peerName ->
+                onForwardMessage(null, peerId, peerName, msg.text) {}
+            }
+        )
+    }
+
+    if (showProfileOptions && peerUserId.isNotBlank()) {
+        ProfileOptionsPinkSheet(
+            targetName = chatTitle,
+            isBlocked = isPeerBlocked,
+            isMuted = isPeerMuted,
+            onDismiss = { showProfileOptions = false },
+            onBlock = { onSetSafety(peerUserId, chatTitle, "blocked") },
+            onUnblock = { onRemoveSafety(peerUserId, chatTitle) },
+            onMuteToggle = {
+                if (isPeerMuted) onRemoveSafety(peerUserId, chatTitle)
+                else onSetSafety(peerUserId, chatTitle, "muted")
+            },
+            onReport = { showReportPeerDialog = true }
+        )
+    }
+
+    if (showReportPeerDialog && peerUserId.isNotBlank()) {
+        ReportContentDialog(
+            title = "Report $chatTitle",
+            onDismiss = { showReportPeerDialog = false },
+            onSubmit = { reason, details ->
+                onReportUser(peerUserId, reason, details)
+                showReportPeerDialog = false
+            }
+        )
     }
 }

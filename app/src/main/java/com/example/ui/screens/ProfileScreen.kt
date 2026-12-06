@@ -32,18 +32,44 @@ import com.example.ui.components.WeAppIconButton
 import com.example.ui.components.rememberButtonTapLoader
 import com.example.ui.theme.*
 
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import com.example.ui.components.EditPostCaptionDialog
+import com.example.ui.components.PostOptionsPinkSheet
+import com.example.ui.components.ShareTargetPickerPinkSheet
+import com.example.ui.components.sharePostToWhatsApp
+
 @Composable
 fun ProfileScreen(
     currentUser: PrivateUser,
     postsState: UiState<List<Post>>,
+    savedPostIds: Set<String> = emptySet(),
+    chatsState: UiState<List<ChatThread>> = UiState.Success(emptyList()),
+    publicUsersState: UiState<List<PublicUser>> = UiState.Success(emptyList()),
+    loadingActions: Set<String> = emptySet(),
     strings: AppStrings,
     onOpenEditProfile: () -> Unit,
+    onOpenSavedPosts: () -> Unit = {},
     onOpenWallet: () -> Unit,
     onOpenMarketplace: () -> Unit,
     onOpenLive: () -> Unit,
     onOpenSubscription: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onToggleSavePost: (String) -> Unit = {},
+    onEditPostCaption: (postId: String, newCaption: String, onDone: () -> Unit) -> Unit = { _, _, d -> d() },
+    onDeletePost: (String) -> Unit = {},
+    onSharePost: (String) -> Unit = {},
+    onSharePostToChat: (chatId: String?, peerId: String?, peerName: String?, post: Post, onDone: () -> Unit) -> Unit = { _, _, _, _, d -> d() },
+    onHidePost: (String) -> Unit = {},
+    onShowMessage: (String) -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var selectedPostForOptions by remember { mutableStateOf<Post?>(null) }
+    var editingPost by remember { mutableStateOf<Post?>(null) }
+    var sharingPostToChat by remember { mutableStateOf<Post?>(null) }
+
     val myPosts = remember(postsState, currentUser.userId) {
         ((postsState as? UiState.Success)?.data ?: emptyList())
             .filter { it.authorId == currentUser.userId }
@@ -65,8 +91,9 @@ fun ProfileScreen(
                     .background(WeBrandGradient)
             ) {
                 if (currentUser.coverPhotoUrl.isNotBlank()) {
+                    val coverRequest = rememberWeAppImageRequest(currentUser.coverPhotoUrl)
                     AsyncImage(
-                        model = currentUser.coverPhotoUrl,
+                        model = coverRequest,
                         contentDescription = "Cover photo",
                         modifier = Modifier.matchParentSize(),
                         contentScale = ContentScale.Crop
@@ -233,6 +260,15 @@ fun ProfileScreen(
                         onClick = onOpenLive
                     )
                 }
+                ProfileActionCard(
+                    icon = Icons.Filled.Bookmark,
+                    title = "Saved Posts",
+                    subtitle = if (savedPostIds.isEmpty()) "Bookmarks & saved" else "${savedPostIds.size} saved",
+                    accent = WePink,
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "profile_saved_card",
+                    onClick = onOpenSavedPosts
+                )
             }
         }
 
@@ -265,17 +301,36 @@ fun ProfileScreen(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            "${post.category} • ${GlobalFormatters.formatRelativeTime(post.createdAt)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "${post.category} • ${GlobalFormatters.formatRelativeTime(post.createdAt)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            IconButton(
+                                onClick = { selectedPostForOptions = post },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("profile_post_more_${post.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.MoreVert,
+                                    contentDescription = "Post options",
+                                    tint = WePink
+                                )
+                            }
+                        }
                         if (post.content.isNotBlank()) {
                             Text(post.content, style = MaterialTheme.typography.bodyLarge)
                         }
                         if (post.mediaType == "image" && post.mediaUrl.isNotBlank()) {
+                            val postImgReq = rememberWeAppImageRequest(post.mediaUrl)
                             AsyncImage(
-                                model = post.mediaUrl,
+                                model = postImgReq,
                                 contentDescription = "Post photo",
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -293,6 +348,59 @@ fun ProfileScreen(
                 }
             }
         }
+    }
+
+    selectedPostForOptions?.let { post ->
+        PostOptionsPinkSheet(
+            post = post,
+            isSelf = true,
+            isSaved = post.id in savedPostIds,
+            onDismiss = { selectedPostForOptions = null },
+            onSaveToggle = { onToggleSavePost(post.id) },
+            onEditCaption = { editingPost = post },
+            onDeletePost = { onDeletePost(post.id) },
+            onCopyLink = {
+                clipboard.setText(AnnotatedString("https://weapp-ynwd.onrender.com/post/${post.id}"))
+                onShowMessage("Post link copied")
+            },
+            onShareToChat = { sharingPostToChat = post },
+            onShareToWhatsApp = {
+                onSharePost(post.id)
+                sharePostToWhatsApp(context, post)
+            },
+            onHidePost = { onHidePost(post.id) },
+            onReportPost = {}
+        )
+    }
+
+    editingPost?.let { post ->
+        EditPostCaptionDialog(
+            initialCaption = post.content,
+            isLoading = "edit_post_${post.id}" in loadingActions,
+            onDismiss = { editingPost = null },
+            onSave = { updated ->
+                onEditPostCaption(post.id, updated) {
+                    editingPost = null
+                }
+            }
+        )
+    }
+
+    sharingPostToChat?.let { post ->
+        ShareTargetPickerPinkSheet(
+            title = "Share Post to Chat",
+            subtitle = "Post by @${post.authorName}",
+            currentUserId = currentUser.userId,
+            chats = (chatsState as? UiState.Success)?.data ?: emptyList(),
+            publicUsers = (publicUsersState as? UiState.Success)?.data ?: emptyList(),
+            onDismiss = { sharingPostToChat = null },
+            onSelectChat = { chatId ->
+                onSharePostToChat(chatId, null, null, post) {}
+            },
+            onSelectUser = { peerId, peerName ->
+                onSharePostToChat(null, peerId, peerName, post) {}
+            }
+        )
     }
 }
 

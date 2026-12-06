@@ -2,13 +2,20 @@ package com.example.data
 
 import com.example.data.remote.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 
@@ -22,9 +29,12 @@ class WeAppRepository(
     private val _publicUsers = MutableStateFlow<List<PublicUser>>(emptyList())
     private val _stories = MutableStateFlow<List<Story>>(emptyList())
     private val _posts = MutableStateFlow<List<Post>>(emptyList())
+    private val _savedPosts = MutableStateFlow<List<Post>>(emptyList())
     private val _likedPostIds = MutableStateFlow<Set<String>>(emptySet())
     private val _likedVideoIds = MutableStateFlow<Set<String>>(emptySet())
+    private val _likedCommentIds = MutableStateFlow<Set<String>>(emptySet())
     private val _hiddenPostIds = MutableStateFlow<Set<String>>(emptySet())
+    private val _savedPostIds = MutableStateFlow<Set<String>>(emptySet())
     private val _followingIds = MutableStateFlow<Set<String>>(emptySet())
     private val _safetyList = MutableStateFlow<List<SafetyListEntry>>(emptyList())
     private val _notifications = MutableStateFlow<List<UserNotification>>(emptyList())
@@ -35,6 +45,14 @@ class WeAppRepository(
     private val _marketplace = MutableStateFlow<List<MarketplaceListing>>(emptyList())
     private val _liveRooms = MutableStateFlow<List<LiveRoom>>(emptyList())
     private val _walletTransactions = MutableStateFlow<List<WalletTransaction>>(emptyList())
+    private val _withdrawals = MutableStateFlow<List<WithdrawRecord>>(emptyList())
+
+    private var currentFeedPage = 1
+    private val _hasMorePosts = MutableStateFlow(true)
+    val hasMorePosts = _hasMorePosts.asStateFlow()
+
+    private val _isLoadingMorePosts = MutableStateFlow(false)
+    val isLoadingMorePosts = _isLoadingMorePosts.asStateFlow()
 
     private val detailRefreshSignal = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
 
@@ -47,12 +65,20 @@ class WeAppRepository(
                 launch { _privateUser.value = api().getMe().user }
                 launch { _publicUsers.value = api().getPublicUsers().users.filter { it.accountStatus != "deactivated" } }
                 launch { _stories.value = api().getStories().stories }
-                launch { _posts.value = api().getPosts().posts }
+                launch {
+                    val pageRes = api().getPosts(page = 1, limit = FEED_PAGE_SIZE)
+                    _posts.value = pageRes.posts
+                    currentFeedPage = 1
+                    _hasMorePosts.value = pageRes.hasMore
+                }
+                launch { _savedPosts.value = api().getSavedPosts().posts }
                 launch {
                     val prefs = api().getFeedPreferences()
                     _likedPostIds.value = prefs.likedPostIds.toSet()
                     _likedVideoIds.value = prefs.likedVideoIds.toSet()
+                    _likedCommentIds.value = prefs.likedCommentIds.toSet()
                     _hiddenPostIds.value = prefs.hiddenPostIds.toSet()
+                    _savedPostIds.value = prefs.savedPostIds.toSet()
                     _followingIds.value = prefs.followingIds.toSet()
                 }
                 launch { _safetyList.value = api().getSafetyList().safetyList }
@@ -64,6 +90,7 @@ class WeAppRepository(
                 launch { _marketplace.value = api().getMarketplace().listings }
                 launch { _liveRooms.value = api().getLiveRooms().rooms }
                 launch { _walletTransactions.value = api().getWalletTransactions().transactions }
+                launch { _withdrawals.value = api().getWithdrawals().withdrawals }
             }
             _isServerReachable.value = true
             Result.success(Unit)
@@ -75,17 +102,54 @@ class WeAppRepository(
         }
     }
 
+    suspend fun loadNextPostsPage(): Result<Unit> {
+        if (_isLoadingMorePosts.value || !_hasMorePosts.value) return Result.success(Unit)
+        _isLoadingMorePosts.value = true
+        return try {
+            val nextPage = currentFeedPage + 1
+            val res = api().getPosts(page = nextPage, limit = FEED_PAGE_SIZE)
+            val existingIds = _posts.value.map { it.id }.toSet()
+            val merged = _posts.value + res.posts.filter { it.id !in existingIds }
+            _posts.value = merged
+            if (res.posts.isNotEmpty()) {
+                currentFeedPage = nextPage
+            }
+            _hasMorePosts.value = res.hasMore
+            _isServerReachable.value = true
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
+        } finally {
+            _isLoadingMorePosts.value = false
+        }
+    }
+
+    private suspend fun refreshLoadedPostsWindow() {
+        val loadedLimit = _posts.value.size.coerceIn(FEED_PAGE_SIZE, 50)
+        val res = api().getPosts(page = 1, limit = loadedLimit)
+        _posts.value = res.posts
+        if (loadedLimit <= FEED_PAGE_SIZE) {
+            currentFeedPage = 1
+            _hasMorePosts.value = res.hasMore
+        }
+    }
+
     private suspend fun safeRefreshFeed() {
         runCatching {
             coroutineScope {
                 launch { _privateUser.value = api().getMe().user }
-                launch { _posts.value = api().getPosts().posts }
+                launch { refreshLoadedPostsWindow() }
+                launch { _savedPosts.value = api().getSavedPosts().posts }
                 launch { _stories.value = api().getStories().stories }
                 launch {
                     val prefs = api().getFeedPreferences()
                     _likedPostIds.value = prefs.likedPostIds.toSet()
                     _likedVideoIds.value = prefs.likedVideoIds.toSet()
+                    _likedCommentIds.value = prefs.likedCommentIds.toSet()
                     _hiddenPostIds.value = prefs.hiddenPostIds.toSet()
+                    _savedPostIds.value = prefs.savedPostIds.toSet()
                     _followingIds.value = prefs.followingIds.toSet()
                 }
             }
@@ -95,6 +159,7 @@ class WeAppRepository(
 
     // --- Real-Time Observations ---
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun observePrivateUser(requestedUserId: String): Flow<PrivateUser?> = flow {
         check(userId == requestedUserId) { "Refusing cross-user private profile read." }
         val needsInitialLoad = _privateUser.value == null
@@ -103,26 +168,76 @@ class WeAppRepository(
             firstResult.exceptionOrNull()?.let { throw it }
         }
         coroutineScope {
-            val pollingJob = launch {
+            val pushSyncJob = launch {
+                PushSyncBus.events.collect {
+                    val mode = EfficiencyPolicy.backgroundSyncMode(
+                        AppEfficiencyState.dataSaver.value,
+                        AppEfficiencyState.batterySaver.value
+                    )
+                    if (mode == BackgroundSyncMode.DISABLED && !AppEfficiencyState.isAppInForeground.value) {
+                        return@collect
+                    }
+                    syncLightDelta()
+                    detailRefreshSignal.tryEmit(Unit)
+                }
+            }
+
+            val adaptiveSyncJob = launch {
                 if (!needsInitialLoad) {
                     refreshAll()
                 }
-                while (true) {
-                    delay(12_000L)
-                    runCatching {
-                        _privateUser.value = api().getMe().user
-                        _notifications.value = api().getNotifications().notifications
-                        _chats.value = api().getChats().chats
-                        _posts.value = api().getPosts().posts
-                        _isServerReachable.value = true
-                    }
+                combine(
+                    AppEfficiencyState.dataSaver,
+                    AppEfficiencyState.batterySaver,
+                    AppEfficiencyState.isAppInForeground
+                ) { dataSaver, batterySaver, inForeground ->
+                    Triple(dataSaver, batterySaver, inForeground)
                 }
+                    .distinctUntilChanged()
+                    .collectLatest { (dataSaver, batterySaver, inForeground) ->
+                        val syncMode = EfficiencyPolicy.backgroundSyncMode(dataSaver, batterySaver)
+                        when {
+                            syncMode == BackgroundSyncMode.DISABLED -> {
+                                // Combined Data + Battery Saver: no background polling work
+                                return@collectLatest
+                            }
+                            syncMode == BackgroundSyncMode.BATTERY_30_MIN -> {
+                                // Battery Saver ON: limit periodic background sync to every 30 minutes
+                                while (true) {
+                                    delay(EfficiencyPolicy.BATTERY_SYNC_INTERVAL_MS)
+                                    syncLightDelta()
+                                }
+                            }
+                            !inForeground -> {
+                                // Normal mode in background: rely on FCM push, no minute-by-minute polling
+                                return@collectLatest
+                            }
+                            else -> {
+                                // Normal foreground: push-driven with gentle 60s fallback sync
+                                while (true) {
+                                    delay(60_000L)
+                                    syncLightDelta()
+                                }
+                            }
+                        }
+                    }
             }
             try {
                 _privateUser.collect { emit(it) }
             } finally {
-                pollingJob.cancel()
+                pushSyncJob.cancel()
+                adaptiveSyncJob.cancel()
             }
+        }
+    }
+
+    private suspend fun syncLightDelta() {
+        runCatching {
+            _privateUser.value = api().getMe().user
+            _notifications.value = api().getNotifications().notifications
+            _chats.value = api().getChats().chats
+            refreshLoadedPostsWindow()
+            _isServerReachable.value = true
         }
     }
 
@@ -132,20 +247,48 @@ class WeAppRepository(
 
     fun observePosts(): Flow<List<Post>> = _posts.asStateFlow()
 
-    fun observePostComments(postId: String): Flow<List<Comment>> = flow {
-        val ticker = flow {
-            while (true) {
+    fun observeSavedPosts(): Flow<List<Post>> = _savedPosts.asStateFlow()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun adaptiveDetailTicker(): Flow<Unit> = combine(
+        AppEfficiencyState.dataSaver,
+        AppEfficiencyState.batterySaver,
+        AppEfficiencyState.isAppInForeground
+    ) { dataSaver, batterySaver, inForeground ->
+        Triple(dataSaver, batterySaver, inForeground)
+    }.distinctUntilChanged().flatMapLatest { (dataSaver, batterySaver, inForeground) ->
+        val mode = EfficiencyPolicy.backgroundSyncMode(dataSaver, batterySaver)
+        when {
+            !inForeground || mode == BackgroundSyncMode.DISABLED -> flowOf(Unit)
+            mode == BackgroundSyncMode.BATTERY_30_MIN -> flow {
                 emit(Unit)
-                delay(4_000L)
+                while (true) {
+                    delay(60_000L)
+                    emit(Unit)
+                }
+            }
+            else -> flow {
+                emit(Unit)
+                while (true) {
+                    delay(12_000L)
+                    emit(Unit)
+                }
             }
         }
-        merge(ticker, detailRefreshSignal).collect {
+    }
+
+    fun observePostComments(postId: String): Flow<List<Comment>> = flow {
+        merge(adaptiveDetailTicker(), detailRefreshSignal, PushSyncBus.events.filter { true }).collect {
             val comments = api().getPostComments(postId).comments
             emit(comments)
         }
     }
 
     fun observeLikedPostIds(requestedUserId: String): Flow<Set<String>> = _likedPostIds.asStateFlow()
+
+    fun observeSavedPostIds(requestedUserId: String): Flow<Set<String>> = _savedPostIds.asStateFlow()
+
+    fun observeLikedCommentIds(requestedUserId: String): Flow<Set<String>> = _likedCommentIds.asStateFlow()
 
     fun observeHiddenPostIds(requestedUserId: String): Flow<Set<String>> = _hiddenPostIds.asStateFlow()
 
@@ -160,13 +303,7 @@ class WeAppRepository(
     fun observeVideos(): Flow<List<VideoReel>> = _videos.asStateFlow()
 
     fun observeVideoComments(videoId: String): Flow<List<Comment>> = flow {
-        val ticker = flow {
-            while (true) {
-                emit(Unit)
-                delay(4_000L)
-            }
-        }
-        merge(ticker, detailRefreshSignal).collect {
+        merge(adaptiveDetailTicker(), detailRefreshSignal, PushSyncBus.events.filter { true }).collect {
             val comments = api().getVideoComments(videoId).comments
             emit(comments)
         }
@@ -179,13 +316,7 @@ class WeAppRepository(
     fun observeChats(requestedUserId: String): Flow<List<ChatThread>> = _chats.asStateFlow()
 
     fun observeChatMessages(chatId: String, requestedUserId: String): Flow<List<ChatMessage>> = flow {
-        val ticker = flow {
-            while (true) {
-                emit(Unit)
-                delay(3_000L)
-            }
-        }
-        merge(ticker, detailRefreshSignal).collect {
+        merge(adaptiveDetailTicker(), detailRefreshSignal, PushSyncBus.events.filter { true }).collect {
             val messages = api().getChatMessages(chatId).messages
             emit(messages)
         }
@@ -196,19 +327,15 @@ class WeAppRepository(
     fun observeLiveRooms(): Flow<List<LiveRoom>> = _liveRooms.asStateFlow()
 
     fun observeLiveMessages(roomId: String): Flow<List<LiveMessage>> = flow {
-        val ticker = flow {
-            while (true) {
-                emit(Unit)
-                delay(3_000L)
-            }
-        }
-        merge(ticker, detailRefreshSignal).collect {
+        merge(adaptiveDetailTicker(), detailRefreshSignal, PushSyncBus.events.filter { true }).collect {
             val messages = api().getLiveMessages(roomId).messages
             emit(messages)
         }
     }
 
     fun observeWalletTransactions(requestedUserId: String): Flow<List<WalletTransaction>> = _walletTransactions.asStateFlow()
+
+    fun observeWithdrawals(requestedUserId: String): Flow<List<WithdrawRecord>> = _withdrawals.asStateFlow()
 
     // --- Profile, Account & Global Settings ---
 
@@ -240,8 +367,7 @@ class WeAppRepository(
         education: String,
         relationshipStatus: String,
         photoUrl: String,
-        coverPhotoUrl: String,
-        emailVerified: Boolean? = null
+        coverPhotoUrl: String
     ): Result<Unit> = runApiMutation {
         val cleanName = displayName.trim().take(50)
         val cleanUsername = username.trim().lowercase().removePrefix("@").take(30)
@@ -253,6 +379,13 @@ class WeAppRepository(
         require(cleanUsername.length >= 3) { "Username must be at least 3 characters" }
         require(cleanEmail.contains("@")) { "Valid email is required" }
         require(cleanPhone.length >= 7) { "Valid phone is required" }
+
+        val cleanPhoto = photoUrl.trim().let { raw ->
+            if (raw.startsWith("data:image/")) raw.take(300_000) else raw.take(1500)
+        }
+        val cleanCover = coverPhotoUrl.trim().let { raw ->
+            if (raw.startsWith("data:image/")) raw.take(300_000) else raw.take(1500)
+        }
 
         val res = api().updateAccountDetails(
             UpdateAccountRequest(
@@ -273,19 +406,28 @@ class WeAppRepository(
                 work = work.trim().take(100),
                 education = education.trim().take(100),
                 relationshipStatus = relationshipStatus.trim().take(40),
-                photoUrl = photoUrl.trim().take(500),
-                coverPhotoUrl = coverPhotoUrl.trim().take(500),
-                emailVerified = emailVerified
+                photoUrl = cleanPhoto,
+                coverPhotoUrl = cleanCover
             )
         )
         res.user?.let { _privateUser.value = it }
         runCatching { _publicUsers.value = api().getPublicUsers().users.filter { it.accountStatus != "deactivated" } }
     }
 
-    suspend fun markEmailVerified(email: String): Result<Unit> = runApiMutation {
+    suspend fun markEmailVerified(
+        email: String,
+        verificationProof: String = "",
+        code: String = ""
+    ): Result<Unit> = runApiMutation {
         val cleanEmail = email.trim().lowercase().take(120)
         require(cleanEmail.contains("@")) { "Valid email is required" }
-        val res = api().markEmailVerified(MarkEmailVerifiedRequest(email = cleanEmail))
+        val res = api().markEmailVerified(
+            MarkEmailVerifiedRequest(
+                email = cleanEmail,
+                verificationProof = verificationProof.trim(),
+                code = code.trim()
+            )
+        )
         res.user?.let { _privateUser.value = it }
     }
 
@@ -392,6 +534,7 @@ class WeAppRepository(
         fontSize: String,
         language: String,
         dataSaver: Boolean,
+        batterySaver: Boolean,
         autoPlayVideos: Boolean,
         showFewerAds: Boolean
     ): Result<Unit> = runApiMutation {
@@ -404,6 +547,7 @@ class WeAppRepository(
                 fontSize = safeFont,
                 language = safeLang,
                 dataSaver = dataSaver,
+                batterySaver = batterySaver,
                 autoPlayVideos = autoPlayVideos,
                 showFewerAds = showFewerAds
             )
@@ -499,10 +643,46 @@ class WeAppRepository(
         }
     }
 
-    suspend fun upgradeSubscription(plan: SubscriptionPlan): Result<Unit> = runApiMutation {
-        val res = api().upgradePlan(UpgradePlanRequest(plan.code))
+    suspend fun upgradeSubscription(plan: SubscriptionPlan, paystackReference: String = ""): Result<Unit> = runApiMutation {
+        if (plan != SubscriptionPlan.FREE) {
+            require(paystackReference.trim().isNotEmpty()) {
+                "Verified Paystack payment reference is required for ${plan.code}."
+            }
+        }
+        val res = api().upgradePlan(
+            UpgradePlanRequest(
+                plan = plan.code,
+                paystackReference = paystackReference.trim()
+            )
+        )
         res.user?.let { _privateUser.value = it }
         runCatching {
+            _walletTransactions.value = api().getWalletTransactions().transactions
+            _notifications.value = api().getNotifications().notifications
+        }
+    }
+
+    suspend fun withdrawCoins(
+        amountCoins: Long,
+        payoutMethod: String,
+        destination: String,
+        idempotencyKey: String
+    ): Result<Unit> = runApiMutation {
+        require(amountCoins >= 1000L) { "Minimum withdrawal is 1000 WeCoins." }
+        val cleanDest = destination.trim().take(120)
+        require(cleanDest.length >= 4) { "Valid payout destination is required." }
+        val safeMethod = if (payoutMethod == "mobile_money") "mobile_money" else "bank_transfer"
+        val res = api().withdrawCoins(
+            WithdrawRequest(
+                amountCoins = amountCoins,
+                payoutMethod = safeMethod,
+                destination = cleanDest,
+                idempotencyKey = idempotencyKey.trim()
+            )
+        )
+        res.user?.let { _privateUser.value = it }
+        runCatching {
+            _withdrawals.value = api().getWithdrawals().withdrawals
             _walletTransactions.value = api().getWalletTransactions().transactions
             _notifications.value = api().getNotifications().notifications
         }
@@ -526,7 +706,7 @@ class WeAppRepository(
         mediaUrl: String = "",
         mediaType: String = "none"
     ): Result<Unit> = runApiMutation {
-        val cleanContent = content.trim().take(1000)
+        val cleanContent = content.trim().take(5000)
         val cleanCat = category.trim().ifBlank { "Social" }.take(40)
         val cleanMediaUrl = mediaUrl.trim()
         val safeMediaType = if (cleanMediaUrl.isNotEmpty() && mediaType in listOf("image", "video")) mediaType else "none"
@@ -552,20 +732,86 @@ class WeAppRepository(
         } else {
             _likedPostIds.value - postId
         }
-        _posts.value = api().getPosts().posts
+        _posts.value = _posts.value.map { post ->
+            if (post.id == postId) {
+                val delta = if (res.liked && !currentlyLiked) 1L else if (!res.liked && currentlyLiked) -1L else 0L
+                post.copy(likesCount = (post.likesCount + delta).coerceAtLeast(0L))
+            } else post
+        }
+        runCatching { refreshLoadedPostsWindow() }
+        runCatching { _savedPosts.value = api().getSavedPosts().posts }
+    }
+
+    suspend fun toggleSavePost(postId: String, currentlySaved: Boolean): Result<Unit> = runApiMutation {
+        val res = if (currentlySaved) api().unsavePost(postId) else api().savePost(postId)
+        _savedPostIds.value = if (res.saved) {
+            _savedPostIds.value + postId
+        } else {
+            _savedPostIds.value - postId
+        }
+        _savedPosts.value = api().getSavedPosts().posts
+    }
+
+    suspend fun refreshSavedPosts(): Result<Unit> = runApiMutation {
+        _savedPosts.value = api().getSavedPosts().posts
+    }
+
+    suspend fun editPostCaption(postId: String, newCaption: String): Result<Unit> = runApiMutation {
+        val cleanContent = newCaption.trim().take(5000)
+        val existing = _posts.value.firstOrNull { it.id == postId }
+            ?: _savedPosts.value.firstOrNull { it.id == postId }
+        require(cleanContent.isNotEmpty() || (existing?.mediaUrl?.isNotBlank() == true)) {
+            "Post caption cannot be empty"
+        }
+        val updated = api().updatePost(postId, UpdatePostRequest(cleanContent)).post
+        if (updated != null) {
+            _posts.value = _posts.value.map { if (it.id == postId) updated else it }
+            _savedPosts.value = _savedPosts.value.map { if (it.id == postId) updated else it }
+        }
+        safeRefreshFeed()
+    }
+
+    suspend fun deletePost(postId: String): Result<Unit> = runApiMutation {
+        api().deletePost(postId)
+        _posts.value = _posts.value.filterNot { it.id == postId }
+        _savedPosts.value = _savedPosts.value.filterNot { it.id == postId }
+        _savedPostIds.value = _savedPostIds.value - postId
+        _likedPostIds.value = _likedPostIds.value - postId
+        _hiddenPostIds.value = _hiddenPostIds.value - postId
+        safeRefreshFeed()
     }
 
     suspend fun addPostComment(postId: String, text: String): Result<Unit> = runApiMutation {
-        val cleanText = text.trim().take(400)
+        val cleanText = text.trim().take(1000)
         require(cleanText.isNotEmpty()) { "Comment cannot be empty" }
         api().addPostComment(postId, CreateCommentRequest(cleanText))
         detailRefreshSignal.tryEmit(Unit)
-        _posts.value = api().getPosts().posts
+        refreshLoadedPostsWindow()
+    }
+
+    suspend fun toggleLikeComment(commentId: String, currentlyLiked: Boolean): Result<Unit> = runApiMutation {
+        val res = if (currentlyLiked) api().unlikeComment(commentId) else api().likeComment(commentId)
+        _likedCommentIds.value = if (res.liked) {
+            _likedCommentIds.value + commentId
+        } else {
+            _likedCommentIds.value - commentId
+        }
+        detailRefreshSignal.tryEmit(Unit)
+    }
+
+    suspend fun deleteComment(commentId: String): Result<Unit> = runApiMutation {
+        api().deleteComment(commentId)
+        _likedCommentIds.value = _likedCommentIds.value - commentId
+        detailRefreshSignal.tryEmit(Unit)
+        runCatching {
+            refreshLoadedPostsWindow()
+            _videos.value = api().getVideos().videos
+        }
     }
 
     suspend fun sharePost(postId: String): Result<Unit> = runApiMutation {
         api().sharePost(postId)
-        _posts.value = api().getPosts().posts
+        refreshLoadedPostsWindow()
     }
 
     suspend fun toggleFollowUser(
@@ -605,7 +851,7 @@ class WeAppRepository(
         sourceVideoUrl: String = "",
         sourceAuthorName: String = ""
     ): Result<Unit> = runApiMutation {
-        val cleanCaption = caption.trim().take(400)
+        val cleanCaption = caption.trim().take(5000)
         val cleanTitle = title.trim().ifBlank { cleanCaption.take(60).ifBlank { "WeApp Reel" } }.take(120)
         require(cleanTitle.isNotEmpty()) { "Reel caption or title required" }
         api().createVideo(
@@ -644,7 +890,7 @@ class WeAppRepository(
     }
 
     suspend fun addVideoComment(videoId: String, text: String): Result<Unit> = runApiMutation {
-        val cleanText = text.trim().take(400)
+        val cleanText = text.trim().take(1000)
         require(cleanText.isNotEmpty()) { "Comment cannot be empty" }
         api().addVideoComment(videoId, CreateCommentRequest(cleanText))
         detailRefreshSignal.tryEmit(Unit)
@@ -716,10 +962,51 @@ class WeAppRepository(
         }
     }
 
-    suspend fun sendChatMessage(chatId: String, text: String): Result<Unit> = runApiMutation {
+    suspend fun sendChatMessage(
+        chatId: String,
+        text: String,
+        replyToMessageId: String = "",
+        replyToSenderName: String = "",
+        replyToText: String = ""
+    ): Result<Unit> = runApiMutation {
         val cleanText = text.trim().take(1000)
         require(cleanText.isNotEmpty()) { "Message cannot be empty" }
-        api().sendChatMessage(chatId, SendMessageRequest(cleanText))
+        api().sendChatMessage(
+            chatId = chatId,
+            body = SendMessageRequest(
+                text = cleanText,
+                replyToMessageId = replyToMessageId.trim().take(64),
+                replyToSenderName = replyToSenderName.trim().take(60),
+                replyToText = replyToText.trim().take(240)
+            )
+        )
+        detailRefreshSignal.tryEmit(Unit)
+        runCatching { _chats.value = api().getChats().chats }
+    }
+
+    suspend fun toggleStarChatMessage(
+        chatId: String,
+        messageId: String,
+        currentlyStarred: Boolean
+    ): Result<Unit> = runApiMutation {
+        if (currentlyStarred) {
+            api().unstarChatMessage(chatId, messageId)
+        } else {
+            api().starChatMessage(chatId, messageId)
+        }
+        detailRefreshSignal.tryEmit(Unit)
+    }
+
+    suspend fun deleteChatMessage(
+        chatId: String,
+        messageId: String,
+        deleteForEveryone: Boolean
+    ): Result<Unit> = runApiMutation {
+        api().deleteChatMessage(
+            chatId = chatId,
+            messageId = messageId,
+            scope = if (deleteForEveryone) "everyone" else "me"
+        )
         detailRefreshSignal.tryEmit(Unit)
         runCatching { _chats.value = api().getChats().chats }
     }
@@ -799,5 +1086,9 @@ class WeAppRepository(
         } catch (e: Exception) {
             Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
         }
+    }
+
+    companion object {
+        const val FEED_PAGE_SIZE = 10
     }
 }

@@ -3,14 +3,18 @@ const mongoose = require('mongoose');
 const { MarketplaceListing, serializeEntity } = require('../models');
 const { requireDatabase } = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
-const { cleanString, cleanInt } = require('../middleware/sanitize');
+const { cleanString, cleanInt, rejectSuspiciousPayload } = require('../middleware/sanitize');
+const { getBlockedUserIdsFor } = require('../utils/blocks');
 
 const router = express.Router();
 
 // GET /api/marketplace
-router.get('/', requireDatabase, requireAuth, async (_req, res, next) => {
+router.get('/', requireDatabase, requireAuth, async (req, res, next) => {
   try {
-    const docs = await MarketplaceListing.find({ visibility: 'public' }).sort({ createdAt: -1 }).limit(60).lean();
+    const blockedIds = Array.from(await getBlockedUserIdsFor(req.userId));
+    const query = { visibility: 'public' };
+    if (blockedIds.length > 0) query.sellerId = { $nin: blockedIds };
+    const docs = await MarketplaceListing.find(query).sort({ createdAt: -1 }).limit(60).lean();
     return res.json({ listings: docs.map((d) => serializeEntity(d)) });
   } catch (err) {
     return next(err);
@@ -20,6 +24,14 @@ router.get('/', requireDatabase, requireAuth, async (_req, res, next) => {
 // POST /api/marketplace
 router.post('/', requireDatabase, requireAuth, async (req, res, next) => {
   try {
+    if (
+      await rejectSuspiciousPayload(req, res, {
+        fields: ['title', 'description', 'category'],
+        routeName: 'marketplace/create'
+      })
+    ) {
+      return;
+    }
     const title = cleanString(req.body.title, 100);
     const description = cleanString(req.body.description, 500);
     if (!title || !description) {
