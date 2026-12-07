@@ -182,7 +182,7 @@ async function verifyFirebasePhoneIdToken(idToken) {
     return { ok: false, error: 'Invalid Firebase token signature.' };
   }
 
-  const allowedProjects = (process.env.FIREBASE_PROJECT_ID || 'weapp-b149e')
+  const allowedProjects = (process.env.FIREBASE_PROJECT_ID || 'weapp-33ef6')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);

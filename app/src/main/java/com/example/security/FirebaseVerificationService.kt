@@ -125,7 +125,7 @@ object FirebaseVerificationService {
         }
         if (!ensureFirebaseInitialized(activity)) {
             return FirebaseSmsSendResult.Error(
-                "SMS verification requires google-services.json for Firebase project weapp-b149e."
+                "SMS verification requires google-services.json for Firebase project weapp-33ef6."
             )
         }
         val auth = Firebase.auth
@@ -302,7 +302,7 @@ object FirebaseVerificationService {
         return try {
             if (!ensureFirebaseInitialized(context)) {
                 return FirebaseVerifyCodeResult.Error(
-                    "SMS verification requires google-services.json for Firebase project weapp-b149e."
+                    "SMS verification requires google-services.json for Firebase project weapp-33ef6."
                 )
             }
             val credential = PhoneAuthProvider.getCredential(verificationId, cleanCode)
