@@ -50,7 +50,7 @@ interface WeAppApiService {
     suspend fun verifyPassword(@Body body: VerifyPasswordRequest): VerifyPasswordResponse
 
     @PUT("api/auth/password")
-    suspend fun updatePassword(@Body body: UpdatePasswordRequest): OkResponse
+    suspend fun updatePassword(@Body body: UpdatePasswordRequest): TokenActionResponse
 
     @POST("api/auth/send-email-otp")
     suspend fun sendEmailOtp(@Body body: SendEmailOtpRequest): SendEmailOtpResponse
@@ -91,7 +91,7 @@ interface WeAppApiService {
     suspend fun registerSession(@Body body: SessionRegisterRequest): OkResponse
 
     @DELETE("api/users/me/sessions/others")
-    suspend fun revokeOtherSessions(@Query("deviceKey") deviceKey: String): OkResponse
+    suspend fun revokeOtherSessions(@Query("deviceKey") deviceKey: String): TokenActionResponse
 
     @POST("api/users/me/deactivate")
     suspend fun deactivateAccount(): OkResponse

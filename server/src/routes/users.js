@@ -28,7 +28,7 @@ const {
   serializeEntity
 } = require('../models');
 const { requireDatabase } = require('../config/db');
-const { requireAuth, verifyChallengeToken, revokeJwtToken } = require('../middleware/auth');
+const { requireAuth, signAuthToken, verifyChallengeToken, revokeJwtToken } = require('../middleware/auth');
 const {
   cleanString,
   cleanBoolean,
@@ -280,8 +280,12 @@ router.put('/me/notifications', requireDatabase, requireAuth, async (req, res, n
 router.put('/me/security', requireDatabase, requireAuth, async (req, res, next) => {
   try {
     const wantTwoFactor = cleanBoolean(req.body.twoFactorEnabled, false);
+    const wantPasswordLock = cleanBoolean(req.body.passwordLockEnabled, false);
     if (wantTwoFactor && !req.user.email) {
       return res.status(400).json({ error: 'Add and verify an email address before enabling 2FA.' });
+    }
+    if (wantPasswordLock && !req.user.passwordHash) {
+      return res.status(400).json({ error: 'Set an account password first before enabling Password Lock.' });
     }
     const updated = await User.findOneAndUpdate(
       { userId: req.userId },
@@ -289,7 +293,7 @@ router.put('/me/security', requireDatabase, requireAuth, async (req, res, next) 
         $set: {
           twoFactorEnabled: wantTwoFactor,
           loginAlertsEnabled: cleanBoolean(req.body.loginAlertsEnabled, true),
-          passwordLockEnabled: cleanBoolean(req.body.passwordLockEnabled, false)
+          passwordLockEnabled: wantPasswordLock
         }
       },
       { new: true }
@@ -361,11 +365,13 @@ router.delete('/me/sessions/others', requireDatabase, requireAuth, async (req, r
   try {
     const currentKey = cleanString(req.query.deviceKey || req.body?.deviceKey, 80);
     const filter = currentKey ? { userId: req.userId, deviceKey: { $ne: currentKey } } : { userId: req.userId };
-    await Promise.all([
+    const [, updatedUser] = await Promise.all([
       LoginSession.deleteMany(filter),
-      User.updateOne({ userId: req.userId }, { $inc: { tokenVersion: 1 } })
+      User.findOneAndUpdate({ userId: req.userId }, { $inc: { tokenVersion: 1 } }, { new: true }).lean(),
+      revokeJwtToken(req.authTokenPayload)
     ]);
-    return res.json({ ok: true });
+    const freshToken = signAuthToken(req.userId, Number(updatedUser?.tokenVersion || 1));
+    return res.json({ ok: true, token: freshToken });
   } catch (err) {
     return next(err);
   }

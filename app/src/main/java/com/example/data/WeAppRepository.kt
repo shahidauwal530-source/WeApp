@@ -21,7 +21,8 @@ import kotlinx.coroutines.launch
 
 class WeAppRepository(
     private val userId: String,
-    initialUser: PrivateUser? = null
+    initialUser: PrivateUser? = null,
+    private val onAuthTokenRotated: suspend (String) -> Unit = {}
 ) {
     private fun api(): WeAppApiService = ApiClient.service()
 
@@ -377,8 +378,15 @@ class WeAppRepository(
         val cleanCity = city.trim().ifBlank { country.defaultCity }.take(60)
         require(cleanName.isNotEmpty()) { "Full name is required" }
         require(cleanUsername.length >= 3) { "Username must be at least 3 characters" }
-        require(cleanEmail.contains("@")) { "Valid email is required" }
-        require(cleanPhone.length >= 7) { "Valid phone is required" }
+        require(cleanEmail.isNotEmpty() || cleanPhone.isNotEmpty()) {
+            "At least one email or phone number is required"
+        }
+        if (cleanEmail.isNotEmpty()) {
+            require(cleanEmail.contains("@")) { "Valid email is required" }
+        }
+        if (cleanPhone.isNotEmpty()) {
+            require(cleanPhone.length >= 7) { "Valid phone is required" }
+        }
 
         val cleanPhoto = photoUrl.trim().let { raw ->
             if (raw.startsWith("data:image/")) raw.take(300_000) else raw.take(1500)
@@ -516,13 +524,17 @@ class WeAppRepository(
         newPassword: String,
         confirmPassword: String
     ): Result<Unit> = runApiMutation {
-        api().updatePassword(
+        val res = api().updatePassword(
             UpdatePasswordRequest(
                 currentPassword = currentPassword,
                 newPassword = newPassword,
                 confirmPassword = confirmPassword
             )
         )
+        if (res.token.isNotBlank()) {
+            ApiClient.setAuthToken(res.token)
+            onAuthTokenRotated(res.token)
+        }
         runCatching {
             _privateUser.value = api().getMe().user
             _notifications.value = api().getNotifications().notifications
@@ -568,7 +580,11 @@ class WeAppRepository(
     }
 
     suspend fun revokeOtherSessions(): Result<Unit> = runApiMutation {
-        api().revokeOtherSessions(ApiClient.currentDeviceKey())
+        val res = api().revokeOtherSessions(ApiClient.currentDeviceKey())
+        if (res.token.isNotBlank()) {
+            ApiClient.setAuthToken(res.token)
+            onAuthTokenRotated(res.token)
+        }
         _sessions.value = api().getSessions().sessions
     }
 

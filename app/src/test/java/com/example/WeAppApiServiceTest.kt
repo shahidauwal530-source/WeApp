@@ -586,6 +586,8 @@ class WeAppApiServiceTest {
                     }
                 """.trimIndent()
                 req.method == "POST" && req.path == "/api/auth/logout" -> 200 to """{"ok":true}"""
+                req.method == "PUT" && req.path == "/api/auth/password" -> 200 to """{"ok":true,"token":"jwt_rotated_pwd"}"""
+                req.method == "DELETE" && req.path == "/api/users/me/sessions/others" -> 200 to """{"ok":true,"token":"jwt_rotated_sess"}"""
                 else -> 404 to """{"error":"Not found"}"""
             }
         }
@@ -618,6 +620,16 @@ class WeAppApiServiceTest {
         assertEquals("pending", withdrawRes.withdraw?.status)
         assertEquals("01***890", withdrawRes.withdraw?.destinationMasked)
 
+        val pwdRotated = service.updatePassword(
+            com.example.data.remote.UpdatePasswordRequest("OldPass123", "NewPass456", "NewPass456")
+        )
+        assertTrue(pwdRotated.ok)
+        assertEquals("jwt_rotated_pwd", pwdRotated.token)
+
+        val sessRotated = service.revokeOtherSessions("dev_1")
+        assertTrue(sessRotated.ok)
+        assertEquals("jwt_rotated_sess", sessRotated.token)
+
         val logoutRes = service.logout(LogoutRequest("dev_1", allDevices = false))
         assertTrue(logoutRes.ok)
         assertTrue(recorded.last().body.contains("\"deviceKey\":\"dev_1\""))
@@ -628,6 +640,7 @@ class WeAppApiServiceTest {
 
         // Safe upload extension + MIME check
         assertTrue(CloudinaryUploader.isSafeUploadExtensionAndMime("photo.jpg", "image/jpeg", isVideo = false))
+        assertTrue(CloudinaryUploader.isSafeUploadExtensionAndMime("photo.webp", "image/webp", isVideo = false))
         assertTrue(CloudinaryUploader.isSafeUploadExtensionAndMime("reel.mp4", "video/mp4", isVideo = true))
         assertFalse(CloudinaryUploader.isSafeUploadExtensionAndMime("bad.exe", "image/jpeg", isVideo = false))
         assertFalse(CloudinaryUploader.isSafeUploadExtensionAndMime("xss.html", "text/html", isVideo = false))

@@ -76,7 +76,7 @@ app.use('/api/', globalLimiter);
 app.use(express.json({ limit: '6mb' }));
 app.use(sanitizeInputs);
 
-app.get('/api/health', (_req, res) => {
+const handleHealthCheck = (_req, res) => {
   res.json({
     ok: true,
     server: 'WeApp API',
@@ -84,7 +84,10 @@ app.get('/api/health', (_req, res) => {
     httpsEnforced: enforceHttps,
     timestampMillis: Date.now()
   });
-});
+};
+
+app.get('/health', handleHealthCheck);
+app.get('/api/health', handleHealthCheck);
 
 app.use('/api/auth', authRoutes);
 app.use('/api/users', userRoutes);

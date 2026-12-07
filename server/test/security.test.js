@@ -94,6 +94,31 @@ test('upload validation allows valid JPG, PNG, MP4 magic signatures with UUID fi
   assert.equal(mp4Res.ok, true);
   assert.match(mp4Res.randomFileName, /^weapp_[0-9a-f-]{36}\.mp4$/);
 
+  const webpBuf = Buffer.from([
+    0x52, 0x49, 0x46, 0x46,
+    0x24, 0x00, 0x00, 0x00,
+    0x57, 0x45, 0x42, 0x50,
+    0x56, 0x50, 0x38, 0x20
+  ]);
+  const webpRes = uploadRouter.validateMediaUploadBuffer({
+    fileName: 'compressed.webp',
+    mimeType: 'image/webp',
+    buffer: webpBuf
+  });
+  assert.equal(webpRes.ok, true);
+  assert.equal(webpRes.mimeType, 'image/webp');
+  assert.match(webpRes.randomFileName, /^weapp_[0-9a-f-]{36}\.webp$/);
+
+  // Mismatched WebP payload rejected
+  assert.equal(
+    uploadRouter.validateMediaUploadBuffer({
+      fileName: 'fake.webp',
+      mimeType: 'image/webp',
+      buffer: Buffer.from('not-a-webp-image-payload')
+    }).ok,
+    false
+  );
+
   // Forbidden .exe / .js / .html rejected even if bytes pretend to be image
   assert.equal(
     uploadRouter.validateMediaUploadBuffer({ fileName: 'malware.exe', mimeType: 'image/jpeg', buffer: jpegBuf }).ok,

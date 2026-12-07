@@ -884,6 +884,10 @@ fun SecuritySettingsScreen(
                         "Ask for your WeApp password when unlocking your account on sign-in",
                         passwordLock
                     ) {
+                        if (it && !hasExistingPassword) {
+                            passwordError = "Set an account password above first before enabling Password Lock."
+                            return@SettingsToggleRow
+                        }
                         passwordLock = it
                         onSaveSecurity(twoFactor, loginAlerts, passwordLock)
                     }

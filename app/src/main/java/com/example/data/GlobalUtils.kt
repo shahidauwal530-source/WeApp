@@ -479,7 +479,7 @@ object CloudinaryUploader {
                 return@withContext Result.failure(IllegalStateException("Image exceeds 5MB upload limit."))
             }
 
-            val randomFileName = "weapp_${java.util.UUID.randomUUID()}.jpg"
+            val randomFileName = "weapp_${java.util.UUID.randomUUID()}.webp"
             val boundary = "----WeAppBoundary${System.currentTimeMillis()}"
             val url = URL("https://api.cloudinary.com/v1_1/$cleanCloud/image/upload")
             val conn = (url.openConnection() as HttpURLConnection).apply {
@@ -497,7 +497,7 @@ object CloudinaryUploader {
 
                 out.writeBytes("--$boundary\r\n")
                 out.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"$randomFileName\"\r\n")
-                out.writeBytes("Content-Type: image/jpeg\r\n\r\n")
+                out.writeBytes("Content-Type: image/webp\r\n\r\n")
                 out.write(bytes)
                 out.writeBytes("\r\n--$boundary--\r\n")
                 out.flush()

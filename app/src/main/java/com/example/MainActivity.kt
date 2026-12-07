@@ -127,6 +127,12 @@ fun WeAppRoot() {
         AppEfficiencyState.updateSaverFlags(localPrefs.dataSaver, localPrefs.batterySaver)
     }
 
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            runCatching { ApiClient.service().getHealth() }
+        }
+    }
+
     LaunchedEffect(localPrefs.authToken) {
         ApiClient.configure(BuildConfig.WEAPP_API_BASE_URL, localPrefs.authToken)
         if (localPrefs.authToken.isNotBlank()) {
@@ -344,10 +350,16 @@ fun WeAppRoot() {
                                         user = pending.user,
                                         currentLanguage = localPrefs.language,
                                         onVerifiedSuccess = { verifiedUser ->
-                                            ApiClient.configure(BuildConfig.WEAPP_API_BASE_URL, pending.token)
+                                            val activeToken = ApiClient.getAuthToken()
+                                                ?.takeIf { it.isNotBlank() }
+                                                ?: pending.token
+                                            ApiClient.configure(BuildConfig.WEAPP_API_BASE_URL, activeToken)
                                             scope.launch {
-                                                prefsStore.setRememberSession(true, verifiedUser.email)
-                                                prefsStore.saveAuthSession(pending.token, verifiedUser.userId)
+                                                prefsStore.setRememberSession(
+                                                    true,
+                                                    verifiedUser.email.ifBlank { verifiedUser.phone }
+                                                )
+                                                prefsStore.saveAuthSession(activeToken, verifiedUser.userId)
                                                 prefsStore.saveAccountSnapshot(verifiedUser)
                                             }
                                             pendingVerifySession = null
@@ -417,11 +429,23 @@ private fun AuthenticatedWeApp(
     isOnWifi: Boolean,
     onSignOut: () -> Unit
 ) {
+    val repositoryScope = rememberCoroutineScope()
     val viewModel: MainViewModel = viewModel(
         key = userId,
         factory = viewModelFactory {
             initializer {
-                MainViewModel(WeAppRepository(userId, initialUser), userId)
+                MainViewModel(
+                    WeAppRepository(
+                        userId = userId,
+                        initialUser = initialUser,
+                        onAuthTokenRotated = { newToken ->
+                            repositoryScope.launch {
+                                prefsStore.saveAuthSession(newToken, userId)
+                            }
+                        }
+                    ),
+                    userId
+                )
             }
         }
     )

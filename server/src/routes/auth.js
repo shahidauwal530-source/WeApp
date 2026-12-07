@@ -915,7 +915,42 @@ router.post('/verify-phone-otp', requireDatabase, authLimiter, async (req, res, 
     const clientIp = getClientIp(req);
 
     const digitsOnly = phone.replace(/\D/g, '');
-    let user = await User.findOne({ phone: { $in: [phone, digitsOnly] } });
+    let authenticatedUserId = '';
+    const authHeader = req.headers.authorization || '';
+    if (authHeader.startsWith('Bearer ')) {
+      try {
+        const decoded = verifyAuthTokenFull(authHeader.slice(7).trim());
+        const uidCandidate = decoded && decoded.sub ? decoded.sub : '';
+        const isRevoked = decoded?.jti ? await RevokedToken.exists({ jti: decoded.jti }) : false;
+        if (uidCandidate && !isRevoked) {
+          const existingAuthUser = await User.findOne({ userId: uidCandidate }).select('tokenVersion accountStatus').lean();
+          if (
+            existingAuthUser &&
+            existingAuthUser.accountStatus !== 'deleted' &&
+            Number(decoded.tv || 0) === Number(existingAuthUser.tokenVersion || 0)
+          ) {
+            authenticatedUserId = uidCandidate;
+          }
+        }
+      } catch (_) {
+        authenticatedUserId = '';
+      }
+    }
+
+    let user = null;
+    if (authenticatedUserId) {
+      const phoneConflict = await User.findOne({
+        userId: { $ne: authenticatedUserId },
+        phone: { $in: [phone, digitsOnly] },
+        accountStatus: { $ne: 'deleted' }
+      }).select('userId').lean();
+      if (phoneConflict) {
+        return res.status(409).json({ error: 'This phone number is already linked to another WeApp account.' });
+      }
+      user = await User.findOne({ userId: authenticatedUserId });
+    } else {
+      user = await User.findOne({ phone: { $in: [phone, digitsOnly] } });
+    }
 
     if (user && user.accountStatus === 'deleted') {
       return res.status(401).json({ error: 'This account has been deleted.' });
@@ -975,9 +1010,8 @@ router.post('/verify-phone-otp', requireDatabase, authLimiter, async (req, res, 
         })
       ]);
     } else {
-      if (!user.phoneVerified) {
-        user.phoneVerified = true;
-      }
+      user.phone = phone;
+      user.phoneVerified = true;
       if (user.accountStatus === 'deactivated') {
         user.accountStatus = 'active';
       }

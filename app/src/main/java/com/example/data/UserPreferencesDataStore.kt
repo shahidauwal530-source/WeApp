@@ -68,6 +68,7 @@ data class SavedAccountRecord(
     val passwordHash: String,
     val passwordSalt: String,
     val passwordLockEnabled: Boolean,
+    val hasPassword: Boolean = false,
     val emailVerified: Boolean,
     val dataSaver: Boolean = false,
     val batterySaver: Boolean = false
@@ -98,7 +99,7 @@ data class SavedAccountRecord(
         fontSize = fontSize,
         language = language,
         passwordLockEnabled = passwordLockEnabled,
-        hasPassword = passwordHash.isNotBlank() || true,
+        hasPassword = hasPassword,
         passwordHash = passwordHash,
         passwordSalt = passwordSalt,
         dataSaver = dataSaver,
@@ -131,6 +132,7 @@ data class SavedAccountRecord(
         put("passwordHash", passwordHash)
         put("passwordSalt", passwordSalt)
         put("passwordLockEnabled", passwordLockEnabled)
+        put("hasPassword", hasPassword)
         put("emailVerified", emailVerified)
         put("dataSaver", dataSaver)
         put("batterySaver", batterySaver)
@@ -163,6 +165,7 @@ data class SavedAccountRecord(
             passwordHash = user.passwordHash,
             passwordSalt = user.passwordSalt,
             passwordLockEnabled = user.passwordLockEnabled,
+            hasPassword = user.hasPassword || user.passwordHash.isNotBlank(),
             emailVerified = user.emailVerified,
             dataSaver = user.dataSaver,
             batterySaver = user.batterySaver
@@ -197,6 +200,7 @@ data class SavedAccountRecord(
                 passwordHash = obj.optString("passwordHash", ""),
                 passwordSalt = obj.optString("passwordSalt", ""),
                 passwordLockEnabled = obj.optBoolean("passwordLockEnabled", false),
+                hasPassword = obj.optBoolean("hasPassword", obj.optString("passwordHash", "").isNotBlank()),
                 emailVerified = obj.optBoolean("emailVerified", false),
                 dataSaver = obj.optBoolean("dataSaver", false),
                 batterySaver = obj.optBoolean("batterySaver", false)

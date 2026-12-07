@@ -197,7 +197,10 @@ fun HomeFeedScreen(
                             text = strings.appName,
                             style = MaterialTheme.typography.headlineMedium,
                             color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(currentUser.countryFlag, style = MaterialTheme.typography.titleMedium)
                     }

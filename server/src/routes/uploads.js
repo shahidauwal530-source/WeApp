@@ -17,9 +17,10 @@ const ALLOWED_MIME_TO_EXT = {
   'image/jpeg': 'jpg',
   'image/jpg': 'jpg',
   'image/png': 'png',
+  'image/webp': 'webp',
   'video/mp4': 'mp4'
 };
-const ALLOWED_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'mp4']);
+const ALLOWED_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'mp4']);
 
 function extractFileExtension(fileName) {
   const clean = String(fileName || '').trim().toLowerCase();
@@ -55,6 +56,13 @@ function detectMagicMime(buffer) {
   ) {
     return 'image/png';
   }
+  // WebP: RIFF....WEBP
+  if (
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
   // MP4: 'ftyp' at bytes 4..7
   if (buffer.subarray(4, 8).toString('ascii') === 'ftyp') {
     return 'video/mp4';
@@ -73,19 +81,19 @@ function validateMediaUploadBuffer({ fileName = '', mimeType = '', buffer }) {
   }
 
   if (fileName && !isAllowedUploadExtension(fileName)) {
-    return { ok: false, error: 'File type not allowed. Only JPG, PNG, and MP4 files are accepted.' };
+    return { ok: false, error: 'File type not allowed. Only JPG, PNG, WebP, and MP4 files are accepted.' };
   }
 
   const detectedMime = detectMagicMime(buffer);
   if (!detectedMime) {
-    return { ok: false, error: 'Invalid or unsupported binary signature. Only JPG, PNG, and MP4 are allowed.' };
+    return { ok: false, error: 'Invalid or unsupported binary signature. Only JPG, PNG, WebP, and MP4 are allowed.' };
   }
 
   const normalizedDeclared = String(mimeType || '').trim().toLowerCase();
   if (normalizedDeclared) {
     const mappedDeclared = normalizedDeclared === 'image/jpg' ? 'image/jpeg' : normalizedDeclared;
     if (!Object.prototype.hasOwnProperty.call(ALLOWED_MIME_TO_EXT, normalizedDeclared)) {
-      return { ok: false, error: 'MIME type not allowed. Only JPG, PNG, and MP4 are accepted.' };
+      return { ok: false, error: 'MIME type not allowed. Only JPG, PNG, WebP, and MP4 are accepted.' };
     }
     if (mappedDeclared !== detectedMime) {
       return { ok: false, error: 'File contents do not match declared media type.' };

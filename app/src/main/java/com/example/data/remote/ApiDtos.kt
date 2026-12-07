@@ -63,6 +63,12 @@ data class UserResponse(val user: PrivateUser? = null)
 data class OkResponse(val ok: Boolean = false)
 
 @Keep
+data class TokenActionResponse(
+    val ok: Boolean = false,
+    val token: String = ""
+)
+
+@Keep
 data class VerifyPasswordResponse(val valid: Boolean = false)
 
 @Keep

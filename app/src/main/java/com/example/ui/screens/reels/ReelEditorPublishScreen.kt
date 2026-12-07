@@ -521,7 +521,7 @@ fun ReelEditorPublishScreen(
 
     if (showCloudinarySetupDialog) {
         var cloudInput by remember { mutableStateOf(cloudinaryCloudName) }
-        var presetInput by remember { mutableStateOf(cloudinaryUploadPreset) }
+        var presetInput by remember { mutableStateOf(cloudinaryUploadPreset.ifBlank { "weapp_upload" }) }
         AlertDialog(
             onDismissRequest = { showCloudinarySetupDialog = false },
             title = { Text("Cloudinary Video Upload Setup") },
