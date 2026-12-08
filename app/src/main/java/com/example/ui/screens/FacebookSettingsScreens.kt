@@ -272,10 +272,9 @@ fun SettingsHubScreen(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("8. App Permissions", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("9. App Permissions", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     PermissionStatusRow("Camera (Video & Photo)", permStatus.cameraGranted)
                     PermissionStatusRow("Microphone (Voice & Calls)", permStatus.micGranted)
-                    PermissionStatusRow("Contacts (Find Friends)", permStatus.contactsGranted)
                     PermissionStatusRow("Notifications (Alerts)", permStatus.notificationsGranted)
                     val missing = WeAppPermissions.missingRuntimePermissions(permContext)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -789,6 +788,30 @@ fun SecuritySettingsScreen(
                             .testTag("new_password_input")
                     )
 
+                    val updatingPassword = isSubmitting || (MainViewModel.ACTION_UPDATE_PASSWORD in loadingActions)
+                    fun submitPasswordUpdate() {
+                        if (updatingPassword) return
+                        if (hasExistingPassword && currentPasswordInput.isEmpty()) {
+                            passwordError = "Enter your current password first."
+                            return
+                        }
+                        val err = PasswordSecurity.validateNewPassword(newPasswordInput, confirmPasswordInput)
+                        if (err != null) {
+                            passwordError = err
+                            return
+                        }
+                        onUpdatePassword(
+                            currentPasswordInput,
+                            newPasswordInput,
+                            confirmPasswordInput
+                        ) {
+                            currentPasswordInput = ""
+                            newPasswordInput = ""
+                            confirmPasswordInput = ""
+                            passwordError = null
+                        }
+                    }
+
                     val confirmMatches = confirmPasswordInput.isNotEmpty() && newPasswordInput == confirmPasswordInput
                     val confirmMismatch = confirmPasswordInput.isNotEmpty() && newPasswordInput != confirmPasswordInput
                     OutlinedTextField(
@@ -808,6 +831,9 @@ fun SecuritySettingsScreen(
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
                             keyboardType = KeyboardType.Password,
                             imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                            onDone = { submitPasswordUpdate() }
                         ),
                         isError = confirmMismatch,
                         supportingText = {
@@ -832,7 +858,6 @@ fun SecuritySettingsScreen(
                         )
                     }
 
-                    val updatingPassword = isSubmitting || (MainViewModel.ACTION_UPDATE_PASSWORD in loadingActions)
                     WeAppGradientButton(
                         text = strings.updatePasswordBtn,
                         enabled = !updatingPassword,
@@ -840,27 +865,7 @@ fun SecuritySettingsScreen(
                         autoTapLoading = false,
                         testTag = "update_password_button",
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            if (hasExistingPassword && currentPasswordInput.isEmpty()) {
-                                passwordError = "Enter your current password first."
-                                return@WeAppGradientButton
-                            }
-                            val err = PasswordSecurity.validateNewPassword(newPasswordInput, confirmPasswordInput)
-                            if (err != null) {
-                                passwordError = err
-                                return@WeAppGradientButton
-                            }
-                            onUpdatePassword(
-                                currentPasswordInput,
-                                newPasswordInput,
-                                confirmPasswordInput
-                            ) {
-                                currentPasswordInput = ""
-                                newPasswordInput = ""
-                                confirmPasswordInput = ""
-                                passwordError = null
-                            }
-                        }
+                        onClick = ::submitPasswordUpdate
                     )
                 }
             }

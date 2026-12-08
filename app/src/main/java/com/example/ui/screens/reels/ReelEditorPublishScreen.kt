@@ -231,7 +231,9 @@ fun ReelEditorPublishScreen(
         ) {
             IconButton(
                 onClick = { if (!isUploading) onBack() },
-                modifier = Modifier.testTag("editor_back_button")
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("editor_back_button")
             ) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
             }
@@ -312,7 +314,7 @@ fun ReelEditorPublishScreen(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(10.dp)
-                    .size(38.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(Color.Black.copy(alpha = 0.5f))
             ) {

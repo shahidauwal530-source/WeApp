@@ -389,10 +389,20 @@ class WeAppRepository(
         }
 
         val cleanPhoto = photoUrl.trim().let { raw ->
-            if (raw.startsWith("data:image/")) raw.take(300_000) else raw.take(1500)
+            if (raw.startsWith("data:image/")) {
+                require(raw.length <= 1_500_000) { "Profile photo is too large; please select a smaller image." }
+                raw
+            } else {
+                raw.take(1500)
+            }
         }
         val cleanCover = coverPhotoUrl.trim().let { raw ->
-            if (raw.startsWith("data:image/")) raw.take(300_000) else raw.take(1500)
+            if (raw.startsWith("data:image/")) {
+                require(raw.length <= 1_500_000) { "Cover photo is too large; please select a smaller image." }
+                raw
+            } else {
+                raw.take(1500)
+            }
         }
 
         val res = api().updateAccountDetails(

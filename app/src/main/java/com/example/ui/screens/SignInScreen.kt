@@ -407,6 +407,9 @@ fun SignInScreen(
                         keyboardType = KeyboardType.Password,
                         imeAction = ImeAction.Done
                     ),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                        onDone = { signInWithServer() }
+                    ),
                     singleLine = true,
                     colors = lightFieldColors,
                     shape = RoundedCornerShape(14.dp),
@@ -745,6 +748,44 @@ private fun TwoFactorLoginDialog(
     var isError by remember { mutableStateOf(false) }
     val lightFieldColors = weAppLightAuthFieldColors()
 
+    fun submitTwoFactorCode() {
+        if (isVerifying) return
+        if (codeInput.length != 6) {
+            isError = true
+            statusMessage = "Enter the 6-digit code sent to your email."
+            return
+        }
+        scope.launch {
+            isVerifying = true
+            statusMessage = null
+            isError = false
+            try {
+                val res = ApiClient.service().verifyTwoFactor(
+                    VerifyTwoFactorRequest(
+                        challengeToken = challengeToken,
+                        code = codeInput,
+                        deviceName = ApiClient.currentDeviceName(),
+                        deviceKey = ApiClient.currentDeviceKey()
+                    )
+                )
+                val user = res.user
+                if (res.token.isBlank() || user == null) {
+                    isError = true
+                    statusMessage = "Could not complete 2FA verification."
+                } else {
+                    onVerified(res.token, user)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                isError = true
+                statusMessage = ApiClient.parseErrorMessage(e, "Invalid or expired 2FA code.")
+            } finally {
+                isVerifying = false
+            }
+        }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Color.White,
@@ -771,6 +812,9 @@ private fun TwoFactorLoginDialog(
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Number,
                         imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                        onDone = { submitTwoFactorCode() }
                     ),
                     colors = lightFieldColors,
                     shape = RoundedCornerShape(12.dp),
@@ -828,43 +872,7 @@ private fun TwoFactorLoginDialog(
         },
         confirmButton = {
             WeAppButton(
-                onClick = {
-                    if (isVerifying) return@WeAppButton
-                    if (codeInput.length != 6) {
-                        isError = true
-                        statusMessage = "Enter the 6-digit code sent to your email."
-                        return@WeAppButton
-                    }
-                    scope.launch {
-                        isVerifying = true
-                        statusMessage = null
-                        isError = false
-                        try {
-                            val res = ApiClient.service().verifyTwoFactor(
-                                VerifyTwoFactorRequest(
-                                    challengeToken = challengeToken,
-                                    code = codeInput,
-                                    deviceName = ApiClient.currentDeviceName(),
-                                    deviceKey = ApiClient.currentDeviceKey()
-                                )
-                            )
-                            val user = res.user
-                            if (res.token.isBlank() || user == null) {
-                                isError = true
-                                statusMessage = "Could not complete 2FA verification."
-                            } else {
-                                onVerified(res.token, user)
-                            }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            isError = true
-                            statusMessage = ApiClient.parseErrorMessage(e, "Invalid or expired 2FA code.")
-                        } finally {
-                            isVerifying = false
-                        }
-                    }
-                },
+                onClick = ::submitTwoFactorCode,
                 enabled = codeInput.length == 6 && !isVerifying,
                 isLoading = isVerifying,
                 autoTapLoading = false,

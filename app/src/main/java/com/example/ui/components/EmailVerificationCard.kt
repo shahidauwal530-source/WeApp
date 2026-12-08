@@ -198,6 +198,27 @@ fun EmailVerificationCard(
                 }
             }
 
+            fun submitEmailOtp() {
+                if (isChecking || codeInput.length != 6) return
+                scope.launch {
+                    isChecking = true
+                    when (val check = EmailVerificationService.verifyOtpViaServer(normalizedEmail, codeInput)) {
+                        is EmailVerifyResult.Verified -> {
+                            statusIsError = false
+                            statusMessage = null
+                            codeInput = ""
+                            codeRequested = false
+                            onVerified(check.email, check.verificationProof)
+                        }
+                        is EmailVerifyResult.Invalid -> {
+                            statusIsError = true
+                            statusMessage = check.message
+                        }
+                    }
+                    isChecking = false
+                }
+            }
+
             AnimatedVisibility(visible = !isVerified && codeRequested) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -217,6 +238,9 @@ fun EmailVerificationCard(
                             keyboardType = KeyboardType.Number,
                             imeAction = ImeAction.Done
                         ),
+                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                            onDone = { submitEmailOtp() }
+                        ),
                         singleLine = true,
                         colors = fieldColors,
                         shape = RoundedCornerShape(12.dp),
@@ -225,26 +249,7 @@ fun EmailVerificationCard(
                             .testTag("email_otp_code_input")
                     )
                     WeAppButton(
-                        onClick = {
-                            if (isChecking) return@WeAppButton
-                            scope.launch {
-                                isChecking = true
-                                when (val check = EmailVerificationService.verifyOtpViaServer(normalizedEmail, codeInput)) {
-                                    is EmailVerifyResult.Verified -> {
-                                        statusIsError = false
-                                        statusMessage = null
-                                        codeInput = ""
-                                        codeRequested = false
-                                        onVerified(check.email, check.verificationProof)
-                                    }
-                                    is EmailVerifyResult.Invalid -> {
-                                        statusIsError = true
-                                        statusMessage = check.message
-                                    }
-                                }
-                                isChecking = false
-                            }
-                        },
+                        onClick = ::submitEmailOtp,
                         enabled = codeInput.length == 6 && !isChecking,
                         isLoading = isChecking,
                         autoTapLoading = false,

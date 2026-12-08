@@ -45,6 +45,7 @@ fun ProfileScreen(
     currentUser: PrivateUser,
     postsState: UiState<List<Post>>,
     savedPostIds: Set<String> = emptySet(),
+    safetyList: List<SafetyListEntry> = emptyList(),
     chatsState: UiState<List<ChatThread>> = UiState.Success(emptyList()),
     publicUsersState: UiState<List<PublicUser>> = UiState.Success(emptyList()),
     loadingActions: Set<String> = emptySet(),
@@ -386,13 +387,22 @@ fun ProfileScreen(
         )
     }
 
+    val blockedIds = remember(safetyList) {
+        safetyList.filter { it.listType == "blocked" }.map { it.targetUserId }.toSet()
+    }
     sharingPostToChat?.let { post ->
+        val filteredChats = ((chatsState as? UiState.Success)?.data ?: emptyList()).filter { thread ->
+            thread.isGroup || thread.participantIds.none { it != currentUser.userId && it in blockedIds }
+        }
+        val filteredUsers = ((publicUsersState as? UiState.Success)?.data ?: emptyList()).filter {
+            it.userId !in blockedIds
+        }
         ShareTargetPickerPinkSheet(
             title = "Share Post to Chat",
             subtitle = "Post by @${post.authorName}",
             currentUserId = currentUser.userId,
-            chats = (chatsState as? UiState.Success)?.data ?: emptyList(),
-            publicUsers = (publicUsersState as? UiState.Success)?.data ?: emptyList(),
+            chats = filteredChats,
+            publicUsers = filteredUsers,
             onDismiss = { sharingPostToChat = null },
             onSelectChat = { chatId ->
                 onSharePostToChat(chatId, null, null, post) {}

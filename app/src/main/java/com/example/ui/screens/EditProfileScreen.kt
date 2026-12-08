@@ -105,11 +105,13 @@ fun EditProfileScreen(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            onSaveCloudinaryConfig(cloudNameInput, uploadPresetInput)
-            if (cloudNameInput.isNotBlank() && uploadPresetInput.isNotBlank()) {
+            val effectiveCloud = cloudNameInput.trim()
+            val effectivePreset = uploadPresetInput.trim().ifBlank { "weapp_upload" }
+            onSaveCloudinaryConfig(effectiveCloud, uploadPresetInput.trim())
+            if (effectiveCloud.isNotBlank()) {
                 uploadingMedia = true
                 scope.launch {
-                    val result = CloudinaryUploader.uploadImage(context, uri, cloudNameInput, uploadPresetInput)
+                    val result = CloudinaryUploader.uploadImage(context, uri, effectiveCloud, effectivePreset)
                     uploadingMedia = false
                     result.fold(
                         onSuccess = { url ->
@@ -141,11 +143,13 @@ fun EditProfileScreen(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            onSaveCloudinaryConfig(cloudNameInput, uploadPresetInput)
-            if (cloudNameInput.isNotBlank() && uploadPresetInput.isNotBlank()) {
+            val effectiveCloud = cloudNameInput.trim()
+            val effectivePreset = uploadPresetInput.trim().ifBlank { "weapp_upload" }
+            onSaveCloudinaryConfig(effectiveCloud, uploadPresetInput.trim())
+            if (effectiveCloud.isNotBlank()) {
                 uploadingMedia = true
                 scope.launch {
-                    val result = CloudinaryUploader.uploadImage(context, uri, cloudNameInput, uploadPresetInput)
+                    val result = CloudinaryUploader.uploadImage(context, uri, effectiveCloud, effectivePreset)
                     uploadingMedia = false
                     result.fold(
                         onSuccess = { url ->
@@ -248,6 +252,7 @@ fun EditProfileScreen(
                         value = uploadPresetInput,
                         onValueChange = { uploadPresetInput = it },
                         label = { Text("Cloudinary Unsigned Upload Preset (optional)") },
+                        placeholder = { Text("e.g. weapp_upload") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )

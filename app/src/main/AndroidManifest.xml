@@ -18,9 +18,6 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
-    <!-- Contacts (Read-only for friend discovery) -->
-    <uses-permission android:name="android.permission.READ_CONTACTS" />
-
     <!-- Optional hardware features so devices without camera/mic remain supported -->
     <uses-feature
         android:name="android.hardware.camera"

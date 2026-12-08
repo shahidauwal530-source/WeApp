@@ -3,6 +3,7 @@ package com.example
 import android.app.Activity
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -143,6 +144,7 @@ fun WeAppRoot() {
     var showSplash by remember { mutableStateOf(true) }
     var activeSession by remember { mutableStateOf<ActiveSession?>(null) }
     var sessionUnlocked by remember { mutableStateOf(true) }
+    var requireLockCheckOnLoad by remember { mutableStateOf(false) }
     var signInErrorMessage by remember { mutableStateOf<String?>(null) }
     var authRoute by remember { mutableStateOf(AuthRoute.SIGN_IN) }
     var pendingVerifySession by remember { mutableStateOf<PendingVerifySession?>(null) }
@@ -166,6 +168,7 @@ fun WeAppRoot() {
             val user = ApiClient.service().getMe().user
             if (user != null) {
                 prefsStore.saveAccountSnapshot(user)
+                requireLockCheckOnLoad = false
                 sessionUnlocked = !user.passwordLockEnabled
                 activeSession = ActiveSession(userId = user.userId, initialUser = user)
             } else {
@@ -179,11 +182,13 @@ fun WeAppRoot() {
                 prefsStore.clearAuthSession()
                 ApiClient.setAuthToken(null)
             } else if (prefs.authUserId.isNotBlank()) {
+                requireLockCheckOnLoad = true
                 sessionUnlocked = true
                 activeSession = ActiveSession(userId = prefs.authUserId, initialUser = null)
             }
         } catch (_: Exception) {
             if (prefs.authUserId.isNotBlank()) {
+                requireLockCheckOnLoad = true
                 sessionUnlocked = true
                 activeSession = ActiveSession(userId = prefs.authUserId, initialUser = null)
             }
@@ -193,6 +198,7 @@ fun WeAppRoot() {
     fun handleSignOut(errorMessage: String? = null) {
         val hadSession = activeSession != null
         activeSession = null
+        requireLockCheckOnLoad = false
         sessionUnlocked = true
         signInErrorMessage = errorMessage
         authRoute = AuthRoute.SIGN_IN
@@ -296,6 +302,7 @@ fun WeAppRoot() {
                                         prefsStore.saveAccountSnapshot(user)
                                     }
                                     signInErrorMessage = null
+                                    requireLockCheckOnLoad = false
                                     sessionUnlocked = true
                                     activeSession = ActiveSession(userId = user.userId, initialUser = user)
                                 },
@@ -331,6 +338,7 @@ fun WeAppRoot() {
                                             prefsStore.saveAuthSession(token, user.userId)
                                             prefsStore.saveAccountSnapshot(user)
                                         }
+                                        requireLockCheckOnLoad = false
                                         sessionUnlocked = true
                                         activeSession = ActiveSession(userId = user.userId, initialUser = user)
                                     }
@@ -364,6 +372,7 @@ fun WeAppRoot() {
                                             }
                                             pendingVerifySession = null
                                             signInErrorMessage = null
+                                            requireLockCheckOnLoad = false
                                             sessionUnlocked = true
                                             activeSession = ActiveSession(
                                                 userId = verifiedUser.userId,
@@ -404,7 +413,12 @@ fun WeAppRoot() {
                                 userId = session.userId,
                                 initialUser = session.initialUser,
                                 sessionUnlocked = sessionUnlocked,
-                                onUnlockSession = { sessionUnlocked = true },
+                                requireLockCheckOnLoad = requireLockCheckOnLoad,
+                                onRequireLock = { sessionUnlocked = false },
+                                onUnlockSession = {
+                                    requireLockCheckOnLoad = false
+                                    sessionUnlocked = true
+                                },
                                 localPrefs = localPrefs,
                                 prefsStore = prefsStore,
                                 isOnWifi = isOnWifi,
@@ -423,6 +437,8 @@ private fun AuthenticatedWeApp(
     userId: String,
     initialUser: PrivateUser?,
     sessionUnlocked: Boolean,
+    requireLockCheckOnLoad: Boolean,
+    onRequireLock: () -> Unit,
     onUnlockSession: () -> Unit,
     localPrefs: LocalAppPrefs,
     prefsStore: UserPreferencesDataStore,
@@ -521,6 +537,14 @@ private fun AuthenticatedWeApp(
                     prefsStore.saveAccountSnapshot(profile)
                 }
 
+                var enforcedLockForSession by remember(profile.userId) { mutableStateOf(false) }
+                LaunchedEffect(profile.userId, profile.passwordLockEnabled, requireLockCheckOnLoad) {
+                    if (requireLockCheckOnLoad && !enforcedLockForSession && profile.passwordLockEnabled) {
+                        enforcedLockForSession = true
+                        onRequireLock()
+                    }
+                }
+
                 if (!sessionUnlocked) {
                     PasswordUnlockGate(
                         displayName = profile.displayName,
@@ -586,7 +610,7 @@ private fun MainWeAppScaffold(
     LaunchedEffect(localPrefs.permissionsPrompted) {
         if (!localPrefs.permissionsPrompted) {
             delay(800)
-            val missingPermissions = WeAppPermissions.missingRuntimePermissions(context)
+            val missingPermissions = WeAppPermissions.missingStartupPermissions(context)
             if (missingPermissions.isEmpty()) {
                 prefsStore.setPermissionsPrompted(true)
             } else {
@@ -744,6 +768,7 @@ private fun MainWeAppScaffold(
                     likedPostIds = likedPostIds,
                     savedPostIds = savedPostIds,
                     followingIds = followingIds,
+                    safetyList = safetyList,
                     chatsState = chatsState,
                     publicUsersState = publicUsersState,
                     activeCommentPostId = activeCommentPostId,
@@ -982,6 +1007,11 @@ private fun MainWeAppScaffold(
                     onBack = { secondaryRoute = SecondaryRoute.NONE }
                 )
                 SecondaryRoute.NONE -> {
+                    BackHandler(
+                        enabled = currentTab != MainTab.HOME && activeChatId == null
+                    ) {
+                        currentTab = MainTab.HOME
+                    }
                     when (currentTab) {
                         MainTab.HOME -> HomeFeedScreen(
                             currentUser = profile,
@@ -1174,6 +1204,7 @@ private fun MainWeAppScaffold(
                             currentUser = profile,
                             postsState = postsState,
                             savedPostIds = savedPostIds,
+                            safetyList = safetyList,
                             chatsState = chatsState,
                             publicUsersState = publicUsersState,
                             loadingActions = loadingActions,

@@ -621,14 +621,16 @@ router.post('/logout', requireDatabase, requireAuth, async (req, res, next) => {
 
     if (allDevices) {
       await Promise.all([
-        User.updateOne({ userId: req.userId }, { $inc: { tokenVersion: 1 } }),
+        User.updateOne({ userId: req.userId }, { $inc: { tokenVersion: 1 }, $set: { fcmToken: '' } }),
         LoginSession.updateMany({ userId: req.userId }, { $set: { activeFlag: false } })
       ]);
-    } else if (deviceKey) {
-      await LoginSession.updateMany(
-        { userId: req.userId, deviceKey },
-        { $set: { activeFlag: false } }
-      );
+    } else {
+      await Promise.all([
+        User.updateOne({ userId: req.userId }, { $set: { fcmToken: '' } }),
+        deviceKey
+          ? LoginSession.updateMany({ userId: req.userId, deviceKey }, { $set: { activeFlag: false } })
+          : Promise.resolve()
+      ]);
     }
 
     await logSecurityEvent({

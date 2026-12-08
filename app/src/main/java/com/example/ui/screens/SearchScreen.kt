@@ -377,7 +377,7 @@ fun SearchScreen(
 
     reportingUser?.let { targetUser ->
         ReportContentDialog(
-            title = "Report ${targetUser.displayName}",
+            title = "Report ${targetUser.displayName.ifBlank { targetUser.username }}",
             onDismiss = { reportingUser = null },
             onSubmit = { reason, details ->
                 onReportUser(targetUser.userId, reason, details)

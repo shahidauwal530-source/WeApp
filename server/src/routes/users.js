@@ -281,7 +281,7 @@ router.put('/me/security', requireDatabase, requireAuth, async (req, res, next) 
   try {
     const wantTwoFactor = cleanBoolean(req.body.twoFactorEnabled, false);
     const wantPasswordLock = cleanBoolean(req.body.passwordLockEnabled, false);
-    if (wantTwoFactor && !req.user.email) {
+    if (wantTwoFactor && (!req.user.email || !req.user.emailVerified)) {
       return res.status(400).json({ error: 'Add and verify an email address before enabling 2FA.' });
     }
     if (wantPasswordLock && !req.user.passwordHash) {

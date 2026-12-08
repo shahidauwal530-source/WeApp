@@ -21,6 +21,8 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 
 sealed class GoogleAuthOutcome {
     data class Success(
@@ -100,9 +102,13 @@ object GoogleAuthService {
                         FirebaseApp.initializeApp(activity.applicationContext)
                     }
                     if (FirebaseApp.getApps(activity.applicationContext).isNotEmpty()) {
-                        Firebase.auth.signInWithCredential(
-                            GoogleAuthProvider.getCredential(googleIdTokenCredential.idToken, null)
-                        )
+                        suspendCancellableCoroutine { cont ->
+                            Firebase.auth.signInWithCredential(
+                                GoogleAuthProvider.getCredential(googleIdTokenCredential.idToken, null)
+                            ).addOnCompleteListener {
+                                if (cont.isActive) cont.resume(Unit)
+                            }
+                        }
                     }
                 }
                 val authResponse = ApiClient.service().googleAuth(

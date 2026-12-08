@@ -88,6 +88,17 @@ fun ChatScreen(
 ) {
     val chats = (chatsState as? UiState.Success)?.data ?: emptyList()
     val activeThread = chats.firstOrNull { it.id == activeChatId }
+    val blockedIds = remember(safetyList) {
+        safetyList.filter { it.listType == "blocked" }.map { it.targetUserId }.toSet()
+    }
+    val userPhotoById = remember(publicUsersState, currentUser.userId, currentUser.photoUrl) {
+        buildMap {
+            ((publicUsersState as? UiState.Success)?.data ?: emptyList()).forEach { u ->
+                if (u.photoUrl.isNotBlank()) put(u.userId, u.photoUrl)
+            }
+            if (currentUser.photoUrl.isNotBlank()) put(currentUser.userId, currentUser.photoUrl)
+        }
+    }
 
     if (activeChatId != null && activeThread != null) {
         BackHandler {
@@ -236,7 +247,15 @@ fun ChatScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    WeAppAvatar(name = threadTitle, size = 48.dp)
+                                    val peerId = if (thread.isGroup) "" else {
+                                        thread.participantIds.firstOrNull { it != currentUser.userId }
+                                            ?: if (thread.creatorId == currentUser.userId) thread.peerId else thread.creatorId
+                                    }
+                                    WeAppAvatar(
+                                        name = threadTitle,
+                                        size = 48.dp,
+                                        photoUrl = userPhotoById[peerId].orEmpty()
+                                    )
                                     Column(modifier = Modifier.weight(1f)) {
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
@@ -302,7 +321,7 @@ fun ChatScreen(
 
     if (showNewChatDialog) {
         val creators = ((publicUsersState as? UiState.Success)?.data ?: emptyList())
-            .filter { it.userId != currentUser.userId }
+            .filter { it.userId != currentUser.userId && it.userId !in blockedIds }
 
         AlertDialog(
             onDismissRequest = { showNewChatDialog = false },
@@ -334,7 +353,11 @@ fun ChatScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                WeAppAvatar(name = user.displayName.ifBlank { user.username }, size = 38.dp)
+                                WeAppAvatar(
+                                    name = user.displayName.ifBlank { user.username },
+                                    size = 38.dp,
+                                    photoUrl = user.photoUrl
+                                )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(user.displayName.ifBlank { user.username }, style = MaterialTheme.typography.titleMedium)
                                     Text("@${user.username} • ${user.city}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -359,7 +382,7 @@ fun ChatScreen(
 
     if (showNewGroupDialog) {
         val creators = ((publicUsersState as? UiState.Success)?.data ?: emptyList())
-            .filter { it.userId != currentUser.userId }
+            .filter { it.userId != currentUser.userId && it.userId !in blockedIds }
         var groupName by remember { mutableStateOf("") }
         var selectedIds by remember { mutableStateOf(setOf<String>()) }
         val creatingGroup = MainViewModel.ACTION_CREATE_GROUP_CHAT in loadingActions
@@ -411,7 +434,11 @@ fun ChatScreen(
                                             else selectedIds - user.userId
                                         }
                                     )
-                                    WeAppAvatar(name = user.displayName.ifBlank { user.username }, size = 34.dp)
+                                    WeAppAvatar(
+                                        name = user.displayName.ifBlank { user.username },
+                                        size = 34.dp,
+                                        photoUrl = user.photoUrl
+                                    )
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = user.displayName.ifBlank { user.username },
@@ -519,7 +546,10 @@ private fun ChatDetailView(
                 WeAppIconButton(onClick = onBack, modifier = Modifier.testTag("chat_back_button")) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
-                WeAppAvatar(name = chatTitle, size = 38.dp)
+                val peerPhotoUrl = remember(peerUserId, publicUsers) {
+                    if (peerUserId.isBlank()) "" else publicUsers.firstOrNull { it.userId == peerUserId }?.photoUrl.orEmpty()
+                }
+                WeAppAvatar(name = chatTitle, size = 38.dp, photoUrl = peerPhotoUrl)
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = chatTitle,
@@ -791,12 +821,23 @@ private fun ChatDetailView(
     }
 
     forwardingMessage?.let { msg ->
+        val blockedSet = remember(safetyList) {
+            safetyList.filter { it.listType == "blocked" }.map { it.targetUserId }.toSet()
+        }
+        val filteredChats = remember(allChats, blockedSet, currentUserId) {
+            allChats.filter { thread ->
+                thread.isGroup || thread.participantIds.none { it != currentUserId && it in blockedSet }
+            }
+        }
+        val filteredUsers = remember(publicUsers, blockedSet) {
+            publicUsers.filter { it.userId !in blockedSet }
+        }
         ShareTargetPickerPinkSheet(
             title = "Forward Message",
             subtitle = msg.text.take(48),
             currentUserId = currentUserId,
-            chats = allChats,
-            publicUsers = publicUsers,
+            chats = filteredChats,
+            publicUsers = filteredUsers,
             onDismiss = { forwardingMessage = null },
             onSelectChat = { targetChatId ->
                 onForwardMessage(targetChatId, null, null, msg.text) {}

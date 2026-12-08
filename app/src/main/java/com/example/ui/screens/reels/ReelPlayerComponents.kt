@@ -337,6 +337,9 @@ private fun SingleExoPlayerSurface(
                         view.player = exoPlayer
                     }
                 },
+                onRelease = { view ->
+                    view.player = null
+                },
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -476,7 +479,7 @@ fun ReelMusicPickerSheet(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(44.dp)
+                                    .size(48.dp)
                                     .clip(CircleShape)
                                     .background(if (track.rawResId == null) Color(0xFF334155) else WePurple)
                                     .clickable(enabled = track.rawResId != null) {

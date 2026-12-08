@@ -67,8 +67,25 @@ class MainViewModel(
                 initialValue = UiState.Loading
             )
 
+    private val profileRetryTrigger = MutableStateFlow(0)
+
     val privateUserState: StateFlow<UiState<PrivateUser?>> =
-        repository.observePrivateUser(currentUserId).toUiStateFlow("profile")
+        profileRetryTrigger
+            .flatMapLatest {
+                repository.observePrivateUser(currentUserId)
+                    .map<PrivateUser?, UiState<PrivateUser?>> { UiState.Success(it) }
+                    .onStart { emit(UiState.Loading) }
+                    .catch { error ->
+                        if (error is CancellationException) throw error
+                        Log.w(TAG, "Error observing profile", error)
+                        emit(UiState.Error(error.localizedMessage ?: "Unable to load profile"))
+                    }
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = UiState.Loading
+            )
 
     val publicUsersState: StateFlow<UiState<List<PublicUser>>> =
         repository.observePublicUsers().toUiStateFlow("creators")
@@ -184,6 +201,10 @@ class MainViewModel(
     }
 
     fun refreshAll() {
+        if (privateUserState.value is UiState.Error) {
+            profileRetryTrigger.value += 1
+            return
+        }
         launchMutation(ACTION_REFRESH_ALL, "Feed & profile refreshed") { repo ->
             repo.refreshAll()
         }

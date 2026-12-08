@@ -36,6 +36,7 @@ fun SavedPostsScreen(
     likedPostIds: Set<String>,
     savedPostIds: Set<String>,
     followingIds: Set<String>,
+    safetyList: List<SafetyListEntry> = emptyList(),
     chatsState: UiState<List<ChatThread>>,
     publicUsersState: UiState<List<PublicUser>>,
     activeCommentPostId: String?,
@@ -68,6 +69,17 @@ fun SavedPostsScreen(
     var editingPost by remember { mutableStateOf<Post?>(null) }
     var sharingPostToChat by remember { mutableStateOf<Post?>(null) }
     var reportingPostId by remember { mutableStateOf<String?>(null) }
+    val blockedIds = remember(safetyList) {
+        safetyList.filter { it.listType == "blocked" }.map { it.targetUserId }.toSet()
+    }
+    val userPhotoById = remember(publicUsersState, currentUser.userId, currentUser.photoUrl) {
+        buildMap {
+            ((publicUsersState as? UiState.Success)?.data ?: emptyList()).forEach { u ->
+                if (u.photoUrl.isNotBlank()) put(u.userId, u.photoUrl)
+            }
+            if (currentUser.photoUrl.isNotBlank()) put(currentUser.userId, currentUser.photoUrl)
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -190,6 +202,7 @@ fun SavedPostsScreen(
                         items(savedPosts, key = { it.id }) { post ->
                             PostCard(
                                 post = post,
+                                authorPhotoUrl = userPhotoById[post.authorId].orEmpty(),
                                 isSelf = post.authorId == currentUser.userId,
                                 isLiked = post.id in likedPostIds,
                                 isSaved = post.id in savedPostIds || true,
@@ -241,12 +254,18 @@ fun SavedPostsScreen(
     }
 
     sharingPostToChat?.let { post ->
+        val filteredChats = ((chatsState as? UiState.Success)?.data ?: emptyList()).filter { thread ->
+            thread.isGroup || thread.participantIds.none { it != currentUser.userId && it in blockedIds }
+        }
+        val filteredUsers = ((publicUsersState as? UiState.Success)?.data ?: emptyList()).filter {
+            it.userId !in blockedIds
+        }
         ShareTargetPickerPinkSheet(
             title = "Share Post to Chat",
             subtitle = "Post by @${post.authorName}",
             currentUserId = currentUser.userId,
-            chats = (chatsState as? UiState.Success)?.data ?: emptyList(),
-            publicUsers = (publicUsersState as? UiState.Success)?.data ?: emptyList(),
+            chats = filteredChats,
+            publicUsers = filteredUsers,
             onDismiss = { sharingPostToChat = null },
             onSelectChat = { chatId ->
                 onSharePostToChat(chatId, null, null, post) {}

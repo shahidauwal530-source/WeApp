@@ -476,6 +476,9 @@ fun SignUpScreen(
                         keyboardType = KeyboardType.Password,
                         imeAction = ImeAction.Done
                     ),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                        onDone = { submitSignUpToServer() }
+                    ),
                     isError = showMismatch,
                     supportingText = if (signUpConfirmPassword.isNotEmpty()) {
                         {

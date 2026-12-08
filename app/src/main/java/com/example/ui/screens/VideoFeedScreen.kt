@@ -641,7 +641,7 @@ fun VideoFeedScreen(
                 IconButton(
                     onClick = { isFeedMuted = !isFeedMuted },
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.45f))
                         .testTag("reels_mute_toggle_button")
@@ -848,7 +848,7 @@ private fun VideoActionButton(
     ) {
         Box(
             modifier = Modifier
-                .size(46.dp)
+                .size(48.dp)
                 .clip(CircleShape)
                 .background(Color.Black.copy(alpha = 0.35f)),
             contentAlignment = Alignment.Center

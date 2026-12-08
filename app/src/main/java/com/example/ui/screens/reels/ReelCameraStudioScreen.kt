@@ -439,7 +439,7 @@ fun ReelCameraStudioScreen(
                     onClose()
                 },
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(Color.Black.copy(alpha = 0.45f))
                     .testTag("camera_close_button")
@@ -478,7 +478,7 @@ fun ReelCameraStudioScreen(
                 }
             }
 
-            Spacer(Modifier.size(44.dp))
+            Spacer(Modifier.size(48.dp))
         }
 
         // Recording progress bar across top

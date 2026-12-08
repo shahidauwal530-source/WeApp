@@ -167,10 +167,25 @@ fun HomeFeedScreen(
     }
 
     val categories = listOf("Social", "Gaming", "Music", "Tech", "Global")
+    val blockedIds = remember(safetyList) {
+        safetyList.filter { it.listType == "blocked" }
+            .map { it.targetUserId }
+            .toSet()
+    }
     val blockedOrMutedIds = remember(safetyList) {
         safetyList.filter { it.listType == "blocked" || it.listType == "muted" }
             .map { it.targetUserId }
             .toSet()
+    }
+    val userPhotoById = remember(publicUsersState, currentUser.userId, currentUser.photoUrl) {
+        val map = mutableMapOf<String, String>()
+        (publicUsersState as? UiState.Success)?.data?.forEach { user ->
+            if (user.photoUrl.isNotBlank()) map[user.userId] = user.photoUrl
+        }
+        if (currentUser.photoUrl.isNotBlank()) {
+            map[currentUser.userId] = currentUser.photoUrl
+        }
+        map
     }
 
     Column(
@@ -385,7 +400,11 @@ fun HomeFeedScreen(
                                     .padding(3.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                WeAppAvatar(name = story.authorName, size = 54.dp)
+                                WeAppAvatar(
+                                    name = story.authorName,
+                                    size = 54.dp,
+                                    photoUrl = userPhotoById[story.authorId].orEmpty()
+                                )
                             }
                             Spacer(Modifier.height(4.dp))
                             Text(
@@ -685,6 +704,7 @@ fun HomeFeedScreen(
                         items(posts, key = { it.id }) { post ->
                             PostCard(
                                 post = post,
+                                authorPhotoUrl = userPhotoById[post.authorId].orEmpty(),
                                 isSelf = post.authorId == currentUser.userId,
                                 isLiked = post.id in likedPostIds,
                                 isSaved = post.id in savedPostIds,
@@ -843,7 +863,11 @@ fun HomeFeedScreen(
             },
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    WeAppAvatar(name = story.authorName, size = 36.dp)
+                    WeAppAvatar(
+                        name = story.authorName,
+                        size = 36.dp,
+                        photoUrl = userPhotoById[story.authorId].orEmpty()
+                    )
                     Column {
                         Text(story.authorName, style = MaterialTheme.typography.titleMedium)
                         Text(
@@ -898,8 +922,10 @@ fun HomeFeedScreen(
             title = "Share Post to Chat",
             subtitle = "Post by @${post.authorName}",
             currentUserId = currentUser.userId,
-            chats = (chatsState as? UiState.Success)?.data ?: emptyList(),
-            publicUsers = (publicUsersState as? UiState.Success)?.data ?: emptyList(),
+            chats = ((chatsState as? UiState.Success)?.data ?: emptyList())
+                .filter { thread -> thread.isGroup || thread.peerId !in blockedIds },
+            publicUsers = ((publicUsersState as? UiState.Success)?.data ?: emptyList())
+                .filter { it.userId !in blockedIds },
             onDismiss = { sharingPostToChat = null },
             onSelectChat = { chatId ->
                 onSharePostToChat(chatId, null, null, post) {}
@@ -991,6 +1017,7 @@ fun HomeFeedScreen(
 @Composable
 fun PostCard(
     post: Post,
+    authorPhotoUrl: String = "",
     isSelf: Boolean,
     isLiked: Boolean,
     isSaved: Boolean = false,
@@ -1042,7 +1069,11 @@ fun PostCard(
                         .clickable(onClick = onAuthorClick)
                         .padding(vertical = 2.dp)
                 ) {
-                    WeAppAvatar(name = post.authorName, size = 42.dp)
+                    WeAppAvatar(
+                        name = post.authorName,
+                        size = 42.dp,
+                        photoUrl = authorPhotoUrl
+                    )
                     Column {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1207,8 +1238,13 @@ fun PostCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
-                            runCatching {
-                                postContext.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(post.mediaUrl)))
+                            val trimmed = post.mediaUrl.trim()
+                            if (trimmed.startsWith("https://", ignoreCase = true) ||
+                                trimmed.startsWith("http://", ignoreCase = true)
+                            ) {
+                                runCatching {
+                                    postContext.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)))
+                                }
                             }
                         }
                 ) {
