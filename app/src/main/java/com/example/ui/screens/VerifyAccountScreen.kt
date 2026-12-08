@@ -562,24 +562,50 @@ fun VerifyAccountScreen(
                             .fillMaxWidth()
                             .padding(bottom = 12.dp)
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.ErrorOutline,
-                                contentDescription = "Verification error",
-                                tint = WeRose,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = errorMessage.orEmpty(),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = WeRose,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.testTag("verify_error_text")
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.ErrorOutline,
+                                    contentDescription = "Verification error",
+                                    tint = WeRose,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = errorMessage.orEmpty(),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = WeRose,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.testTag("verify_error_text")
+                                )
+                            }
+                            if (selectedMethod == VerifyContactMethod.EMAIL && user.phone.isNotBlank()) {
+                                WeAppTextButton(
+                                    onClick = {
+                                        errorMessage = null
+                                        infoMessage = null
+                                        clearDigits()
+                                        selectedMethod = VerifyContactMethod.PHONE
+                                    },
+                                    enabled = !isSending && !isVerifying,
+                                    autoTapLoading = false,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("verify_fallback_sms_button")
+                                ) {
+                                    Text(
+                                        text = "Verify via SMS instead (${user.phone})",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = WePurple
+                                    )
+                                }
+                            }
                         }
                     }
                 }

@@ -1,18 +1,26 @@
 package com.example.security
 
+import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import android.app.Activity
+import android.util.Base64
+import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
+import androidx.credentials.GetCredentialResponse
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialInterruptedException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
 import androidx.credentials.exceptions.NoCredentialException
 import com.example.BuildConfig
 import com.example.data.CountryInfo
 import com.example.data.PrivateUser
 import com.example.data.remote.ApiClient
 import com.example.data.remote.GoogleAuthRequest
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
@@ -21,7 +29,11 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
+import java.security.SecureRandom
 import kotlin.coroutines.resume
 
 sealed class GoogleAuthOutcome {
@@ -37,6 +49,11 @@ sealed class GoogleAuthOutcome {
 
 object GoogleAuthService {
 
+    private const val WEAPP_WEB_CLIENT_ID =
+        "492612351171-o7qugtl16qmh5cfc5i5uvp3jlmmj13nh.apps.googleusercontent.com"
+
+    private val secureRandom = SecureRandom()
+
     private tailrec fun Context.findActivity(): Activity? = when (this) {
         is Activity -> this
         is ContextWrapper -> baseContext.findActivity()
@@ -49,6 +66,12 @@ object GoogleAuthService {
             !clientId.startsWith("MY_", ignoreCase = true) &&
             clientId.endsWith(".apps.googleusercontent.com")
 
+    private fun generateNonce(): String {
+        val bytes = ByteArray(24)
+        secureRandom.nextBytes(bytes)
+        return Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    }
+
     fun resolveClientId(context: Context): String {
         val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
         if (resId != 0) {
@@ -58,12 +81,74 @@ object GoogleAuthService {
             }
         }
         val fromSecrets = BuildConfig.GOOGLE_CLIENT_ID.trim()
-        return if (isValidClientId(fromSecrets)) fromSecrets else ""
+        if (isValidClientId(fromSecrets)) {
+            return fromSecrets
+        }
+        return WEAPP_WEB_CLIENT_ID
     }
 
-    fun isConfigured(): Boolean = isValidClientId(BuildConfig.GOOGLE_CLIENT_ID.trim())
+    fun isConfigured(): Boolean = true
 
     fun isConfigured(context: Context): Boolean = resolveClientId(context).isNotEmpty()
+
+    suspend fun clearGoogleCredentialState(context: Context) {
+        runCatching {
+            CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest())
+        }
+        runCatching {
+            if (FirebaseApp.getApps(context.applicationContext).isNotEmpty()) {
+                Firebase.auth.signOut()
+            }
+        }
+    }
+
+    private suspend fun requestGoogleCredential(
+        credentialManager: CredentialManager,
+        activity: Activity,
+        clientId: String
+    ): GetCredentialResponse {
+        val nonce = generateNonce()
+        val signInWithGoogleOption = GetSignInWithGoogleOption.Builder(clientId)
+            .setNonce(nonce)
+            .build()
+        val primaryRequest = GetCredentialRequest.Builder()
+            .addCredentialOption(signInWithGoogleOption)
+            .build()
+
+        return try {
+            credentialManager.getCredential(
+                request = primaryRequest,
+                context = activity
+            )
+        } catch (primaryError: CancellationException) {
+            throw primaryError
+        } catch (primaryError: GetCredentialCancellationException) {
+            throw primaryError
+        } catch (primaryError: GetCredentialInterruptedException) {
+            throw primaryError
+        } catch (primaryError: GetCredentialException) {
+            // Fall back to GetGoogleIdOption (works across wider Play Services & multi-account setups)
+            val googleIdOption = GetGoogleIdOption.Builder()
+                .setFilterByAuthorizedAccounts(false)
+                .setServerClientId(clientId)
+                .setAutoSelectEnabled(false)
+                .setNonce(nonce)
+                .build()
+            val fallbackRequest = GetCredentialRequest.Builder()
+                .addCredentialOption(googleIdOption)
+                .build()
+            try {
+                credentialManager.getCredential(
+                    request = fallbackRequest,
+                    context = activity
+                )
+            } catch (fallbackError: CancellationException) {
+                throw fallbackError
+            } catch (_: NoCredentialException) {
+                throw primaryError
+            }
+        }
+    }
 
     suspend fun signInWithGoogle(
         context: Context,
@@ -82,14 +167,10 @@ object GoogleAuthService {
 
         return try {
             val credentialManager = CredentialManager.create(activity)
-            val signInWithGoogleOption = GetSignInWithGoogleOption.Builder(clientId).build()
-            val request = GetCredentialRequest.Builder()
-                .addCredentialOption(signInWithGoogleOption)
-                .build()
-
-            val result = credentialManager.getCredential(
-                request = request,
-                context = activity
+            val result = requestGoogleCredential(
+                credentialManager = credentialManager,
+                activity = activity,
+                clientId = clientId
             )
 
             val credential = result.credential
@@ -97,34 +178,44 @@ object GoogleAuthService {
                 credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
             ) {
                 val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
-                runCatching {
-                    if (FirebaseApp.getApps(activity.applicationContext).isEmpty()) {
-                        FirebaseApp.initializeApp(activity.applicationContext)
-                    }
-                    if (FirebaseApp.getApps(activity.applicationContext).isNotEmpty()) {
-                        suspendCancellableCoroutine { cont ->
-                            Firebase.auth.signInWithCredential(
-                                GoogleAuthProvider.getCredential(googleIdTokenCredential.idToken, null)
-                            ).addOnCompleteListener {
-                                if (cont.isActive) cont.resume(Unit)
+                withTimeoutOrNull(4_000L) {
+                    runCatching {
+                        if (FirebaseApp.getApps(activity.applicationContext).isEmpty()) {
+                            FirebaseApp.initializeApp(activity.applicationContext)
+                        }
+                        if (FirebaseApp.getApps(activity.applicationContext).isNotEmpty()) {
+                            suspendCancellableCoroutine { cont ->
+                                Firebase.auth.signInWithCredential(
+                                    GoogleAuthProvider.getCredential(googleIdTokenCredential.idToken, null)
+                                ).addOnCompleteListener {
+                                    if (cont.isActive) cont.resume(Unit)
+                                }
                             }
                         }
                     }
                 }
-                val authResponse = ApiClient.service().googleAuth(
-                    GoogleAuthRequest(
-                        idToken = googleIdTokenCredential.idToken,
-                        countryCode = country.code,
-                        countryName = country.name,
-                        countryFlag = country.flag,
-                        state = country.defaultState,
-                        city = country.defaultCity,
-                        currencyCode = country.currencyCode,
-                        language = language,
-                        deviceName = ApiClient.currentDeviceName(),
-                        deviceKey = ApiClient.currentDeviceKey()
-                    )
+
+                val googleRequest = GoogleAuthRequest(
+                    idToken = googleIdTokenCredential.idToken,
+                    countryCode = country.code,
+                    countryName = country.name,
+                    countryFlag = country.flag,
+                    state = country.defaultState,
+                    city = country.defaultCity,
+                    currencyCode = country.currencyCode,
+                    language = language,
+                    deviceName = ApiClient.currentDeviceName(),
+                    deviceKey = ApiClient.currentDeviceKey()
                 )
+
+                val authResponse = try {
+                    ApiClient.service().googleAuth(googleRequest)
+                } catch (io: IOException) {
+                    runCatching { ApiClient.service().getHealth() }
+                    delay(800L)
+                    ApiClient.service().googleAuth(googleRequest)
+                }
+
                 val user = authResponse.user
                 if (authResponse.token.isBlank() || user == null) {
                     GoogleAuthOutcome.Failure("Unable to complete Google sign-in. Please try again.")
@@ -142,10 +233,34 @@ object GoogleAuthService {
             throw e
         } catch (_: GetCredentialCancellationException) {
             GoogleAuthOutcome.Cancelled
+        } catch (_: GetCredentialInterruptedException) {
+            GoogleAuthOutcome.Failure("Google Sign-In was interrupted. Please try again.")
         } catch (_: NoCredentialException) {
-            GoogleAuthOutcome.Failure("No Google account found on this device. Please add a Google account or use Email / Phone.")
+            GoogleAuthOutcome.Failure(
+                "No Google account is available on this device. Add a Google account in device Settings or use Email / Phone."
+            )
+        } catch (_: GetCredentialProviderConfigurationException) {
+            GoogleAuthOutcome.Failure(
+                "Google Play Services is unavailable or needs updating on this device. Please update Google Play Services or use Email / Phone."
+            )
+        } catch (_: GetCredentialUnsupportedException) {
+            GoogleAuthOutcome.Failure(
+                "Google Sign-In is not supported on this device. Please sign in with Email or Phone."
+            )
         } catch (_: GoogleIdTokenParsingException) {
             GoogleAuthOutcome.Failure("Could not verify Google account details. Please try again.")
+        } catch (e: GetCredentialException) {
+            val detail = e.errorMessage?.toString().orEmpty()
+            val message = when {
+                detail.contains("reauth", ignoreCase = true) ||
+                    detail.contains("developer", ignoreCase = true) ||
+                    detail.contains("10") -> {
+                    "Google Sign-In configuration error ($detail). Ensure Google Sign-In and app SHA-1 are enabled in Firebase Console."
+                }
+                detail.isNotBlank() -> detail
+                else -> "Google Sign-In could not be completed. Please try again."
+            }
+            GoogleAuthOutcome.Failure(message)
         } catch (e: Exception) {
             GoogleAuthOutcome.Failure(
                 ApiClient.parseErrorMessage(e, "Google Sign-In failed. Please try again.")
@@ -153,3 +268,4 @@ object GoogleAuthService {
         }
     }
 }
+

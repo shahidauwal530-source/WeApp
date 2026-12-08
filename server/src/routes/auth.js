@@ -93,6 +93,11 @@ async function generateUniqueUsername(seed) {
   return `weapp_${crypto.randomBytes(5).toString('hex')}`;
 }
 
+const WEAPP_DEFAULT_GOOGLE_CLIENT_IDS = [
+  '492612351171-o7qugtl16qmh5cfc5i5uvp3jlmmj13nh.apps.googleusercontent.com',
+  '492612351171-um3fb8330fhudk56pdi2ef2o5uclisl1.apps.googleusercontent.com'
+];
+
 async function verifyGoogleIdToken(idToken) {
   const token = typeof idToken === 'string' ? idToken.trim() : '';
   if (!token) {
@@ -103,13 +108,31 @@ async function verifyGoogleIdToken(idToken) {
     .split(',')
     .map((s) => s.trim())
     .filter((s) => s && !s.startsWith('YOUR_') && !s.startsWith('MY_'));
+  const allowedClientIds = Array.from(
+    new Set([...configuredClientIds, ...WEAPP_DEFAULT_GOOGLE_CLIENT_IDS])
+  );
 
-  const resp = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(token)}`);
+  let resp;
+  try {
+    resp = await fetch(
+      `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(token)}`,
+      { signal: AbortSignal.timeout(12000) }
+    );
+  } catch (_) {
+    return { ok: false, error: 'Unable to reach Google authentication servers. Please try again.' };
+  }
+
   if (!resp.ok) {
     return { ok: false, error: 'Invalid or expired Google credential. Please try again.' };
   }
 
-  const payload = await resp.json();
+  let payload;
+  try {
+    payload = await resp.json();
+  } catch (_) {
+    return { ok: false, error: 'Invalid response from Google authentication servers.' };
+  }
+
   const validIssuer = payload.iss === 'accounts.google.com' || payload.iss === 'https://accounts.google.com';
   const emailVerified = payload.email_verified === true || payload.email_verified === 'true';
   const notExpired = Number(payload.exp || 0) * 1000 > Date.now();
@@ -118,7 +141,10 @@ async function verifyGoogleIdToken(idToken) {
     return { ok: false, error: 'Google account could not be verified.' };
   }
 
-  if (configuredClientIds.length > 0 && !configuredClientIds.includes(payload.aud)) {
+  const audMatches = allowedClientIds.includes(payload.aud);
+  const azpMatches = Boolean(payload.azp && allowedClientIds.includes(payload.azp));
+  if (!audMatches && !azpMatches) {
+    console.warn(`[GOOGLE_AUTH_CLIENT_MISMATCH] aud=${payload.aud || 'none'} azp=${payload.azp || 'none'}`);
     return { ok: false, error: 'Google OAuth client ID mismatch. Check GOOGLE_CLIENT_ID on the server.' };
   }
 

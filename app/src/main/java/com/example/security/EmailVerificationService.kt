@@ -194,7 +194,8 @@ object EmailVerificationService {
             } catch (e: IOException) {
                 lastError = e
                 if (attempt == 0) {
-                    delay(1200L)
+                    runCatching { ApiClient.service().getHealth() }
+                    delay(1000L)
                     continue
                 }
             } catch (e: Exception) {

@@ -14,6 +14,18 @@ function firstValidEnv(names) {
   return '';
 }
 
+function extractBareEmail(rawAddress) {
+  const s = String(rawAddress || '').trim();
+  const angleMatch = s.match(/<([^<>\s]+@[^<>\s]+)>/);
+  if (angleMatch) return angleMatch[1].trim();
+  return s.replace(/^<|>$/g, '').trim();
+}
+
+function wrapBase64(str) {
+  const encoded = Buffer.from(String(str || ''), 'utf8').toString('base64');
+  return (encoded.match(/.{1,76}/g) || ['']).join('\r\n');
+}
+
 function normalizeSmtpPassword(host, rawPass) {
   const trimmed = String(rawPass || '').trim();
   if (/gmail\.com$/i.test(host) && /^[a-zA-Z0-9]{4}(?: [a-zA-Z0-9]{4}){3}$/.test(trimmed)) {
@@ -70,17 +82,19 @@ async function sendViaResend({ toEmail, subject, html, text }) {
   if (!apiKey) {
     return { configured: false, sent: false };
   }
-  const fromEmail =
+  const rawFrom =
     firstValidEnv(['RESEND_FROM_EMAIL', 'EMAIL_FROM', 'MAIL_FROM', 'FROM_EMAIL']) || 'onboarding@resend.dev';
+  const fromHeader = rawFrom.includes('<') ? rawFrom : `WeApp Security <${rawFrom}>`;
 
   const resp = await fetch('https://api.resend.com/emails', {
     method: 'POST',
+    signal: AbortSignal.timeout(15000),
     headers: {
       Authorization: `Bearer ${apiKey}`,
       'Content-Type': 'application/json'
     },
     body: JSON.stringify({
-      from: fromEmail.includes('<') ? fromEmail : `WeApp Security <${fromEmail}>`,
+      from: fromHeader,
       to: [toEmail],
       subject,
       html,
@@ -92,7 +106,9 @@ async function sendViaResend({ toEmail, subject, html, text }) {
     return { configured: true, sent: true, provider: 'resend' };
   }
   const errText = await resp.text().catch(() => '');
-  const sandboxBlocked = resp.status === 403 && /testing emails|verify a domain/i.test(errText);
+  const sandboxBlocked =
+    (resp.status === 403 || resp.status === 422) &&
+    /testing email|verify a domain|resend\.dev/i.test(errText);
   return {
     configured: true,
     sent: false,
@@ -108,7 +124,7 @@ async function sendViaBrevo({ toEmail, subject, html, text }) {
   if (!apiKey) {
     return { configured: false, sent: false };
   }
-  const senderEmail = firstValidEnv([
+  const rawSender = firstValidEnv([
     'BREVO_FROM_EMAIL',
     'EMAIL_FROM',
     'MAIL_FROM',
@@ -117,6 +133,7 @@ async function sendViaBrevo({ toEmail, subject, html, text }) {
     'GMAIL_USER',
     'EMAIL_USER'
   ]);
+  const senderEmail = extractBareEmail(rawSender);
   if (!senderEmail || !senderEmail.includes('@')) {
     return {
       configured: true,
@@ -128,6 +145,7 @@ async function sendViaBrevo({ toEmail, subject, html, text }) {
 
   const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
     method: 'POST',
+    signal: AbortSignal.timeout(15000),
     headers: {
       'api-key': apiKey,
       'Content-Type': 'application/json',
@@ -159,12 +177,13 @@ async function sendViaSendGrid({ toEmail, subject, html, text }) {
   if (!apiKey) {
     return { configured: false, sent: false };
   }
-  const senderEmail = firstValidEnv([
+  const rawSender = firstValidEnv([
     'SENDGRID_FROM_EMAIL',
     'EMAIL_FROM',
     'MAIL_FROM',
     'FROM_EMAIL'
   ]);
+  const senderEmail = extractBareEmail(rawSender);
   if (!senderEmail || !senderEmail.includes('@')) {
     return {
       configured: true,
@@ -176,6 +195,7 @@ async function sendViaSendGrid({ toEmail, subject, html, text }) {
 
   const resp = await fetch('https://api.sendgrid.com/v3/mail/send', {
     method: 'POST',
+    signal: AbortSignal.timeout(15000),
     headers: {
       Authorization: `Bearer ${apiKey}`,
       'Content-Type': 'application/json'
@@ -269,36 +289,14 @@ function createSmtpLineReader(socket) {
   };
 }
 
-async function sendViaSmtp({ toEmail, subject, html, text }) {
-  const user = firstValidEnv(['SMTP_USER', 'GMAIL_USER', 'EMAIL_USER', 'MAIL_USER']);
-  const rawPass = firstValidEnv(['SMTP_PASS', 'GMAIL_APP_PASSWORD', 'GMAIL_PASS', 'EMAIL_PASS', 'MAIL_PASS']);
-  if (!user || !rawPass) {
-    return { configured: false, sent: false };
-  }
-
-  const explicitHost = firstValidEnv(['SMTP_HOST', 'MAIL_HOST']);
-  const host = inferSmtpHost(explicitHost, user);
-  if (!host) {
-    return {
-      configured: true,
-      sent: false,
-      provider: 'smtp',
-      reason: 'SMTP_HOST is required when using non-Gmail SMTP credentials.'
-    };
-  }
-
-  const pass = normalizeSmtpPassword(host, rawPass);
-  const port = Number(process.env.SMTP_PORT || process.env.MAIL_PORT) || 465;
-  const useImplicitTls = String(process.env.SMTP_SECURE || (port === 465 ? 'true' : 'false')).toLowerCase() === 'true';
-  const fromEmail = firstValidEnv(['SMTP_FROM', 'EMAIL_FROM', 'MAIL_FROM', 'FROM_EMAIL']) || user;
-
+async function attemptSmtpDelivery({ host, port, useImplicitTls, user, pass, bareFromEmail, fromHeader, toEmail, subject, html, text }) {
   let socket;
   try {
     socket = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('SMTP connection timed out.')), 15000);
+      const timer = setTimeout(() => reject(new Error('SMTP connection timed out.')), 12000);
       const sock = useImplicitTls
-        ? tls.connect({ host, port, servername: host }, () => { clearTimeout(timer); resolve(sock); })
-        : net.connect({ host, port }, () => { clearTimeout(timer); resolve(sock); });
+        ? tls.connect({ host, port, servername: host, family: 4 }, () => { clearTimeout(timer); resolve(sock); })
+        : net.connect({ host, port, family: 4 }, () => { clearTimeout(timer); resolve(sock); });
       sock.once('error', (err) => {
         clearTimeout(timer);
         reject(err);
@@ -335,14 +333,14 @@ async function sendViaSmtp({ toEmail, subject, html, text }) {
     await sendCmd('AUTH LOGIN', [334], 'AUTH LOGIN');
     await sendCmd(Buffer.from(user, 'utf8').toString('base64'), [334], 'SMTP user');
     await sendCmd(Buffer.from(pass, 'utf8').toString('base64'), [235], 'SMTP password');
-    await sendCmd(`MAIL FROM:<${fromEmail}>`, [250], 'MAIL FROM');
+    await sendCmd(`MAIL FROM:<${bareFromEmail}>`, [250], 'MAIL FROM');
     await sendCmd(`RCPT TO:<${toEmail}>`, [250, 251], 'RCPT TO');
     await sendCmd('DATA', [354], 'DATA');
 
     const boundary = `weapp_otp_${Date.now().toString(36)}`;
     const safeSubject = `=?UTF-8?B?${Buffer.from(subject, 'utf8').toString('base64')}?=`;
     const bodyLines = [
-      `From: WeApp Security <${fromEmail}>`,
+      `From: ${fromHeader}`,
       `To: <${toEmail}>`,
       `Subject: ${safeSubject}`,
       'MIME-Version: 1.0',
@@ -352,13 +350,13 @@ async function sendViaSmtp({ toEmail, subject, html, text }) {
       'Content-Type: text/plain; charset="UTF-8"',
       'Content-Transfer-Encoding: base64',
       '',
-      Buffer.from(text, 'utf8').toString('base64'),
+      wrapBase64(text),
       '',
       `--${boundary}`,
       'Content-Type: text/html; charset="UTF-8"',
       'Content-Transfer-Encoding: base64',
       '',
-      Buffer.from(html, 'utf8').toString('base64'),
+      wrapBase64(html),
       '',
       `--${boundary}--`,
       '.'
@@ -380,6 +378,68 @@ async function sendViaSmtp({ toEmail, subject, html, text }) {
   }
 }
 
+async function sendViaSmtp({ toEmail, subject, html, text }) {
+  const user = firstValidEnv(['SMTP_USER', 'GMAIL_USER', 'EMAIL_USER', 'MAIL_USER']);
+  const rawPass = firstValidEnv(['SMTP_PASS', 'GMAIL_APP_PASSWORD', 'GMAIL_PASS', 'EMAIL_PASS', 'MAIL_PASS']);
+  if (!user || !rawPass) {
+    return { configured: false, sent: false };
+  }
+
+  const explicitHost = firstValidEnv(['SMTP_HOST', 'MAIL_HOST']);
+  const host = inferSmtpHost(explicitHost, user);
+  if (!host) {
+    return {
+      configured: true,
+      sent: false,
+      provider: 'smtp',
+      reason: 'SMTP_HOST is required when using non-Gmail SMTP credentials.'
+    };
+  }
+
+  const pass = normalizeSmtpPassword(host, rawPass);
+  const explicitPort = Number(process.env.SMTP_PORT || process.env.MAIL_PORT) || 0;
+  const port = explicitPort || 465;
+  const useImplicitTls = String(process.env.SMTP_SECURE || (port === 465 ? 'true' : 'false')).toLowerCase() === 'true';
+  const rawFrom = firstValidEnv(['SMTP_FROM', 'EMAIL_FROM', 'MAIL_FROM', 'FROM_EMAIL']) || user;
+  const bareFromEmail = extractBareEmail(rawFrom);
+  const fromHeader = rawFrom.includes('<') ? rawFrom : `WeApp Security <${bareFromEmail}>`;
+
+  const primary = await attemptSmtpDelivery({
+    host,
+    port,
+    useImplicitTls,
+    user,
+    pass,
+    bareFromEmail,
+    fromHeader,
+    toEmail,
+    subject,
+    html,
+    text
+  });
+  if (primary.sent) return primary;
+
+  // Retry on port 587 STARTTLS if port 465 failed with a connection/timeout error and port wasn't explicitly forced to 587
+  if (port === 465 && /timed out|ECONNREFUSED|EHOSTUNREACH|ETIMEDOUT/i.test(primary.reason || '')) {
+    const fallback587 = await attemptSmtpDelivery({
+      host,
+      port: 587,
+      useImplicitTls: false,
+      user,
+      pass,
+      bareFromEmail,
+      fromHeader,
+      toEmail,
+      subject,
+      html,
+      text
+    });
+    if (fallback587.sent) return fallback587;
+  }
+
+  return primary;
+}
+
 async function sendEmailOtpMessage(toEmail, code, purpose, language) {
   const payload = { toEmail, ...buildOtpEmailPayload(code, purpose, language) };
   const providers = [sendViaSmtp, sendViaBrevo, sendViaSendGrid, sendViaResend];
@@ -392,10 +452,13 @@ async function sendEmailOtpMessage(toEmail, code, purpose, language) {
         return { sent: true, provider: result.provider };
       }
       if (result.configured && result.reason) {
+        console.warn(`[EMAIL_PROVIDER_FAILED] provider=${result.provider} reason=${result.reason}`);
         errors.push(result.reason);
       }
     } catch (err) {
-      errors.push(err && err.message ? err.message : 'Unexpected email transport error.');
+      const msg = err && err.message ? err.message : 'Unexpected email transport error.';
+      console.warn(`[EMAIL_PROVIDER_ERROR] reason=${msg}`);
+      errors.push(msg);
     }
   }
 

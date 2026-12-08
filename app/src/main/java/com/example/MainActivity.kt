@@ -40,6 +40,7 @@ import com.example.data.remote.LogoutRequest
 import com.example.localization.stringsFor
 import com.example.notifications.FcmTokenRegistrar
 import com.example.permissions.WeAppPermissions
+import com.example.security.GoogleAuthService
 import com.example.ui.MainViewModel
 import com.example.ui.UiState
 import com.example.ui.components.MainTab
@@ -226,6 +227,7 @@ fun WeAppRoot() {
             }
             ApiClient.setAuthToken(null)
             prefsStore.clearAuthSession()
+            GoogleAuthService.clearGoogleCredentialState(context)
         }
     }
 
