@@ -209,6 +209,11 @@ router.put('/me/email-verified', requireDatabase, requireAuth, async (req, res, 
       });
     }
 
+    const emailConflict = await User.exists({ userId: { $ne: req.userId }, email });
+    if (emailConflict) {
+      return res.status(409).json({ error: 'This email address is already linked to another WeApp account.' });
+    }
+
     const updated = await User.findOneAndUpdate(
       { userId: req.userId },
       { $set: { email, emailVerified: true, emailVerifiedAt: new Date() } },

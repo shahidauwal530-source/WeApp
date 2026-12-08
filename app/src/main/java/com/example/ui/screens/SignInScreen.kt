@@ -65,9 +65,11 @@ fun SignInScreen(
     initialRememberSession: Boolean = true,
     initialSignInHint: String = "",
     initialErrorMessage: String? = null,
+    initialInfoMessage: String? = null,
     onConsumeInitialError: () -> Unit = {},
+    onConsumeInitialInfo: () -> Unit = {},
     onToggleLanguage: (String) -> Unit,
-    onRememberSessionChanged: (Boolean, String) -> Unit = { _, _ -> },
+    onRememberSessionChanged: (Boolean, String?) -> Unit = { _, _ -> },
     onLoginSuccess: (token: String, user: PrivateUser, rememberSession: Boolean, signInHint: String) -> Unit,
     onNavigateToSignUp: (prefillEmailOrUser: String, prefillPhone: String, dialCountry: CountryInfo) -> Unit
 ) {
@@ -77,6 +79,7 @@ fun SignInScreen(
     var isSigningIn by remember { mutableStateOf(false) }
     var isGoogleSigningIn by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf(initialErrorMessage) }
+    var infoMessage by remember { mutableStateOf(initialInfoMessage) }
 
     LaunchedEffect(initialErrorMessage) {
         if (!initialErrorMessage.isNullOrBlank()) {
@@ -85,13 +88,34 @@ fun SignInScreen(
         }
     }
 
+    LaunchedEffect(initialInfoMessage) {
+        if (!initialInfoMessage.isNullOrBlank()) {
+            infoMessage = initialInfoMessage
+            onConsumeInitialInfo()
+        }
+    }
+
     val detectedCountry = remember { GlobalCountries.detectDeviceCountry() }
-    var signInIdentifier by remember(initialSignInHint) { mutableStateOf(initialSignInHint) }
+    var identifierEdited by remember { mutableStateOf(false) }
+    var signInIdentifier by remember { mutableStateOf(initialSignInHint) }
+    LaunchedEffect(initialSignInHint) {
+        if (!identifierEdited && signInIdentifier.isBlank() && initialSignInHint.isNotBlank()) {
+            signInIdentifier = initialSignInHint
+        }
+    }
+
     var signInDialCountry by remember { mutableStateOf(detectedCountry) }
     var signInPhoneDigits by remember { mutableStateOf("") }
     var signInPassword by remember { mutableStateOf("") }
     var signInPasswordVisible by remember { mutableStateOf(false) }
-    var rememberSession by remember(initialRememberSession) { mutableStateOf(initialRememberSession) }
+    var rememberEdited by remember { mutableStateOf(false) }
+    var rememberSession by remember { mutableStateOf(initialRememberSession) }
+    LaunchedEffect(initialRememberSession) {
+        if (!rememberEdited) {
+            rememberSession = initialRememberSession
+        }
+    }
+
     var usePhoneSignIn by remember { mutableStateOf(false) }
     var showSignInDialPicker by remember { mutableStateOf(false) }
     var showForgotPasswordDialog by remember { mutableStateOf(false) }
@@ -115,18 +139,23 @@ fun SignInScreen(
             }
             val cleanUser = id.removePrefix("@")
             val validEmail = android.util.Patterns.EMAIL_ADDRESS.matcher(id).matches()
-            val validUsername = cleanUser.length >= 3 && cleanUser.matches(Regex("^[a-zA-Z0-9_]+$"))
-            val validPhone = id.filter { it.isDigit() }.length >= 7 && !id.contains("@")
+            val validUsername = cleanUser.length in 3..30 && cleanUser.matches(Regex("^[a-zA-Z0-9_]+$"))
+            val looksLikePhone = !id.contains("@") && !id.any { it.isLetter() } && id.filter { it.isDigit() }.length >= 7
+            val validPhone = looksLikePhone &&
+                PhoneVerificationService.formatE164Phone(signInDialCountry.dialCode, id).isNotBlank()
             if (!validEmail && !validUsername && !validPhone) {
                 return "Enter a valid email, @username, or phone number."
             }
         } else {
-            val phone = signInPhoneDigits.filter { it.isDigit() }
-            if (phone.isEmpty()) {
+            val formattedPhone = PhoneVerificationService.formatE164Phone(
+                signInDialCountry.dialCode,
+                signInPhoneDigits
+            )
+            if (signInPhoneDigits.filter { it.isDigit() }.isEmpty()) {
                 return "Please enter your phone number."
             }
-            if (phone.length < 7) {
-                return "Enter a valid phone number (at least 7 digits)."
+            if (formattedPhone.isBlank()) {
+                return "Enter a valid phone number (7-15 digits)."
             }
         }
         if (signInPassword.isEmpty()) {
@@ -148,11 +177,23 @@ fun SignInScreen(
         scope.launch {
             isSigningIn = true
             errorMessage = null
+            infoMessage = null
             try {
-                val activeIdentifier = if (!usePhoneSignIn) signInIdentifier.trim() else ""
+                val rawIdentifier = signInIdentifier.trim()
+                val looksLikePhoneIdentifier = !usePhoneSignIn &&
+                    !rawIdentifier.contains("@") &&
+                    !rawIdentifier.any { it.isLetter() } &&
+                    rawIdentifier.filter { it.isDigit() }.length >= 7
+                val activeIdentifier = when {
+                    usePhoneSignIn -> ""
+                    looksLikePhoneIdentifier -> PhoneVerificationService.formatE164Phone(
+                        signInDialCountry.dialCode,
+                        rawIdentifier
+                    ).ifBlank { rawIdentifier }
+                    else -> rawIdentifier
+                }
                 val activePhone = if (usePhoneSignIn) {
                     PhoneVerificationService.formatE164Phone(signInDialCountry.dialCode, signInPhoneDigits)
-                        .ifBlank { "${signInDialCountry.dialCode}${signInPhoneDigits.filter { it.isDigit() }}" }
                 } else {
                     ""
                 }
@@ -302,8 +343,10 @@ fun SignInScreen(
                     OutlinedTextField(
                         value = signInIdentifier,
                         onValueChange = {
-                            signInIdentifier = it
+                            identifierEdited = true
+                            signInIdentifier = it.take(120)
                             errorMessage = null
+                            infoMessage = null
                         },
                         label = { Text("Email / Username / Phone") },
                         placeholder = { Text("you@example.com, @username, or +234...") },
@@ -360,8 +403,9 @@ fun SignInScreen(
                         OutlinedTextField(
                             value = signInPhoneDigits,
                             onValueChange = {
-                                signInPhoneDigits = it
+                                signInPhoneDigits = it.filter { ch -> ch.isDigit() || ch == ' ' || ch == '-' || ch == '+' }.take(20)
                                 errorMessage = null
+                                infoMessage = null
                             },
                             label = { Text("Phone Number") },
                             placeholder = { Text("801 234 5678") },
@@ -500,8 +544,10 @@ fun SignInScreen(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .clickable {
-                            rememberSession = !rememberSession
-                            onRememberSessionChanged(rememberSession, signInIdentifier)
+                            val next = !rememberSession
+                            rememberEdited = true
+                            rememberSession = next
+                            onRememberSessionChanged(next, null)
                         }
                         .padding(vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -509,8 +555,9 @@ fun SignInScreen(
                     Checkbox(
                         checked = rememberSession,
                         onCheckedChange = { checked ->
+                            rememberEdited = true
                             rememberSession = checked
-                            onRememberSessionChanged(checked, signInIdentifier)
+                            onRememberSessionChanged(checked, null)
                         },
                         colors = CheckboxDefaults.colors(
                             checkedColor = WePurple,
@@ -526,6 +573,35 @@ fun SignInScreen(
                         color = Color(0xFF1E293B),
                         fontWeight = FontWeight.Medium
                     )
+                }
+            }
+
+            if (infoMessage != null && errorMessage == null) {
+                Surface(
+                    color = WeEmerald.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, WeEmerald.copy(alpha = 0.4f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("auth_info_box")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.CheckCircleOutline,
+                            contentDescription = "Sign-in status",
+                            tint = WeEmerald
+                        )
+                        Text(
+                            text = infoMessage ?: "",
+                            color = Color(0xFF065F46),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                 }
             }
 
@@ -702,10 +778,12 @@ fun SignInScreen(
             onDismiss = { showForgotPasswordDialog = false },
             onResetComplete = { resetEmail ->
                 showForgotPasswordDialog = false
-                if (!usePhoneSignIn) {
-                    signInIdentifier = resetEmail
-                }
+                usePhoneSignIn = false
+                identifierEdited = true
+                signInIdentifier = resetEmail
+                signInPassword = ""
                 errorMessage = null
+                infoMessage = "Password reset successful. Sign in with your new password."
             }
         )
     }
@@ -902,11 +980,49 @@ internal fun ForgotPasswordResetDialog(
     var codeInput by remember { mutableStateOf("") }
     var newPassword by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
+    var showNewPassword by remember { mutableStateOf(false) }
+    var showConfirmPassword by remember { mutableStateOf(false) }
     var isSending by remember { mutableStateOf(false) }
     var isResetting by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
     val lightFieldColors = weAppLightAuthFieldColors()
+
+    fun submitReset() {
+        if (isResetting || !codeSent) return
+        val pwdErr = PasswordSecurity.validateNewPassword(newPassword, confirmPassword)
+        if (pwdErr != null) {
+            isError = true
+            message = pwdErr
+            return
+        }
+        if (codeInput.length != 6) {
+            isError = true
+            message = "Enter the 6-digit code sent to your email."
+            return
+        }
+        scope.launch {
+            isResetting = true
+            try {
+                ApiClient.service().forgotPasswordReset(
+                    ForgotPasswordResetRequest(
+                        email = emailInput.trim().lowercase(),
+                        code = codeInput.trim(),
+                        newPassword = newPassword,
+                        confirmPassword = confirmPassword
+                    )
+                )
+                onResetComplete(emailInput.trim())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                isError = true
+                message = ApiClient.parseErrorMessage(e, "Failed to reset password.")
+            } finally {
+                isResetting = false
+            }
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -918,10 +1034,21 @@ internal fun ForgotPasswordResetDialog(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = emailInput,
-                    onValueChange = { emailInput = it; message = null },
+                    onValueChange = {
+                        val trimmedNext = it.take(120)
+                        if (codeSent && trimmedNext.trim() != emailInput.trim()) {
+                            codeSent = false
+                            codeInput = ""
+                        }
+                        emailInput = trimmedNext
+                        message = null
+                    },
                     label = { Text("Account Email") },
                     singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Email,
+                        imeAction = ImeAction.Next
+                    ),
                     colors = lightFieldColors,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -929,13 +1056,19 @@ internal fun ForgotPasswordResetDialog(
                 WeAppOutlinedButton(
                     onClick = {
                         if (isSending) return@WeAppOutlinedButton
+                        val cleanEmail = emailInput.trim()
+                        if (!EmailVerificationService.isValidEmail(cleanEmail)) {
+                            isError = true
+                            message = "Please enter a valid email address."
+                            return@WeAppOutlinedButton
+                        }
                         scope.launch {
                             isSending = true
                             message = null
                             isError = false
                             when (
                                 val res = EmailVerificationService.sendVerification(
-                                    email = emailInput.trim(),
+                                    email = cleanEmail,
                                     language = currentLanguage,
                                     purpose = "reset_password"
                                 )
@@ -975,7 +1108,10 @@ internal fun ForgotPasswordResetDialog(
                         value = codeInput,
                         onValueChange = { codeInput = it.filter { ch -> ch.isDigit() }.take(6); message = null },
                         label = { Text("6-Digit Code") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction = ImeAction.Next
+                        ),
                         singleLine = true,
                         colors = lightFieldColors,
                         shape = RoundedCornerShape(12.dp),
@@ -985,8 +1121,20 @@ internal fun ForgotPasswordResetDialog(
                         value = newPassword,
                         onValueChange = { newPassword = it.take(128); message = null },
                         label = { Text("New Password") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        trailingIcon = {
+                            WeAppIconButton(onClick = { showNewPassword = !showNewPassword }) {
+                                Icon(
+                                    imageVector = if (showNewPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = if (showNewPassword) "Hide password" else "Show password",
+                                    tint = Color(0xFF64748B)
+                                )
+                            }
+                        },
+                        visualTransformation = if (showNewPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Next
+                        ),
                         singleLine = true,
                         colors = lightFieldColors,
                         shape = RoundedCornerShape(12.dp),
@@ -996,8 +1144,23 @@ internal fun ForgotPasswordResetDialog(
                         value = confirmPassword,
                         onValueChange = { confirmPassword = it.take(128); message = null },
                         label = { Text("Confirm Password") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        trailingIcon = {
+                            WeAppIconButton(onClick = { showConfirmPassword = !showConfirmPassword }) {
+                                Icon(
+                                    imageVector = if (showConfirmPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = if (showConfirmPassword) "Hide password" else "Show password",
+                                    tint = Color(0xFF64748B)
+                                )
+                            }
+                        },
+                        visualTransformation = if (showConfirmPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                            onDone = { submitReset() }
+                        ),
                         singleLine = true,
                         colors = lightFieldColors,
                         shape = RoundedCornerShape(12.dp),
@@ -1017,41 +1180,7 @@ internal fun ForgotPasswordResetDialog(
         confirmButton = {
             if (codeSent) {
                 WeAppButton(
-                    onClick = {
-                        if (isResetting) return@WeAppButton
-                        val pwdErr = PasswordSecurity.validateNewPassword(newPassword, confirmPassword)
-                        if (pwdErr != null) {
-                            isError = true
-                            message = pwdErr
-                            return@WeAppButton
-                        }
-                        if (codeInput.length != 6) {
-                            isError = true
-                            message = "Enter the 6-digit code sent to your email."
-                            return@WeAppButton
-                        }
-                        scope.launch {
-                            isResetting = true
-                            try {
-                                ApiClient.service().forgotPasswordReset(
-                                    ForgotPasswordResetRequest(
-                                        email = emailInput.trim().lowercase(),
-                                        code = codeInput.trim(),
-                                        newPassword = newPassword,
-                                        confirmPassword = confirmPassword
-                                    )
-                                )
-                                onResetComplete(emailInput.trim())
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                isError = true
-                                message = ApiClient.parseErrorMessage(e, "Failed to reset password.")
-                            } finally {
-                                isResetting = false
-                            }
-                        }
-                    },
+                    onClick = ::submitReset,
                     enabled = !isResetting,
                     isLoading = isResetting,
                     autoTapLoading = false

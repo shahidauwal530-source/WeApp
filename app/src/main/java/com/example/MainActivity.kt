@@ -54,6 +54,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import retrofit2.HttpException
 
 private enum class AuthRoute {
@@ -146,8 +147,10 @@ fun WeAppRoot() {
     var sessionUnlocked by remember { mutableStateOf(true) }
     var requireLockCheckOnLoad by remember { mutableStateOf(false) }
     var signInErrorMessage by remember { mutableStateOf<String?>(null) }
+    var signInInfoMessage by remember { mutableStateOf<String?>(null) }
     var authRoute by remember { mutableStateOf(AuthRoute.SIGN_IN) }
     var pendingVerifySession by remember { mutableStateOf<PendingVerifySession?>(null) }
+    var isCancelingPendingVerify by remember { mutableStateOf(false) }
     var signUpPrefillEmailOrUser by remember { mutableStateOf("") }
     var signUpPrefillDisplayName by remember { mutableStateOf("") }
     var signUpPrefillPhone by remember { mutableStateOf("") }
@@ -195,14 +198,16 @@ fun WeAppRoot() {
         }
     }
 
-    fun handleSignOut(errorMessage: String? = null) {
+    fun handleSignOut(errorMessage: String? = null, infoMessage: String? = null) {
         val hadSession = activeSession != null
         activeSession = null
         requireLockCheckOnLoad = false
         sessionUnlocked = true
         signInErrorMessage = errorMessage
+        signInInfoMessage = infoMessage
         authRoute = AuthRoute.SIGN_IN
         pendingVerifySession = null
+        isCancelingPendingVerify = false
         signUpPrefillEmailOrUser = ""
         signUpPrefillDisplayName = ""
         signUpPrefillPhone = ""
@@ -289,7 +294,9 @@ fun WeAppRoot() {
                                 initialRememberSession = localPrefs.rememberSession,
                                 initialSignInHint = localPrefs.lastSignedInHint,
                                 initialErrorMessage = signInErrorMessage,
+                                initialInfoMessage = signInInfoMessage,
                                 onConsumeInitialError = { signInErrorMessage = null },
+                                onConsumeInitialInfo = { signInInfoMessage = null },
                                 onToggleLanguage = { lang -> scope.launch { prefsStore.setLanguage(lang) } },
                                 onRememberSessionChanged = { rememberMe, hint ->
                                     scope.launch { prefsStore.setRememberSession(rememberMe, hint) }
@@ -302,12 +309,14 @@ fun WeAppRoot() {
                                         prefsStore.saveAccountSnapshot(user)
                                     }
                                     signInErrorMessage = null
+                                    signInInfoMessage = null
                                     requireLockCheckOnLoad = false
                                     sessionUnlocked = true
                                     activeSession = ActiveSession(userId = user.userId, initialUser = user)
                                 },
                                 onNavigateToSignUp = { prefillId, prefillPhone, dialCountry ->
                                     signInErrorMessage = null
+                                    signInInfoMessage = null
                                     signUpPrefillEmailOrUser = prefillId
                                     signUpPrefillDisplayName = ""
                                     signUpPrefillPhone = prefillPhone
@@ -334,7 +343,10 @@ fun WeAppRoot() {
                                         authRoute = AuthRoute.VERIFY_ACCOUNT
                                     } else {
                                         scope.launch {
-                                            prefsStore.setRememberSession(true, user.email)
+                                            prefsStore.setRememberSession(
+                                                true,
+                                                user.email.ifBlank { user.phone.ifBlank { user.username } }
+                                            )
                                             prefsStore.saveAuthSession(token, user.userId)
                                             prefsStore.saveAccountSnapshot(user)
                                         }
@@ -357,6 +369,7 @@ fun WeAppRoot() {
                                     VerifyAccountScreen(
                                         user = pending.user,
                                         currentLanguage = localPrefs.language,
+                                        isCancelingContact = isCancelingPendingVerify,
                                         onVerifiedSuccess = { verifiedUser ->
                                             val activeToken = ApiClient.getAuthToken()
                                                 ?.takeIf { it.isNotBlank() }
@@ -372,6 +385,7 @@ fun WeAppRoot() {
                                             }
                                             pendingVerifySession = null
                                             signInErrorMessage = null
+                                            signInInfoMessage = null
                                             requireLockCheckOnLoad = false
                                             sessionUnlocked = true
                                             activeSession = ActiveSession(
@@ -380,6 +394,7 @@ fun WeAppRoot() {
                                             )
                                         },
                                         onChangeContact = {
+                                            if (isCancelingPendingVerify) return@VerifyAccountScreen
                                             val matchedCountry = GlobalCountries.byCode(pending.user.countryCode)
                                             val dial = matchedCountry.dialCode
                                             val strippedPhone = if (pending.user.phone.startsWith(dial)) {
@@ -387,16 +402,29 @@ fun WeAppRoot() {
                                             } else {
                                                 pending.user.phone
                                             }
-                                            signUpPrefillEmailOrUser = pending.user.email
-                                            signUpPrefillDisplayName = pending.user.displayName
-                                            signUpPrefillPhone = strippedPhone
-                                            signUpPrefillDialCountry = matchedCountry
-                                            pendingVerifySession = null
-                                            authRoute = AuthRoute.SIGN_UP
+                                            val tokenToDelete = ApiClient.getAuthToken()
+                                                ?.takeIf { it.isNotBlank() }
+                                                ?: pending.token
                                             scope.launch {
-                                                runCatching { ApiClient.service().deleteAccount() }
-                                                if (activeSession == null && pendingVerifySession == null) {
-                                                    ApiClient.setAuthToken(null)
+                                                isCancelingPendingVerify = true
+                                                try {
+                                                    withTimeoutOrNull(6_000L) {
+                                                        withContext(Dispatchers.IO) {
+                                                            ApiClient.setAuthToken(tokenToDelete)
+                                                            runCatching { ApiClient.service().deleteAccount() }
+                                                        }
+                                                    }
+                                                } finally {
+                                                    if (ApiClient.getAuthToken() == tokenToDelete) {
+                                                        ApiClient.setAuthToken(null)
+                                                    }
+                                                    signUpPrefillEmailOrUser = pending.user.email
+                                                    signUpPrefillDisplayName = pending.user.displayName
+                                                    signUpPrefillPhone = strippedPhone
+                                                    signUpPrefillDialCountry = matchedCountry
+                                                    pendingVerifySession = null
+                                                    isCancelingPendingVerify = false
+                                                    authRoute = AuthRoute.SIGN_UP
                                                 }
                                             }
                                         }
@@ -422,7 +450,12 @@ fun WeAppRoot() {
                                 localPrefs = localPrefs,
                                 prefsStore = prefsStore,
                                 isOnWifi = isOnWifi,
-                                onSignOut = { handleSignOut() }
+                                onSignOut = { handleSignOut() },
+                                onPasswordResetSignOut = {
+                                    handleSignOut(
+                                        infoMessage = "Password reset successful. Sign in with your new password."
+                                    )
+                                }
                             )
                         }
                     }
@@ -443,7 +476,8 @@ private fun AuthenticatedWeApp(
     localPrefs: LocalAppPrefs,
     prefsStore: UserPreferencesDataStore,
     isOnWifi: Boolean,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    onPasswordResetSignOut: () -> Unit = onSignOut
 ) {
     val repositoryScope = rememberCoroutineScope()
     val viewModel: MainViewModel = viewModel(
@@ -553,7 +587,8 @@ private fun AuthenticatedWeApp(
                         currentLanguage = localPrefs.language,
                         onVerifyPassword = { pwd -> viewModel.verifyPassword(pwd) },
                         onUnlocked = onUnlockSession,
-                        onSignOut = onSignOut
+                        onSignOut = onSignOut,
+                        onPasswordResetSignOut = onPasswordResetSignOut
                     )
                 } else {
                     LaunchedEffect(profile.userId) {

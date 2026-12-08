@@ -82,19 +82,20 @@ object PhoneVerificationService {
     }
 
     fun formatE164Phone(dialCode: String, rawPhoneDigits: String): String {
-        val cleanDial = dialCode.filter { it.isDigit() }
+        val cleanDial = dialCode.filter { it.isDigit() }.trimStart('0')
         val cleanRaw = rawPhoneDigits.trim()
         if (cleanRaw.startsWith("+")) {
-            val digits = cleanRaw.filter { it.isDigit() }
-            return if (digits.length >= 7) "+$digits" else ""
+            val digits = cleanRaw.filter { it.isDigit() }.trimStart('0')
+            return if (digits.length in 7..15) "+$digits" else ""
         }
         val digitsOnly = cleanRaw.filter { it.isDigit() }.trimStart('0')
         if (digitsOnly.length < 7 || cleanDial.isEmpty()) return ""
-        return if (digitsOnly.startsWith(cleanDial) && digitsOnly.length >= cleanDial.length + 7) {
-            "+$digitsOnly"
+        val combined = if (digitsOnly.startsWith(cleanDial) && digitsOnly.length >= cleanDial.length + 7) {
+            digitsOnly
         } else {
-            "+$cleanDial$digitsOnly"
+            "$cleanDial$digitsOnly"
         }
+        return if (combined.length in 7..15 && !combined.startsWith("0")) "+$combined" else ""
     }
 
     fun maskPhoneNumber(e164Phone: String): String {

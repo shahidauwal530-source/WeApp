@@ -95,16 +95,19 @@ fun SignUpScreen(
         val n = signUpDisplayName.trim()
         val u = signUpUsername.trim().lowercase().removePrefix("@")
         val e = signUpEmail.trim()
-        val digits = signUpPhoneDigits.filter { it.isDigit() }
+        val formattedPhone = PhoneVerificationService.formatE164Phone(
+            signUpDialCountry.dialCode,
+            signUpPhoneDigits
+        )
         val passwordErr = PasswordSecurity.validateNewPassword(signUpPassword, signUpConfirmPassword)
         return when {
             n.isEmpty() -> "Full name is required."
-            u.length < 3 || !u.matches(Regex("^[a-z0-9_]+$")) ->
-                "Username must be at least 3 characters (letters, numbers, underscores)."
+            u.length !in 3..30 || !u.matches(Regex("^[a-z0-9_]+$")) ->
+                "Username must be 3-30 characters (letters, numbers, underscores)."
             !android.util.Patterns.EMAIL_ADDRESS.matcher(e).matches() ->
                 "Please enter a valid email address."
-            digits.length < 7 ->
-                "Please enter a valid phone number (at least 7 digits)."
+            formattedPhone.isBlank() ->
+                "Please enter a valid phone number (7-15 digits)."
             passwordErr != null -> passwordErr
             !signUpAcceptedTerms ->
                 "Please agree to Terms & Privacy Policy to continue."
@@ -127,9 +130,7 @@ fun SignUpScreen(
                 val e164Phone = PhoneVerificationService.formatE164Phone(
                     signUpDialCountry.dialCode,
                     signUpPhoneDigits
-                ).ifBlank {
-                    "${signUpDialCountry.dialCode}${signUpPhoneDigits.filter { it.isDigit() }}"
-                }
+                )
                 val response = ApiClient.service().register(
                     RegisterRequest(
                         username = cleanUser,
@@ -263,7 +264,7 @@ fun SignUpScreen(
             ) {
                 OutlinedTextField(
                     value = signUpDisplayName,
-                    onValueChange = { signUpDisplayName = it; errorMessage = null },
+                    onValueChange = { signUpDisplayName = it.take(50); errorMessage = null },
                     label = { Text("Full Name") },
                     placeholder = { Text("e.g. Amina Bello") },
                     leadingIcon = { Icon(Icons.Filled.PersonOutline, contentDescription = null) },
@@ -277,10 +278,10 @@ fun SignUpScreen(
                 )
 
                 val cleanUser = signUpUsername.trim().lowercase().removePrefix("@")
-                val validUserFormat = cleanUser.length >= 3 && cleanUser.matches(Regex("^[a-z0-9_]+$"))
+                val validUserFormat = cleanUser.length in 3..30 && cleanUser.matches(Regex("^[a-z0-9_]+$"))
                 OutlinedTextField(
                     value = signUpUsername,
-                    onValueChange = { signUpUsername = it; errorMessage = null },
+                    onValueChange = { signUpUsername = it.take(31); errorMessage = null },
                     label = { Text("Username") },
                     placeholder = { Text("amina_bello") },
                     leadingIcon = { Icon(Icons.Filled.AlternateEmail, contentDescription = null) },
@@ -288,9 +289,9 @@ fun SignUpScreen(
                         {
                             Text(
                                 text = if (!validUserFormat) {
-                                    "Use 3+ letters, numbers, or underscores only"
+                                    "Use 3-30 letters, numbers, or underscores only"
                                 } else {
-                                    "@$cleanUser available format"
+                                    "@$cleanUser valid username"
                                 },
                                 color = if (!validUserFormat) WeRose else WeEmerald
                             )
@@ -307,7 +308,7 @@ fun SignUpScreen(
 
                 OutlinedTextField(
                     value = signUpEmail,
-                    onValueChange = { signUpEmail = it; errorMessage = null },
+                    onValueChange = { signUpEmail = it.take(120); errorMessage = null },
                     label = { Text("Email") },
                     placeholder = { Text("you@example.com") },
                     leadingIcon = { Icon(Icons.Filled.Email, contentDescription = null) },
@@ -362,7 +363,10 @@ fun SignUpScreen(
                     }
                     OutlinedTextField(
                         value = signUpPhoneDigits,
-                        onValueChange = { signUpPhoneDigits = it; errorMessage = null },
+                        onValueChange = {
+                            signUpPhoneDigits = it.filter { ch -> ch.isDigit() || ch == ' ' || ch == '-' || ch == '+' }.take(20)
+                            errorMessage = null
+                        },
                         label = { Text("Phone Number") },
                         placeholder = { Text("801 234 5678") },
                         leadingIcon = { Icon(Icons.Filled.Phone, contentDescription = null) },

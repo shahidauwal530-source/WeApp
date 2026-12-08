@@ -600,7 +600,8 @@ fun PasswordUnlockGate(
     currentLanguage: String = "en",
     onVerifyPassword: suspend (String) -> Result<Unit>,
     onUnlocked: () -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    onPasswordResetSignOut: () -> Unit = onSignOut
 ) {
     val scope = rememberCoroutineScope()
 
@@ -749,7 +750,7 @@ fun PasswordUnlockGate(
             onResetComplete = {
                 showForgotDialog = false
                 passwordInput = ""
-                onUnlocked()
+                onPasswordResetSignOut()
             }
         )
     }

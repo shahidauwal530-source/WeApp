@@ -60,9 +60,22 @@ function maskEmail(email) {
 
 function normalizePhone(rawPhone) {
   const trimmed = cleanString(rawPhone, 25);
-  const digits = trimmed.replace(/\D/g, '');
+  const digits = trimmed.replace(/\D/g, '').replace(/^0+/, '');
   if (digits.length < 7 || digits.length > 15) return '';
   return `+${digits}`;
+}
+
+function buildPhoneCandidates(rawPhone) {
+  const trimmed = cleanString(rawPhone, 25);
+  const digits = trimmed.replace(/\D/g, '');
+  if (digits.length < 7 || digits.length > 15) return [];
+  const stripped = digits.replace(/^0+/, '');
+  const out = new Set([`+${digits}`, digits]);
+  if (stripped.length >= 7) {
+    out.add(`+${stripped}`);
+    out.add(stripped);
+  }
+  return Array.from(out);
 }
 
 async function generateUniqueUsername(seed) {
@@ -269,7 +282,7 @@ router.post('/register', requireDatabase, authLimiter, async (req, res, next) =>
     if (!EMAIL_REGEX.test(email)) {
       return res.status(400).json({ error: 'Please enter a valid email address.' });
     }
-    if (phone.length < 8) {
+    if (!E164_PHONE_REGEX.test(phone)) {
       return res.status(400).json({ error: 'Please enter a valid international phone number.' });
     }
     if (!isValidStrongPassword(password)) {
@@ -392,21 +405,21 @@ router.post('/login', requireDatabase, authLimiter, async (req, res, next) => {
 
     let query = null;
     if (phone) {
-      const normalized = normalizePhone(phone);
-      const digitsOnly = normalized.replace(/\D/g, '');
-      const lastDigits = digitsOnly.slice(-7);
-      query = lastDigits.length >= 7
-        ? { phone: { $in: [normalized, digitsOnly] } }
-        : { phone: normalized };
+      const candidates = buildPhoneCandidates(phone);
+      if (candidates.length === 0) {
+        return res.status(400).json({ error: 'Please enter a valid phone number.' });
+      }
+      query = { phone: { $in: candidates } };
     } else if (identifier) {
       const lower = identifier.toLowerCase();
       const looksLikePhone =
         (identifier.startsWith('+') && identifier.replace(/\D/g, '').length >= 7) ||
         (!identifier.includes('@') && !/[a-zA-Z]/.test(identifier) && identifier.replace(/\D/g, '').length >= 7);
       if (looksLikePhone) {
-        const normalized = normalizePhone(identifier);
-        const digitsOnly = normalized.replace(/\D/g, '');
-        query = { phone: { $in: [normalized, digitsOnly] } };
+        const candidates = buildPhoneCandidates(identifier);
+        query = candidates.length > 0
+          ? { $or: [{ phone: { $in: candidates } }, { username: lower.replace(/^@/, '') }] }
+          : { username: lower.replace(/^@/, '') };
       } else if (lower.includes('@') && !lower.startsWith('@')) {
         query = { email: lower };
       } else {
@@ -439,7 +452,19 @@ router.post('/login', requireDatabase, authLimiter, async (req, res, next) => {
       return res.status(429).json({ error: 'Too many attempts, try again later' });
     }
 
-    const valid = user.passwordHash ? await bcrypt.compare(password, user.passwordHash) : false;
+    if (!user.passwordHash) {
+      await logSecurityEvent({
+        userId: user.userId,
+        action: 'LOGIN_NO_PASSWORD_METHOD',
+        severity: 'info',
+        req
+      });
+      return res.status(400).json({
+        error: 'This account uses Google or Phone OTP sign-in (no password set). Continue with Google/Phone or use Forgot Password to create a password.'
+      });
+    }
+
+    const valid = await bcrypt.compare(password, user.passwordHash);
     if (!valid) {
       const expiredLockWindow = user.loginLockedUntil && user.loginLockedUntil.getTime() <= Date.now();
       const currentFails = expiredLockWindow ? 0 : Number(user.failedLoginAttempts || 0);
@@ -846,6 +871,8 @@ router.post('/google', requireDatabase, authLimiter, async (req, res, next) => {
         user.accountStatus = 'active';
         changed = true;
       }
+      user.failedLoginAttempts = 0;
+      user.loginLockedUntil = null;
       user.lastIp = clientIp;
       user.lastDeviceKey = deviceKey;
       changed = true;
@@ -1014,6 +1041,8 @@ router.post('/verify-phone-otp', requireDatabase, authLimiter, async (req, res, 
     } else {
       user.phone = phone;
       user.phoneVerified = true;
+      user.failedLoginAttempts = 0;
+      user.loginLockedUntil = null;
       if (user.accountStatus === 'deactivated') {
         user.accountStatus = 'active';
       }
@@ -1167,10 +1196,13 @@ router.post('/verify-email-otp', requireDatabase, authLimiter, async (req, res, 
         if (verifiedUid && !revoked) {
           const authUser = await User.findOne({ userId: verifiedUid }).select('tokenVersion').lean();
           if (authUser && Number(decoded.tv || 0) === Number(authUser.tokenVersion || 0)) {
-            await User.updateOne(
-              { userId: verifiedUid },
-              { $set: { email, emailVerified: true, emailVerifiedAt: new Date() } }
-            );
+            const emailTaken = await User.exists({ userId: { $ne: verifiedUid }, email });
+            if (!emailTaken) {
+              await User.updateOne(
+                { userId: verifiedUid },
+                { $set: { email, emailVerified: true, emailVerifiedAt: new Date() } }
+              );
+            }
           }
         }
       } catch (_) {

@@ -70,10 +70,11 @@ fun VerifyAccountScreen(
     user: PrivateUser,
     currentLanguage: String,
     initialMethod: VerifyContactMethod = if (user.email.isNotBlank()) VerifyContactMethod.EMAIL else VerifyContactMethod.PHONE,
+    isCancelingContact: Boolean = false,
     onVerifiedSuccess: (PrivateUser) -> Unit,
     onChangeContact: () -> Unit
 ) {
-    BackHandler(onBack = onChangeContact)
+    BackHandler(enabled = !isCancelingContact, onBack = onChangeContact)
 
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -89,7 +90,7 @@ fun VerifyAccountScreen(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
 
-    var countdownSeconds by remember { mutableIntStateOf(60) }
+    var countdownSeconds by remember { mutableIntStateOf(0) }
     var timerGeneration by remember { mutableIntStateOf(0) }
 
     var firebaseVerificationId by remember { mutableStateOf("") }
@@ -141,16 +142,23 @@ fun VerifyAccountScreen(
                             onVerifiedSuccess(user.copy(emailVerified = true))
                         }
                         is EmailSendResult.Error -> {
-                            if (res.cooldownRemainingSeconds > 0) {
-                                countdownSeconds = res.cooldownRemainingSeconds
+                            countdownSeconds = res.cooldownRemainingSeconds.coerceAtLeast(0)
+                            if (countdownSeconds > 0) {
+                                timerGeneration++
                             }
                             errorMessage = res.message
                         }
                     }
                 }
                 VerifyContactMethod.PHONE -> {
+                    if (user.phone.isBlank()) {
+                        countdownSeconds = 0
+                        errorMessage = "No phone number found on this account."
+                        return
+                    }
                     val activity = context.findActivity()
                     if (activity == null) {
+                        countdownSeconds = 0
                         errorMessage = "Unable to access SMS verification in this window."
                         return
                     }
@@ -176,6 +184,7 @@ fun VerifyAccountScreen(
                             onVerifiedSuccess(res.user)
                         }
                         is FirebaseSmsSendResult.Error -> {
+                            countdownSeconds = 0
                             errorMessage = res.message
                         }
                     }
@@ -282,6 +291,9 @@ fun VerifyAccountScreen(
             ) {
                 WeAppIconButton(
                     onClick = onChangeContact,
+                    enabled = !isCancelingContact && !isVerifying,
+                    isLoading = isCancelingContact,
+                    autoTapLoading = false,
                     spinnerColor = WePurple,
                     modifier = Modifier
                         .size(48.dp)
@@ -652,7 +664,8 @@ fun VerifyAccountScreen(
                 // Wrong email? Change Email / Wrong phone? Change Phone
                 WeAppTextButton(
                     onClick = onChangeContact,
-                    enabled = !isVerifying,
+                    enabled = !isVerifying && !isCancelingContact,
+                    isLoading = isCancelingContact,
                     autoTapLoading = false,
                     modifier = Modifier
                         .fillMaxWidth()
