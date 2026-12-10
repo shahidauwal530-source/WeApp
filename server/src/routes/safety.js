@@ -1,11 +1,15 @@
 const express = require('express');
-const { User, SafetyListEntry, ContentReport, UserNotification, serializeEntity } = require('../models');
+const { User, SafetyListEntry, ContentReport, UserNotification, UserFollow, serializeEntity } = require('../models');
 const { requireDatabase } = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
 const { cleanString, rejectSuspiciousPayload } = require('../middleware/sanitize');
 const { logSecurityEvent } = require('../utils/securityAudit');
 
 const router = express.Router();
+
+function getCallerNotificationIds(req) {
+  return Array.from(new Set([req.userId, req.user?.firebaseUid].filter(Boolean)));
+}
 
 // GET /api/safety/list
 router.get('/list', requireDatabase, requireAuth, async (req, res, next) => {
@@ -35,6 +39,34 @@ router.put('/list/:targetUserId', requireDatabase, requireAuth, async (req, res,
       { $set: { targetName, listType } },
       { upsert: true }
     );
+
+    if (listType === 'blocked') {
+      await Promise.all([
+        User.updateOne(
+          { userId: req.userId },
+          {
+            $addToSet: { blockedUsers: targetUserId },
+            $pull: { mutedUsers: targetUserId, following: targetUserId, followers: targetUserId }
+          }
+        ),
+        User.updateOne(
+          { $or: [{ userId: targetUserId }, { firebaseUid: targetUserId }] },
+          { $pull: { following: req.userId, followers: req.userId } }
+        ),
+        UserFollow.deleteMany({
+          $or: [
+            { userId: req.userId, targetUserId },
+            { userId: targetUserId, targetUserId: req.userId }
+          ]
+        })
+      ]);
+    } else if (listType === 'muted') {
+      await User.updateOne(
+        { userId: req.userId },
+        { $addToSet: { mutedUsers: targetUserId } }
+      );
+    }
+
     await logSecurityEvent({
       userId: req.userId,
       action: `SAFETY_${listType.toUpperCase()}`,
@@ -52,7 +84,13 @@ router.put('/list/:targetUserId', requireDatabase, requireAuth, async (req, res,
 router.delete('/list/:targetUserId', requireDatabase, requireAuth, async (req, res, next) => {
   try {
     const targetUserId = cleanString(req.params.targetUserId, 64);
-    await SafetyListEntry.deleteOne({ userId: req.userId, targetUserId });
+    await Promise.all([
+      SafetyListEntry.deleteOne({ userId: req.userId, targetUserId }),
+      User.updateOne(
+        { userId: req.userId },
+        { $pull: { blockedUsers: targetUserId, mutedUsers: targetUserId } }
+      )
+    ]);
     return res.json({ ok: true });
   } catch (err) {
     return next(err);
@@ -87,7 +125,10 @@ router.post('/reports', requireDatabase, requireAuth, async (req, res, next) => 
 // GET /api/safety/notifications
 router.get('/notifications', requireDatabase, requireAuth, async (req, res, next) => {
   try {
-    const docs = await UserNotification.find({ userId: req.userId })
+    const ids = getCallerNotificationIds(req);
+    const docs = await UserNotification.find({
+      $or: [{ userId: { $in: ids } }, { receiverUid: { $in: ids } }]
+    })
       .sort({ createdAt: -1 })
       .limit(40)
       .lean();
@@ -100,7 +141,16 @@ router.get('/notifications', requireDatabase, requireAuth, async (req, res, next
 // POST /api/safety/notifications/read-all
 router.post('/notifications/read-all', requireDatabase, requireAuth, async (req, res, next) => {
   try {
-    await UserNotification.updateMany({ userId: req.userId, readFlag: false }, { $set: { readFlag: true } });
+    const ids = getCallerNotificationIds(req);
+    await UserNotification.updateMany(
+      {
+        $and: [
+          { $or: [{ userId: { $in: ids } }, { receiverUid: { $in: ids } }] },
+          { $or: [{ readFlag: false }, { isRead: false }] }
+        ]
+      },
+      { $set: { readFlag: true, isRead: true } }
+    );
     return res.json({ ok: true });
   } catch (err) {
     return next(err);
@@ -112,7 +162,11 @@ router.put('/push-token', requireDatabase, requireAuth, async (req, res, next) =
   try {
     const fcmToken = cleanString(req.body.fcmToken, 512);
     if (!fcmToken) return res.status(400).json({ error: 'FCM token is required.' });
-    await User.updateOne({ userId: req.userId }, { $set: { fcmToken } });
+    const ids = getCallerNotificationIds(req);
+    await User.updateOne(
+      { $or: [{ userId: { $in: ids } }, { firebaseUid: { $in: ids } }] },
+      { $set: { fcmToken } }
+    );
     return res.json({ ok: true });
   } catch (err) {
     return next(err);

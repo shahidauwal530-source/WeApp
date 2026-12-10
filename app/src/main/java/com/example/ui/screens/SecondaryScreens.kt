@@ -53,7 +53,8 @@ fun WalletScreen(
         val created = currentUser.createdAt ?: System.currentTimeMillis()
         ((System.currentTimeMillis() - created).coerceAtLeast(0L)) / 3_600_000L
     }
-    val canWithdraw = currentUser.coins >= 1000L && currentUser.emailVerified && accountAgeHours >= 24L
+    val isContactVerified = currentUser.emailVerified || currentUser.phoneVerified
+    val canWithdraw = currentUser.coins >= 1000L && isContactVerified && accountAgeHours >= 24L
     val userCountry = remember(currentUser.countryCode) { GlobalCountries.byCode(currentUser.countryCode) }
     val balanceLocal = remember(currentUser.coins, userCountry) {
         GlobalFormatters.formatCoinsValue(currentUser.coins, userCountry)
@@ -151,9 +152,9 @@ fun WalletScreen(
                             color = if (currentUser.coins >= 1000L) WeEmerald else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = if (currentUser.emailVerified) "✓ Email verified" else "• Verify your email address in Settings",
+                            text = if (isContactVerified) "✓ Account verified (Email / Phone)" else "• Verify your email or phone in Settings",
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (currentUser.emailVerified) WeEmerald else WeRose
+                            color = if (isContactVerified) WeEmerald else WeRose
                         )
                         Text(
                             text = if (accountAgeHours >= 24L) "✓ Account age >= 24 hours (${accountAgeHours}h)" else "• Account must be 24h+ old (${accountAgeHours}h/24h)",
@@ -271,7 +272,7 @@ fun WalletScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (!canWithdraw) {
                         Text(
-                            text = "Note: Server requires >= 1,000 WeCoins, verified email, and 24h+ account age.",
+                            text = "Note: Server requires >= 1,000 WeCoins, verified email or phone, and 24h+ account age.",
                             style = MaterialTheme.typography.bodySmall,
                             color = WeRose
                         )

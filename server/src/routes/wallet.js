@@ -479,7 +479,7 @@ router.post('/withdraw', requireDatabase, requireAuth, requireEmailVerified, wit
     const updatedUser = await User.findOneAndUpdate(
       {
         userId: uid,
-        emailVerified: true,
+        $or: [{ emailVerified: true }, { phoneVerified: true }],
         coins: { $gte: amountCoins }
       },
       {

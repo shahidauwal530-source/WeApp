@@ -294,8 +294,8 @@ data class LocalAppPrefs(
     val autoPlayVideos: Boolean = true,
     val showFewerAds: Boolean = false,
     val fcmToken: String = "",
-    val cloudinaryCloudName: String = "",
-    val cloudinaryUploadPreset: String = "",
+    val cloudinaryCloudName: String = "tocubx11",
+    val cloudinaryUploadPreset: String = "weapp_preset",
     val savedAccounts: List<SavedAccountRecord> = emptyList()
 )
 
@@ -348,8 +348,8 @@ class UserPreferencesDataStore(context: Context) {
                 autoPlayVideos = prefs[Keys.AUTO_PLAY] ?: true,
                 showFewerAds = prefs[Keys.FEWER_ADS] ?: false,
                 fcmToken = prefs[Keys.FCM_TOKEN] ?: "",
-                cloudinaryCloudName = prefs[Keys.CLOUDINARY_CLOUD] ?: "",
-                cloudinaryUploadPreset = prefs[Keys.CLOUDINARY_PRESET] ?: "",
+                cloudinaryCloudName = (prefs[Keys.CLOUDINARY_CLOUD] ?: "").ifBlank { "tocubx11" },
+                cloudinaryUploadPreset = (prefs[Keys.CLOUDINARY_PRESET] ?: "").ifBlank { "weapp_preset" },
                 savedAccounts = SavedAccountRecord.decodeList(prefs[Keys.SAVED_ACCOUNTS_JSON].orEmpty())
             )
         }

@@ -95,8 +95,8 @@ fun EditProfileScreen(
     var photoUrl by remember(currentUser.userId) { mutableStateOf(currentUser.photoUrl) }
     var coverPhotoUrl by remember(currentUser.userId) { mutableStateOf(currentUser.coverPhotoUrl) }
 
-    var cloudNameInput by remember(cloudinaryCloudName) { mutableStateOf(cloudinaryCloudName) }
-    var uploadPresetInput by remember(cloudinaryUploadPreset) { mutableStateOf(cloudinaryUploadPreset) }
+    var cloudNameInput by remember(cloudinaryCloudName) { mutableStateOf(cloudinaryCloudName.ifBlank { "tocubx11" }) }
+    var uploadPresetInput by remember(cloudinaryUploadPreset) { mutableStateOf(cloudinaryUploadPreset.ifBlank { "weapp_preset" }) }
     var uploadingMedia by remember { mutableStateOf(false) }
     var showCountryPicker by remember { mutableStateOf(false) }
     var showStatePicker by remember { mutableStateOf(false) }
@@ -105,9 +105,9 @@ fun EditProfileScreen(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            val effectiveCloud = cloudNameInput.trim()
-            val effectivePreset = uploadPresetInput.trim().ifBlank { "weapp_upload" }
-            onSaveCloudinaryConfig(effectiveCloud, uploadPresetInput.trim())
+            val effectiveCloud = cloudNameInput.trim().ifBlank { "tocubx11" }
+            val effectivePreset = uploadPresetInput.trim().ifBlank { "weapp_preset" }
+            onSaveCloudinaryConfig(effectiveCloud, effectivePreset)
             if (effectiveCloud.isNotBlank()) {
                 uploadingMedia = true
                 scope.launch {
@@ -143,9 +143,9 @@ fun EditProfileScreen(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            val effectiveCloud = cloudNameInput.trim()
-            val effectivePreset = uploadPresetInput.trim().ifBlank { "weapp_upload" }
-            onSaveCloudinaryConfig(effectiveCloud, uploadPresetInput.trim())
+            val effectiveCloud = cloudNameInput.trim().ifBlank { "tocubx11" }
+            val effectivePreset = uploadPresetInput.trim().ifBlank { "weapp_preset" }
+            onSaveCloudinaryConfig(effectiveCloud, effectivePreset)
             if (effectiveCloud.isNotBlank()) {
                 uploadingMedia = true
                 scope.launch {
@@ -252,7 +252,7 @@ fun EditProfileScreen(
                         value = uploadPresetInput,
                         onValueChange = { uploadPresetInput = it },
                         label = { Text("Cloudinary Unsigned Upload Preset (optional)") },
-                        placeholder = { Text("e.g. weapp_upload") },
+                        placeholder = { Text("e.g. weapp_preset") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -337,7 +337,10 @@ fun EditProfileScreen(
                 modifier = Modifier.fillMaxWidth(),
                 testTag = "save_account_settings_button",
                 onClick = {
-                    onSaveCloudinaryConfig(cloudNameInput, uploadPresetInput)
+                    onSaveCloudinaryConfig(
+                        cloudNameInput.trim().ifBlank { "tocubx11" },
+                        uploadPresetInput.trim().ifBlank { "weapp_preset" }
+                    )
                     onSaveAccount(
                         displayName, username, email, phone, dob, gender,
                         selectedCountry, selectedState, city, bio, website, work, education,

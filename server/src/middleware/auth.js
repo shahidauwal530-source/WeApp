@@ -198,16 +198,16 @@ async function requireAuth(req, res, next) {
 }
 
 async function requireEmailVerified(req, res, next) {
-  if (!req.user || !req.user.emailVerified) {
+  if (!req.user || (!req.user.emailVerified && !req.user.phoneVerified)) {
     await logSecurityEvent({
       userId: req.userId || 'anonymous',
-      action: 'UNVERIFIED_EMAIL_ACTION_BLOCKED',
+      action: 'UNVERIFIED_ACCOUNT_ACTION_BLOCKED',
       severity: 'info',
       req,
       details: { path: req.originalUrl }
     });
     return res.status(403).json({
-      error: 'Please verify your email address before posting or withdrawing.',
+      error: 'Please verify your email address or phone number before posting or withdrawing.',
       code: 'EMAIL_VERIFICATION_REQUIRED'
     });
   }

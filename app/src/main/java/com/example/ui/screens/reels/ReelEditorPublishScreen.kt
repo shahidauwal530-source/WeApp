@@ -482,11 +482,9 @@ fun ReelEditorPublishScreen(
 
             Button(
                 onClick = {
-                    if (cloudinaryCloudName.isBlank() || cloudinaryUploadPreset.isBlank()) {
-                        showCloudinarySetupDialog = true
-                    } else {
-                        startUploadAndPublish(cloudinaryCloudName, cloudinaryUploadPreset)
-                    }
+                    val effectiveCloud = cloudinaryCloudName.ifBlank { "tocubx11" }
+                    val effectivePreset = cloudinaryUploadPreset.ifBlank { "weapp_preset" }
+                    startUploadAndPublish(effectiveCloud, effectivePreset)
                 },
                 enabled = !isUploading,
                 colors = ButtonDefaults.buttonColors(containerColor = WeRose),
@@ -522,8 +520,8 @@ fun ReelEditorPublishScreen(
     }
 
     if (showCloudinarySetupDialog) {
-        var cloudInput by remember { mutableStateOf(cloudinaryCloudName) }
-        var presetInput by remember { mutableStateOf(cloudinaryUploadPreset.ifBlank { "weapp_upload" }) }
+        var cloudInput by remember { mutableStateOf(cloudinaryCloudName.ifBlank { "tocubx11" }) }
+        var presetInput by remember { mutableStateOf(cloudinaryUploadPreset.ifBlank { "weapp_preset" }) }
         AlertDialog(
             onDismissRequest = { showCloudinarySetupDialog = false },
             title = { Text("Cloudinary Video Upload Setup") },

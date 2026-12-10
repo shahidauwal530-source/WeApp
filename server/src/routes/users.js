@@ -36,6 +36,7 @@ const {
   rejectSuspiciousPayload
 } = require('../middleware/sanitize');
 const { getBlockedUserIdsFor, areUsersBlocked } = require('../utils/blocks');
+const { sendFCM } = require('../utils/fcm');
 const { logSecurityEvent } = require('../utils/securityAudit');
 
 const router = express.Router();
@@ -120,15 +121,23 @@ router.put('/me', requireDatabase, requireAuth, async (req, res, next) => {
       ? sanitizeHttpsMediaUrl(req.body.coverPhotoUrl, { allowDataImage: true, maxLen: 1500 })
       : '';
 
+    const resolvedCountryName = cleanString(req.body.countryName, 60, req.user.countryName || req.user.country);
+    const resolvedCurrencyCode = cleanString(req.body.currencyCode, 6, req.user.currencyCode || req.user.currency);
+    const resolvedPhoto = safePhotoUrl || req.user.photoURL || req.user.photoUrl || '';
+    const resolvedCover = safeCoverUrl || req.user.coverPhoto || req.user.coverPhotoUrl || '';
+
     const updates = {
+      name: displayName,
       displayName,
       username,
       dateOfBirth: cleanString(req.body.dateOfBirth, 30),
       gender: cleanString(req.body.gender, 30),
       countryCode: cleanString(req.body.countryCode, 5, req.user.countryCode),
-      countryName: cleanString(req.body.countryName, 60, req.user.countryName),
+      country: resolvedCountryName,
+      countryName: resolvedCountryName,
       countryFlag: cleanString(req.body.countryFlag, 12, req.user.countryFlag),
-      currencyCode: cleanString(req.body.currencyCode, 6, req.user.currencyCode),
+      currency: resolvedCurrencyCode,
+      currencyCode: resolvedCurrencyCode,
       state: cleanString(req.body.state, 60),
       city: cleanString(req.body.city, 60, req.user.city),
       bio: cleanString(req.body.bio, 200),
@@ -136,8 +145,10 @@ router.put('/me', requireDatabase, requireAuth, async (req, res, next) => {
       work: cleanString(req.body.work, 100),
       education: cleanString(req.body.education, 100),
       relationshipStatus: cleanString(req.body.relationshipStatus, 40),
-      photoUrl: safePhotoUrl || req.user.photoUrl || '',
-      coverPhotoUrl: safeCoverUrl || req.user.coverPhotoUrl || '',
+      photoURL: resolvedPhoto,
+      photoUrl: resolvedPhoto,
+      coverPhoto: resolvedCover,
+      coverPhotoUrl: resolvedCover,
       accountStatus: 'active'
     };
 
@@ -481,17 +492,20 @@ router.post('/:targetId/follow', requireDatabase, requireAuth, async (req, res, 
     const existing = await UserFollow.findOne({ userId: uid, targetUserId });
     if (!existing) {
       await UserFollow.create({ userId: uid, targetUserId, targetName });
+      const callerName = req.user.displayName || req.user.name || req.user.username || 'Someone';
       await Promise.all([
-        User.updateOne({ userId: uid }, { $inc: { followingCount: 1 } }),
-        User.updateOne({ userId: targetUserId }, { $inc: { followersCount: 1 } }),
-        UserNotification.create({
-          userId: uid,
-          actorId: uid,
-          actorName: targetName,
-          notifType: 'follow',
-          title: `Followed ${targetName}`,
-          body: `You are now following ${targetName} on WeApp.`,
-          readFlag: false
+        User.updateOne(
+          { userId: uid },
+          { $inc: { followingCount: 1 }, $addToSet: { following: targetUserId } }
+        ),
+        User.updateOne(
+          { $or: [{ userId: targetUserId }, { firebaseUid: targetUserId }] },
+          { $inc: { followersCount: 1 }, $addToSet: { followers: uid } }
+        ),
+        sendFCM(targetUserId, 'New Follower', `${callerName} started following you`, {
+          type: 'follow',
+          senderUid: uid,
+          senderName: callerName
         })
       ]);
     }
@@ -508,8 +522,19 @@ router.delete('/:targetId/follow', requireDatabase, requireAuth, async (req, res
     const deleted = await UserFollow.findOneAndDelete({ userId: uid, targetUserId });
     if (deleted) {
       await Promise.all([
-        User.updateOne({ userId: uid, followingCount: { $gt: 0 } }, { $inc: { followingCount: -1 } }),
-        User.updateOne({ userId: targetUserId, followersCount: { $gt: 0 } }, { $inc: { followersCount: -1 } })
+        User.updateOne(
+          { userId: uid },
+          { $inc: { followingCount: -1 }, $pull: { following: targetUserId } }
+        ),
+        User.updateOne(
+          { $or: [{ userId: targetUserId }, { firebaseUid: targetUserId }] },
+          { $inc: { followersCount: -1 }, $pull: { followers: uid } }
+        ),
+        User.updateOne({ userId: uid, followingCount: { $lt: 0 } }, { $set: { followingCount: 0 } }),
+        User.updateOne(
+          { $or: [{ userId: targetUserId }, { firebaseUid: targetUserId }], followersCount: { $lt: 0 } },
+          { $set: { followersCount: 0 } }
+        )
       ]);
     }
     return res.json({ following: false });

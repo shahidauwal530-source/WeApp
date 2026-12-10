@@ -11,6 +11,8 @@ const {
 } = require('../middleware/sanitize');
 const { postRateLimiter, commentRateLimiter } = require('../middleware/rateLimiters');
 const { getBlockedUserIdsFor, areUsersBlocked } = require('../utils/blocks');
+const { sendFCM } = require('../utils/fcm');
+const { sendFCM } = require('../utils/fcm');
 
 const router = express.Router();
 
@@ -130,6 +132,13 @@ router.post('/:videoId/like', requireDatabase, requireAuth, async (req, res, nex
     if (!existing) {
       await UserLike.create({ userId: req.userId, targetType: 'video', targetId: videoId });
       await VideoReel.updateOne({ _id: videoId }, { $inc: { likesCount: 1 } });
+      const callerName = req.user.displayName || req.user.name || req.user.username || 'Someone';
+      await sendFCM(reel.authorId, 'New Reel Like', `${callerName} liked your reel`, {
+        type: 'reel_like',
+        postId: videoId,
+        senderUid: req.userId,
+        senderName: callerName
+      });
     }
     return res.json({ liked: true });
   } catch (err) {
@@ -192,15 +201,22 @@ router.post('/:videoId/comments', requireDatabase, requireAuth, commentRateLimit
 
     const text = cleanString(req.body.text, 1000);
     if (!text) return res.status(400).json({ error: 'Comment cannot be empty.' });
+    const callerName = req.user.displayName || req.user.name || req.user.username || 'Someone';
     const doc = await Comment.create({
       parentType: 'video',
       parentId: videoId,
       authorId: req.userId,
-      authorName: req.user.displayName || req.user.username,
+      authorName: callerName,
       text,
       visibility: 'public'
     });
     await VideoReel.updateOne({ _id: videoId }, { $inc: { commentsCount: 1 } });
+    await sendFCM(reel.authorId, 'New Reel Comment', `${callerName}: ${text.slice(0, 100)}`, {
+      type: 'reel_comment',
+      postId: videoId,
+      senderUid: req.userId,
+      senderName: callerName
+    });
     return res.status(201).json({ comment: serializeEntity(doc.toObject()) });
   } catch (err) {
     return next(err);

@@ -23,6 +23,10 @@ const {
 } = require('../middleware/sanitize');
 const { postRateLimiter, commentRateLimiter } = require('../middleware/rateLimiters');
 const { getBlockedUserIdsFor, areUsersBlocked } = require('../utils/blocks');
+const { sendFCM } = require('../utils/fcm');
+const { destroyCloudinaryMedia } = require('../config/cloudinary');
+const { sendFCM } = require('../utils/fcm');
+const { destroyCloudinaryMedia } = require('../config/cloudinary');
 
 const router = express.Router();
 
@@ -185,6 +189,13 @@ router.post('/posts/:postId/like', requireDatabase, requireAuth, async (req, res
     if (!existing) {
       await UserLike.create({ userId: req.userId, targetType: 'post', targetId: postId });
       await Post.updateOne({ _id: postId }, { $inc: { likesCount: 1 } });
+      const callerName = req.user.displayName || req.user.name || req.user.username || 'Someone';
+      await sendFCM(post.authorId, 'New Like', `${callerName} liked your post`, {
+        type: 'like',
+        postId,
+        senderUid: req.userId,
+        senderName: callerName
+      });
     }
     return res.json({ liked: true });
   } catch (err) {
@@ -247,15 +258,22 @@ router.post('/posts/:postId/comments', requireDatabase, requireAuth, commentRate
     const text = cleanString(req.body.text, 1000);
     if (!text) return res.status(400).json({ error: 'Comment cannot be empty.' });
 
+    const callerName = req.user.displayName || req.user.name || req.user.username || 'Someone';
     const doc = await Comment.create({
       parentType: 'post',
       parentId: postId,
       authorId: req.userId,
-      authorName: req.user.displayName || req.user.username,
+      authorName: callerName,
       text,
       visibility: 'public'
     });
     await Post.updateOne({ _id: postId }, { $inc: { commentsCount: 1 } });
+    await sendFCM(post.authorId, 'New Comment', `${callerName}: ${text.slice(0, 100)}`, {
+      type: 'comment',
+      postId,
+      senderUid: req.userId,
+      senderName: callerName
+    });
     return res.status(201).json({ comment: serializeEntity(doc.toObject()) });
   } catch (err) {
     return next(err);
@@ -321,7 +339,13 @@ router.delete('/posts/:postId', requireDatabase, requireAuth, async (req, res, n
       HiddenPost.deleteMany({ targetId: postId }),
       UserLike.deleteMany({ targetType: 'post', targetId: postId }),
       Comment.deleteMany({ parentType: 'post', parentId: postId }),
-      User.updateOne({ userId: req.userId, postsCount: { $gt: 0 } }, { $inc: { postsCount: -1 } })
+      User.updateOne({ userId: req.userId, postsCount: { $gt: 0 } }, { $inc: { postsCount: -1 } }),
+      post.mediaUrl
+        ? destroyCloudinaryMedia(post.mediaUrl, post.mediaType === 'video' ? 'video' : 'image')
+        : Promise.resolve(),
+      ...(Array.isArray(post.images)
+        ? post.images.map((url) => destroyCloudinaryMedia(url, 'image'))
+        : [])
     ]);
 
     return res.json({ ok: true, deletedPostId: postId });

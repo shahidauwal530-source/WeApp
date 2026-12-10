@@ -71,8 +71,8 @@ fun HomeFeedScreen(
     hasMorePosts: Boolean = false,
     isLoadingMorePosts: Boolean = false,
     onLoadMorePosts: () -> Unit = {},
-    cloudinaryCloudName: String = "",
-    cloudinaryUploadPreset: String = "",
+    cloudinaryCloudName: String = "tocubx11",
+    cloudinaryUploadPreset: String = "weapp_preset",
     onSelectFeedFilter: (GlobalFeedFilter) -> Unit,
     onCreateStory: (caption: String, accentStyle: String) -> Unit,
     onCreatePost: (content: String, category: String, mediaUrl: String, mediaType: String) -> Unit,
@@ -144,16 +144,14 @@ fun HomeFeedScreen(
         if (uri != null) {
             isProcessingMedia = true
             scope.launch {
-                val uploadedUrl = if (cloudinaryCloudName.isNotBlank() && cloudinaryUploadPreset.isNotBlank()) {
-                    CloudinaryUploader.uploadImage(
-                        context = context,
-                        imageUri = uri,
-                        cloudName = cloudinaryCloudName,
-                        uploadPreset = cloudinaryUploadPreset
-                    ).getOrNull()
-                } else {
-                    null
-                }
+                val effectiveCloud = cloudinaryCloudName.ifBlank { "tocubx11" }
+                val effectivePreset = cloudinaryUploadPreset.ifBlank { "weapp_preset" }
+                val uploadedUrl = CloudinaryUploader.uploadImage(
+                    context = context,
+                    imageUri = uri,
+                    cloudName = effectiveCloud,
+                    uploadPreset = effectivePreset
+                ).getOrNull()
                 val resolved = uploadedUrl ?: encodeCompressedWebpDataUri(context, uri)
                 isProcessingMedia = false
                 if (!resolved.isNullOrBlank()) {
@@ -600,8 +598,8 @@ fun HomeFeedScreen(
                                 isLoading = MainViewModel.ACTION_CREATE_POST in loadingActions,
                                 testTag = "publish_post_button",
                                 onClick = {
-                                    if (!currentUser.emailVerified) {
-                                        onShowMessage("Please verify your email in Account or Security settings before posting.")
+                                    if (!currentUser.emailVerified && !currentUser.phoneVerified) {
+                                        onShowMessage("Please verify your email or phone in Account settings before posting.")
                                         return@WeAppGradientButton
                                     }
                                     onCreatePost(postText.trim(), selectedCategory, selectedMediaUrl, selectedMediaType)
