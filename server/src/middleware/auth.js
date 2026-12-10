@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const { User, RevokedToken } = require('../models');
+const { verifyFirebaseIdTokenStrict } = require('../config/firebase');
 const { getClientIp, getDeviceKey, logSecurityEvent } = require('../utils/securityAudit');
 
 // Resolve JWT secret from environment or generate an ephemeral per-process secret when unset
@@ -68,15 +69,96 @@ async function revokeJwtToken(decoded) {
   );
 }
 
+function extractBearerToken(req) {
+  const header = (req && req.headers && req.headers.authorization) || '';
+  if (!header.startsWith('Bearer ')) return '';
+  return header.slice(7).trim();
+}
+
+function peekJwtAlgorithm(token) {
+  try {
+    const headerSegment = String(token || '').split('.')[0];
+    if (!headerSegment) return '';
+    const padded = headerSegment.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(headerSegment.length / 4) * 4, '=');
+    const parsed = JSON.parse(Buffer.from(padded, 'base64').toString('utf8'));
+    return String(parsed?.alg || '');
+  } catch (_) {
+    return '';
+  }
+}
+
+/**
+ * Middleware: verifies Firebase ID token via Firebase Admin (weapp-33ef6)
+ * Sets req.user = { uid, email, name, picture }, req.firebaseUser, and req.userId.
+ */
+async function verifyFirebaseToken(req, res, next) {
+  try {
+    const token = extractBearerToken(req);
+    if (!token) {
+      return res.status(401).json({ error: 'Authorization Bearer Firebase ID token is required.' });
+    }
+
+    const decoded = await verifyFirebaseIdTokenStrict(token);
+    const uid = typeof decoded.uid === 'string' ? decoded.uid : typeof decoded.sub === 'string' ? decoded.sub : '';
+    if (!uid) {
+      return res.status(401).json({ error: 'Invalid Firebase ID token.' });
+    }
+
+    req.firebaseUser = {
+      uid,
+      email: typeof decoded.email === 'string' ? decoded.email.toLowerCase() : '',
+      name: typeof decoded.name === 'string' ? decoded.name : '',
+      picture: typeof decoded.picture === 'string' ? decoded.picture : ''
+    };
+    req.user = { ...req.firebaseUser };
+    req.userId = uid;
+    req.clientIp = getClientIp(req);
+    req.clientDeviceKey = getDeviceKey(req);
+    return next();
+  } catch (err) {
+    return res.status(401).json({
+      error: 'Invalid or expired Firebase token. Please sign in again.'
+    });
+  }
+}
+
+/**
+ * Resolves the MongoDB User document for either a WeApp JWT session OR a Firebase ID Token.
+ */
 async function requireAuth(req, res, next) {
   try {
-    const header = req.headers.authorization || '';
-    if (!header.startsWith('Bearer ')) {
+    const token = extractBearerToken(req);
+    if (!token) {
       return res.status(401).json({ error: 'Authentication required. Please sign in.' });
     }
-    const token = header.slice(7).trim();
-    if (!token) {
-      return res.status(401).json({ error: 'Missing authentication token.' });
+
+    const alg = peekJwtAlgorithm(token);
+    if (alg === 'RS256') {
+      let decoded;
+      try {
+        decoded = await verifyFirebaseIdTokenStrict(token);
+      } catch (_) {
+        return res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
+      }
+      const fbUid = typeof decoded.uid === 'string' ? decoded.uid : String(decoded.sub || '');
+      if (!fbUid) {
+        return res.status(401).json({ error: 'Invalid Firebase ID token.' });
+      }
+      const user = await User.findOne({ $or: [{ firebaseUid: fbUid }, { userId: fbUid }] }).lean();
+      if (!user || user.accountStatus === 'deleted') {
+        return res.status(401).json({ error: 'User profile not synced. Please sign in again.' });
+      }
+      req.firebaseUser = {
+        uid: fbUid,
+        email: typeof decoded.email === 'string' ? decoded.email.toLowerCase() : '',
+        name: typeof decoded.name === 'string' ? decoded.name : '',
+        picture: typeof decoded.picture === 'string' ? decoded.picture : ''
+      };
+      req.user = user;
+      req.userId = user.userId || fbUid;
+      req.clientIp = getClientIp(req);
+      req.clientDeviceKey = getDeviceKey(req);
+      return next();
     }
 
     const decoded = verifyAuthTokenFull(token);
@@ -92,7 +174,7 @@ async function requireAuth(req, res, next) {
       }
     }
 
-    const user = await User.findOne({ userId: uid }).lean();
+    const user = await User.findOne({ $or: [{ userId: uid }, { firebaseUid: uid }] }).lean();
     if (!user || user.accountStatus === 'deleted') {
       return res.status(401).json({ error: 'Account no longer active. Please sign in again.' });
     }
@@ -102,7 +184,7 @@ async function requireAuth(req, res, next) {
     }
 
     req.user = user;
-    req.userId = uid;
+    req.userId = user.userId || uid;
     req.authTokenPayload = decoded;
     req.clientIp = getClientIp(req);
     req.clientDeviceKey = getDeviceKey(req);
@@ -139,6 +221,7 @@ module.exports = {
   verifyAuthToken,
   verifyAuthTokenFull,
   revokeJwtToken,
+  verifyFirebaseToken,
   requireAuth,
   requireEmailVerified
 };

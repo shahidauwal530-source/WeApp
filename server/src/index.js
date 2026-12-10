@@ -4,12 +4,19 @@ const cors = require('cors');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const { connectDatabase, getDbStatus } = require('./config/db');
+require('./config/firebase');
+require('./config/cloudinary');
 const { sanitizeInputs } = require('./middleware/sanitize');
 
 const authRoutes = require('./routes/auth');
+const userProfileRoutes = require('./routes/userProfile');
 const userRoutes = require('./routes/users');
+const postsRoutes = require('./routes/posts');
 const feedRoutes = require('./routes/feed');
+const reelsRoutes = require('./routes/reels');
 const videoRoutes = require('./routes/videos');
+const mediaRoutes = require('./routes/media');
+const notificationRoutes = require('./routes/notifications');
 const gameRoutes = require('./routes/games');
 const chatRoutes = require('./routes/chats');
 const marketplaceRoutes = require('./routes/marketplace');
@@ -78,6 +85,7 @@ app.use(sanitizeInputs);
 
 const handleHealthCheck = (_req, res) => {
   res.json({
+    status: 'ok',
     ok: true,
     server: 'WeApp API',
     database: getDbStatus(),
@@ -90,9 +98,15 @@ app.get('/health', handleHealthCheck);
 app.get('/api/health', handleHealthCheck);
 
 app.use('/api/auth', authRoutes);
+app.use('/api/user', userProfileRoutes);
 app.use('/api/users', userRoutes);
+app.use('/api/posts', postsRoutes);
+app.use('/api/comments', postsRoutes.commentsRouter);
 app.use('/api/feed', feedRoutes);
+app.use('/api/reels', reelsRoutes);
 app.use('/api/videos', videoRoutes);
+app.use('/api/media', mediaRoutes);
+app.use('/api/notifications', notificationRoutes);
 app.use('/api/games', gameRoutes);
 app.use('/api/chats', chatRoutes);
 app.use('/api/marketplace', marketplaceRoutes);
@@ -100,6 +114,7 @@ app.use('/api/live', liveRoutes);
 app.use('/api/wallet', walletRoutes);
 app.use('/api/safety', safetyRoutes);
 app.use('/api/upload', uploadRoutes);
+app.use('/api/uploads', uploadRoutes);
 
 app.use((_req, res) => {
   res.status(404).json({ error: 'Endpoint not found.' });

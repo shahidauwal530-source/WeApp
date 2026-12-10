@@ -11,7 +11,7 @@ const {
   serializeEntity
 } = require('../models');
 const { requireDatabase } = require('../config/db');
-const { requireAuth, requireEmailVerified } = require('../middleware/auth');
+const { requireAuth, requireEmailVerified, verifyFirebaseToken } = require('../middleware/auth');
 const { cleanString, cleanInt, rejectSuspiciousPayload } = require('../middleware/sanitize');
 const { withdrawRateLimiter } = require('../middleware/rateLimiters');
 const { logSecurityEvent } = require('../utils/securityAudit');
@@ -50,6 +50,126 @@ async function verifyPaystackTransaction(reference) {
   }
   return { ok: true, data: body.data };
 }
+
+// GET /api/wallet/balance
+router.get('/balance', requireDatabase, verifyFirebaseToken, async (req, res, next) => {
+  try {
+    const uid = req.user.uid;
+    const user = await User.findOne({
+      $or: [{ firebaseUid: uid }, { userId: uid }],
+      accountStatus: { $ne: 'deleted' }
+    })
+      .select('coins isPRO plan currency currencyCode')
+      .lean();
+
+    if (!user) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+
+    const plan = user.plan || (user.isPRO ? 'PRO' : 'FREE');
+    return res.json({
+      coins: Number(user.coins || 0),
+      isPRO: Boolean(user.isPRO || plan === 'PRO' || plan === 'VIP'),
+      plan,
+      currency: user.currency || user.currencyCode || 'USD'
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/wallet/add-coins
+router.post('/add-coins', requireDatabase, verifyFirebaseToken, async (req, res, next) => {
+  try {
+    if (
+      await rejectSuspiciousPayload(req, res, {
+        fields: ['reason', 'idempotencyKey'],
+        routeName: 'wallet/add-coins'
+      })
+    ) {
+      return;
+    }
+
+    const amount = cleanInt(req.body?.amount, 1, 1000, 0);
+    const reason = cleanString(req.body?.reason, 120);
+    const idempotencyKey = cleanString(
+      req.headers['idempotency-key'] || req.body?.idempotencyKey,
+      80
+    );
+
+    if (amount <= 0) {
+      return res.status(400).json({ error: 'Amount must be between 1 and 1000 coins.' });
+    }
+    if (!reason) {
+      return res.status(400).json({ error: 'Reason is required.' });
+    }
+
+    const uid = req.user.uid;
+    const user = await User.findOne({
+      $or: [{ firebaseUid: uid }, { userId: uid }],
+      accountStatus: { $ne: 'deleted' }
+    }).lean();
+
+    if (!user) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+
+    const canonicalUserId = user.userId || uid;
+    if (idempotencyKey) {
+      const existing = await WalletTransaction.findOne({
+        userId: canonicalUserId,
+        idempotencyKey
+      }).lean();
+      if (existing) {
+        return res.json({
+          ok: true,
+          coins: Number(user.coins || 0),
+          awarded: 0,
+          reason,
+          idempotentReplay: true
+        });
+      }
+    }
+
+    try {
+      await WalletTransaction.create({
+        userId: canonicalUserId,
+        title: reason,
+        txType: 'earn',
+        amount,
+        idempotencyKey: idempotencyKey || undefined
+      });
+    } catch (txErr) {
+      if (txErr && txErr.code === 11000) {
+        return res.json({
+          ok: true,
+          coins: Number(user.coins || 0),
+          awarded: 0,
+          reason,
+          idempotentReplay: true
+        });
+      }
+      throw txErr;
+    }
+
+    const updatedUser = await User.findOneAndUpdate(
+      { _id: user._id },
+      { $inc: { coins: amount } },
+      { new: true }
+    )
+      .select('coins isPRO plan')
+      .lean();
+
+    return res.json({
+      ok: true,
+      coins: Number(updatedUser?.coins || 0),
+      awarded: amount,
+      reason
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
 
 // GET /api/wallet/transactions
 router.get('/transactions', requireDatabase, requireAuth, async (req, res, next) => {

@@ -1,13 +1,15 @@
 const { User, SafetyListEntry } = require('../models');
+const { admin, hasServiceAccount } = require('../config/firebase');
 
 /**
- * Sends a lightweight FCM push notification when FCM_SERVER_KEY is configured.
- * If FCM_SERVER_KEY is absent, safely no-ops without failing the API request.
+ * Sends a push notification to multiple users via firebase-admin (or legacy FCM_SERVER_KEY).
+ * Never throws or fails the caller API request.
  */
 async function sendPushToUsers(userIds, payload, excludeUserId = '') {
   try {
-    const serverKey = (process.env.FCM_SERVER_KEY || '').trim();
-    if (!serverKey || !Array.isArray(userIds) || userIds.length === 0) return;
+    if (!Array.isArray(userIds) || userIds.length === 0) return;
+    const legacyKey = (process.env.FCM_SERVER_KEY || '').trim();
+    if (!hasServiceAccount && !legacyKey) return;
 
     const recipients = Array.from(
       new Set(userIds.filter((id) => typeof id === 'string' && id.trim() && id !== excludeUserId))
@@ -27,41 +29,68 @@ async function sendPushToUsers(userIds, payload, excludeUserId = '') {
     if (eligibleIds.length === 0) return;
 
     const users = await User.find({
-      userId: { $in: eligibleIds },
+      $or: [{ userId: { $in: eligibleIds } }, { firebaseUid: { $in: eligibleIds } }],
       notifPush: { $ne: false },
       fcmToken: { $ne: '' }
     })
-      .select('fcmToken')
+      .select('fcmToken blockedUsers mutedUsers')
       .lean();
 
-    const tokens = users.map((u) => (u.fcmToken || '').trim()).filter(Boolean);
-    if (tokens.length === 0 || typeof fetch !== 'function') return;
+    const tokens = users
+      .filter((u) => {
+        if (!excludeUserId) return true;
+        const blocked = Array.isArray(u.blockedUsers) && u.blockedUsers.includes(excludeUserId);
+        const muted = Array.isArray(u.mutedUsers) && u.mutedUsers.includes(excludeUserId);
+        return !blocked && !muted;
+      })
+      .map((u) => (u.fcmToken || '').trim())
+      .filter(Boolean);
 
-    await Promise.allSettled(
-      tokens.map((token) =>
-        fetch('https://fcm.googleapis.com/fcm/send', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `key=${serverKey}`
-          },
-          body: JSON.stringify({
-            to: token,
-            priority: 'high',
-            notification: {
-              title: String(payload?.title || 'WeApp'),
-              body: String(payload?.body || 'New activity on WeApp')
-            },
-            data: {
-              type: String(payload?.type || 'sync'),
-              targetId: String(payload?.targetId || ''),
-              title: String(payload?.title || 'WeApp'),
-              body: String(payload?.body || '')
-            }
+    if (tokens.length === 0) return;
+
+    const title = String(payload?.title || 'WeApp');
+    const body = String(payload?.body || 'New activity on WeApp');
+    const data = {
+      type: String(payload?.type || 'sync'),
+      targetId: String(payload?.targetId || ''),
+      title,
+      body
+    };
+
+    if (hasServiceAccount) {
+      await Promise.allSettled(
+        tokens.map((token) =>
+          admin.messaging().send({
+            token,
+            notification: { title, body },
+            data,
+            android: { priority: 'high' }
           })
-        })
-      )
-    );
+        )
+      );
+      return;
+    }
+
+    if (legacyKey && typeof fetch === 'function') {
+      await Promise.allSettled(
+        tokens.map((token) =>
+          fetch('https://fcm.googleapis.com/fcm/send', {
+            method: 'POST',
+            signal: AbortSignal.timeout(10000),
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `key=${legacyKey}`
+            },
+            body: JSON.stringify({
+              to: token,
+              priority: 'high',
+              notification: { title, body },
+              data
+            })
+          })
+        )
+      );
+    }
   } catch (err) {
     console.warn('[WeApp] Push notification skipped:', err?.message || err);
   }

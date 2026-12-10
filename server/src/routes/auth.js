@@ -13,6 +13,7 @@ const {
 const { requireDatabase } = require('../config/db');
 const {
   requireAuth,
+  verifyFirebaseToken,
   signAuthToken,
   signChallengeToken,
   verifyChallengeToken,
@@ -455,7 +456,7 @@ router.post('/login', requireDatabase, authLimiter, async (req, res, next) => {
       return res.status(400).json({ error: 'Please enter your email, @username, or phone number.' });
     }
 
-    const user = await User.findOne(query);
+    const user = await User.findOne(query).select('+passwordHash');
     if (!user || user.accountStatus === 'deleted') {
       await logSecurityEvent({
         userId: 'anonymous',
@@ -706,10 +707,11 @@ router.get('/me', requireDatabase, requireAuth, async (req, res) => {
 // POST /api/auth/verify-password
 router.post('/verify-password', requireDatabase, requireAuth, async (req, res) => {
   const password = typeof req.body.password === 'string' ? req.body.password : '';
-  if (!password || !req.user.passwordHash) {
+  const userWithPwd = await User.findOne({ userId: req.userId }).select('+passwordHash').lean();
+  if (!password || !userWithPwd || !userWithPwd.passwordHash) {
     return res.status(400).json({ valid: false, error: 'Password is required.' });
   }
-  const ok = await bcrypt.compare(password, req.user.passwordHash);
+  const ok = await bcrypt.compare(password, userWithPwd.passwordHash);
   if (!ok) {
     await logSecurityEvent({
       userId: req.userId,
@@ -738,8 +740,9 @@ router.put('/password', requireDatabase, requireAuth, async (req, res, next) => 
       });
     }
 
-    if (req.user.passwordHash) {
-      const ok = await bcrypt.compare(currentPassword, req.user.passwordHash);
+    const userWithPwd = await User.findOne({ userId: req.userId }).select('+passwordHash').lean();
+    if (userWithPwd && userWithPwd.passwordHash) {
+      const ok = await bcrypt.compare(currentPassword, userWithPwd.passwordHash);
       if (!ok) {
         return res.status(400).json({ error: 'Current password is incorrect.' });
       }
@@ -1305,6 +1308,128 @@ router.post('/forgot-password/reset', requireDatabase, authLimiter, async (req, 
 
     return res.json({ ok: true });
   } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/auth/sync-user
+router.post('/sync-user', requireDatabase, verifyFirebaseToken, async (req, res, next) => {
+  try {
+    if (
+      await rejectSuspiciousPayload(req, res, {
+        fields: ['name', 'username', 'country', 'city', 'language', 'currency'],
+        routeName: 'auth/sync-user'
+      })
+    ) {
+      return;
+    }
+
+    const uid = req.user.uid;
+    const tokenEmail = (req.user.email || '').toLowerCase();
+    const tokenName = cleanString(req.user.name, 50);
+    const tokenPicture = sanitizeHttpsMediaUrl(req.user.picture, { allowDataImage: false, maxLen: 1500 });
+
+    const bodyName = cleanString(req.body.name || req.body.displayName, 50);
+    const requestedUsername = cleanString(req.body.username, 30).toLowerCase().replace(/^@/, '');
+    const bodyPhoto = sanitizeHttpsMediaUrl(req.body.photoURL || req.body.photoUrl, { allowDataImage: false, maxLen: 1500 });
+    const country = cleanString(req.body.country || req.body.countryName, 60, 'United States');
+    const countryCode = cleanString(req.body.countryCode, 5, 'US').toUpperCase();
+    const countryFlag = cleanString(req.body.countryFlag, 12, '🇺🇸');
+    const city = cleanString(req.body.city, 60, 'New York');
+    const language = cleanString(req.body.language, 10, 'en');
+    const currency = cleanString(req.body.currency || req.body.currencyCode, 6, 'USD').toUpperCase();
+    const fcmToken = cleanString(req.body.fcmToken, 512);
+    const clientIp = getClientIp(req);
+
+    const lookupOr = [{ firebaseUid: uid }, { userId: uid }];
+    if (tokenEmail) lookupOr.push({ email: tokenEmail });
+
+    let user = await User.findOne({ $or: lookupOr });
+    if (user && user.accountStatus === 'deleted') {
+      return res.status(401).json({ error: 'This account has been deleted.' });
+    }
+
+    let isNewUser = false;
+    if (!user) {
+      isNewUser = true;
+      const resolvedName = bodyName || tokenName || (tokenEmail ? tokenEmail.split('@')[0] : 'WeApp User');
+      const usernameSeed =
+        USERNAME_REGEX.test(requestedUsername) && !(await User.exists({ username: requestedUsername }))
+          ? requestedUsername
+          : await generateUniqueUsername(requestedUsername || (tokenEmail ? tokenEmail.split('@')[0] : resolvedName));
+      const resolvedPhoto = bodyPhoto || tokenPicture || '';
+
+      user = await User.create({
+        firebaseUid: uid,
+        userId: uid,
+        username: usernameSeed,
+        name: resolvedName,
+        displayName: resolvedName,
+        email: tokenEmail || undefined,
+        emailVerified: Boolean(tokenEmail),
+        emailVerifiedAt: tokenEmail ? new Date() : null,
+        photoURL: resolvedPhoto,
+        photoUrl: resolvedPhoto,
+        country,
+        countryCode,
+        countryName: country,
+        countryFlag,
+        city,
+        language,
+        currency,
+        currencyCode: currency,
+        coins: 0,
+        isPRO: false,
+        plan: 'FREE',
+        fcmToken,
+        privacy: {
+          whoCanSeePosts: 'Everyone',
+          whoCanMessage: 'Everyone'
+        },
+        registrationIp: clientIp,
+        lastIp: clientIp,
+        accountStatus: 'active'
+      });
+    } else {
+      let changed = false;
+      if (!user.firebaseUid) {
+        user.firebaseUid = uid;
+        changed = true;
+      }
+      if (fcmToken && fcmToken !== user.fcmToken) {
+        user.fcmToken = fcmToken;
+        changed = true;
+      }
+      if (!user.name && (bodyName || tokenName)) {
+        user.name = bodyName || tokenName;
+        changed = true;
+      }
+      if (!user.photoURL && (bodyPhoto || tokenPicture)) {
+        user.photoURL = bodyPhoto || tokenPicture;
+        user.photoUrl = user.photoURL;
+        changed = true;
+      }
+      if (user.accountStatus === 'deactivated') {
+        user.accountStatus = 'active';
+        changed = true;
+      }
+      if (clientIp && clientIp !== user.lastIp) {
+        user.lastIp = clientIp;
+        changed = true;
+      }
+      if (changed) {
+        await user.save();
+      }
+    }
+
+    return res.status(isNewUser ? 201 : 200).json({
+      user: toPrivateUser(user.toObject()),
+      isNewUser
+    });
+  } catch (err) {
+    if (err && err.code === 11000) {
+      return res.status(409).json({ error: 'Account conflict while syncing user profile.' });
+    }
     return next(err);
   }
 });
