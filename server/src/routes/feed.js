@@ -25,8 +25,6 @@ const { postRateLimiter, commentRateLimiter } = require('../middleware/rateLimit
 const { getBlockedUserIdsFor, areUsersBlocked } = require('../utils/blocks');
 const { sendFCM } = require('../utils/fcm');
 const { destroyCloudinaryMedia } = require('../config/cloudinary');
-const { sendFCM } = require('../utils/fcm');
-const { destroyCloudinaryMedia } = require('../config/cloudinary');
 
 const router = express.Router();
 

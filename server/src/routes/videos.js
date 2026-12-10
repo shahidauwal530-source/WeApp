@@ -12,7 +12,6 @@ const {
 const { postRateLimiter, commentRateLimiter } = require('../middleware/rateLimiters');
 const { getBlockedUserIdsFor, areUsersBlocked } = require('../utils/blocks');
 const { sendFCM } = require('../utils/fcm');
-const { sendFCM } = require('../utils/fcm');
 
 const router = express.Router();
 
