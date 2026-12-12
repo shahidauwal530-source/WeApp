@@ -2,57 +2,118 @@ name: Android CI
 
 on:
   push:
-    branches: [ "main", "master" ]
+    branches: ["main", "master"]
   pull_request:
-    branches: [ "main", "master" ]
+    branches: ["main", "master"]
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
+    name: Build Debug APK
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v4
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v4
         with:
           java-version: '21'
           distribution: 'temurin'
-          cache: gradle
 
-      - name: Generate Debug Keystore
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Accept Android SDK Licenses & Ensure API 36
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -n "$SDK_ROOT" ]; then
+            mkdir -p "$SDK_ROOT/licenses"
+            printf '\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n' >> "$SDK_ROOT/licenses/android-sdk-license"
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager 2>/dev/null | head -n 1 || true)"
+            if [ -n "$SDKMANAGER" ]; then
+              yes | "$SDKMANAGER" --licenses >/dev/null || true
+              "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" || true
+            fi
+          fi
+
+      - name: Prepare Debug Keystore
         run: |
           if [ ! -f debug.keystore ]; then
-            keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            if [ -s debug.keystore.base64 ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+              echo "Restored debug.keystore from debug.keystore.base64"
+            else
+              keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            fi
           fi
           ls -lh debug.keystore
 
-      - name: Create google-services.json
+      - name: Configure google-services.json
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
-          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
-            echo "Error: GOOGLE_SERVICES_JSON secret is not set in repository secrets."
-            exit 1
+          if [ -f app/google-services.json ]; then
+            echo "Using existing app/google-services.json"
+          elif [ -n "${GOOGLE_SERVICES_JSON// }" ]; then
+            mkdir -p app
+            python3 - <<'PY'
+          import base64, json, os, sys
+
+          raw = os.environ.get("GOOGLE_SERVICES_JSON", "").strip()
+          content = raw
+          if not raw.startswith("{"):
+              try:
+                  content = base64.b64decode(raw).decode("utf-8").strip()
+              except Exception:
+                  pass
+          try:
+              json.loads(content)
+          except Exception as exc:
+              print(f"Error: GOOGLE_SERVICES_JSON secret is not valid JSON: {exc}", file=sys.stderr)
+              sys.exit(1)
+          with open("app/google-services.json", "w", encoding="utf-8") as f:
+              f.write(content + "\n")
+          print("Wrote validated app/google-services.json from repository secret.")
+          PY
+          else
+            echo "::warning::GOOGLE_SERVICES_JSON secret is not set. Building APK with googleServices.missing.passthrough=true (add GOOGLE_SERVICES_JSON secret for full Firebase config)."
           fi
-          mkdir -p app
-          printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
 
       - name: Configure Build Environment
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
         run: |
-          if [ -n "$GOOGLE_CLIENT_ID" ]; then
+          if [ ! -f .env ] && [ -f .env.example ]; then
+            cp .env.example .env
+          fi
+          if [ -n "${GOOGLE_CLIENT_ID// }" ]; then
             printf 'GOOGLE_CLIENT_ID=%s\n' "$GOOGLE_CLIENT_ID" > .env
           fi
 
+      - name: Run Unit Tests
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest \
+            --tests com.example.ExampleUnitTest \
+            --tests com.example.EmailVerificationTest \
+            --tests com.example.PhoneVerificationTest \
+            --tests com.example.GlobalCountriesTest \
+            --tests com.example.PasswordSecurityTest \
+            --tests com.example.EfficiencyAndPaginationTest \
+            --tests com.example.WeAppApiServiceTest \
+            --stacktrace --no-configuration-cache
+
       - name: Build Debug APK
-        uses: gradle/gradle-build-action@v3
-        with:
-          gradle-version: '9.3.1'
-          arguments: assembleDebug --stacktrace --no-configuration-cache
+        run: ./gradlew assembleDebug --stacktrace --no-configuration-cache
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
@@ -60,3 +121,19 @@ jobs:
           name: debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+  server-check:
+    name: Backend Syntax Check
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Check Backend JavaScript Syntax
+        run: npm --prefix server run check && node --check server/test/security.test.js
