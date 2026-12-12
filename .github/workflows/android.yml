@@ -36,12 +36,18 @@ jobs:
         run: |
           SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           if [ -n "$SDK_ROOT" ]; then
-            mkdir -p "$SDK_ROOT/licenses"
-            printf '\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n' >> "$SDK_ROOT/licenses/android-sdk-license"
+            LIC_HASHES=$'\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n'
+            if [ -w "$SDK_ROOT" ]; then
+              mkdir -p "$SDK_ROOT/licenses"
+              printf '%s' "$LIC_HASHES" >> "$SDK_ROOT/licenses/android-sdk-license" || true
+            elif command -v sudo >/dev/null 2>&1; then
+              sudo mkdir -p "$SDK_ROOT/licenses" || true
+              printf '%s' "$LIC_HASHES" | sudo tee -a "$SDK_ROOT/licenses/android-sdk-license" >/dev/null || true
+            fi
             SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager 2>/dev/null | head -n 1 || true)"
             if [ -n "$SDKMANAGER" ]; then
-              yes | "$SDKMANAGER" --licenses >/dev/null || true
-              "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" || true
+              yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
+              "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-36" "build-tools;36.0.0" || true
             fi
           fi
 
@@ -99,9 +105,21 @@ jobs:
             printf 'GOOGLE_CLIENT_ID=%s\n' "$GOOGLE_CLIENT_ID" > .env
           fi
 
-      - name: Run Unit Tests
+      - name: Build Debug APK
         run: |
           chmod +x gradlew
+          ./gradlew assembleDebug --stacktrace --no-configuration-cache
+          ls -lh app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Run Unit Tests
+        run: |
           ./gradlew :app:testDebugUnitTest \
             --tests com.example.ExampleUnitTest \
             --tests com.example.EmailVerificationTest \
@@ -111,16 +129,6 @@ jobs:
             --tests com.example.EfficiencyAndPaginationTest \
             --tests com.example.WeAppApiServiceTest \
             --stacktrace --no-configuration-cache
-
-      - name: Build Debug APK
-        run: ./gradlew assembleDebug --stacktrace --no-configuration-cache
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
 
   server-check:
     name: Backend Syntax Check
