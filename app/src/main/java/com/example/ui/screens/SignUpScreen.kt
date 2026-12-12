@@ -67,6 +67,10 @@ fun SignUpScreen(
     var isGoogleSigningUp by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
+    LaunchedEffect(Unit) {
+        runCatching { ApiClient.service().getHealth() }
+    }
+
     val prefillEmail = remember(initialEmailOrUsername) {
         val id = initialEmailOrUsername.trim()
         if (id.contains("@") && !id.startsWith("@")) id else ""
@@ -131,30 +135,32 @@ fun SignUpScreen(
                     signUpDialCountry.dialCode,
                     signUpPhoneDigits
                 )
-                val response = ApiClient.service().register(
-                    RegisterRequest(
-                        username = cleanUser,
-                        displayName = signUpDisplayName.trim(),
-                        email = signUpEmail.trim().lowercase(),
-                        phone = e164Phone,
-                        password = signUpPassword,
-                        countryCode = signUpDialCountry.code,
-                        countryName = signUpDialCountry.name,
-                        countryFlag = signUpDialCountry.flag,
-                        state = signUpDialCountry.defaultState,
-                        city = signUpDialCountry.defaultCity,
-                        currencyCode = signUpDialCountry.currencyCode,
-                        bio = "",
-                        dateOfBirth = "",
-                        gender = "Prefer not to say",
-                        photoUrl = "",
-                        themeMode = "light",
-                        language = currentLanguage,
-                        passwordLockEnabled = false,
-                        deviceName = ApiClient.currentDeviceName(),
-                        deviceKey = ApiClient.currentDeviceKey()
+                val response = ApiClient.withColdStartRetry {
+                    ApiClient.service().register(
+                        RegisterRequest(
+                            username = cleanUser,
+                            displayName = signUpDisplayName.trim(),
+                            email = signUpEmail.trim().lowercase(),
+                            phone = e164Phone,
+                            password = signUpPassword,
+                            countryCode = signUpDialCountry.code,
+                            countryName = signUpDialCountry.name,
+                            countryFlag = signUpDialCountry.flag,
+                            state = signUpDialCountry.defaultState,
+                            city = signUpDialCountry.defaultCity,
+                            currencyCode = signUpDialCountry.currencyCode,
+                            bio = "",
+                            dateOfBirth = "",
+                            gender = "Prefer not to say",
+                            photoUrl = "",
+                            themeMode = "light",
+                            language = currentLanguage,
+                            passwordLockEnabled = false,
+                            deviceName = ApiClient.currentDeviceName(),
+                            deviceKey = ApiClient.currentDeviceKey()
+                        )
                     )
-                )
+                }
                 val user = response.user
                 if (response.token.isBlank() || user == null) {
                     errorMessage = "Unable to complete registration. Please try again."
@@ -535,6 +541,9 @@ fun SignUpScreen(
                 }
 
                 if (errorMessage != null) {
+                    val activeErr = errorMessage.orEmpty()
+                    val showSignInHint = activeErr.contains("already exists", ignoreCase = true) ||
+                        activeErr.contains("Sign In", ignoreCase = true)
                     Surface(
                         color = Color(0xFFFEF2F2),
                         shape = RoundedCornerShape(14.dp),
@@ -543,22 +552,39 @@ fun SignUpScreen(
                             .fillMaxWidth()
                             .testTag("auth_error_box")
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                Icons.Filled.ErrorOutline,
-                                contentDescription = "Sign-up error",
-                                tint = Color(0xFFDC2626)
-                            )
-                            Text(
-                                text = errorMessage ?: "",
-                                color = Color(0xFF991B1B),
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    Icons.Filled.ErrorOutline,
+                                    contentDescription = "Sign-up error",
+                                    tint = Color(0xFFDC2626)
+                                )
+                                Text(
+                                    text = activeErr,
+                                    color = Color(0xFF991B1B),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                            if (showSignInHint) {
+                                WeAppTextButton(
+                                    onClick = onNavigateToSignIn,
+                                    autoTapLoading = false,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "Sign In to Existing Account",
+                                        color = WePurple,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                         }
                     }
                 }

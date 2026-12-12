@@ -72,6 +72,7 @@ fun VerifyAccountScreen(
     initialMethod: VerifyContactMethod = if (user.email.isNotBlank()) VerifyContactMethod.EMAIL else VerifyContactMethod.PHONE,
     isCancelingContact: Boolean = false,
     onVerifiedSuccess: (PrivateUser) -> Unit,
+    onVerifyLater: () -> Unit = {},
     onChangeContact: () -> Unit
 ) {
     BackHandler(enabled = !isCancelingContact, onBack = onChangeContact)
@@ -85,7 +86,8 @@ fun VerifyAccountScreen(
     val focusRequesters = remember { List(6) { FocusRequester() } }
     var focusedIndex by remember { mutableIntStateOf(0) }
 
-    var isSending by remember { mutableStateOf(false) }
+    var sendingMethod by remember { mutableStateOf<VerifyContactMethod?>(null) }
+    val isSending = sendingMethod == selectedMethod
     var isVerifying by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
@@ -122,8 +124,8 @@ fun VerifyAccountScreen(
     }
 
     suspend fun sendCodeForMethod(method: VerifyContactMethod, isResend: Boolean) {
-        if (isSending) return
-        isSending = true
+        if (sendingMethod == method) return
+        sendingMethod = method
         errorMessage = null
         infoMessage = null
         try {
@@ -146,20 +148,26 @@ fun VerifyAccountScreen(
                             if (countdownSeconds > 0) {
                                 timerGeneration++
                             }
-                            errorMessage = res.message
+                            if (selectedMethod == VerifyContactMethod.EMAIL) {
+                                errorMessage = res.message
+                            }
                         }
                     }
                 }
                 VerifyContactMethod.PHONE -> {
                     if (user.phone.isBlank()) {
                         countdownSeconds = 0
-                        errorMessage = "No phone number found on this account."
+                        if (selectedMethod == VerifyContactMethod.PHONE) {
+                            errorMessage = "No phone number found on this account."
+                        }
                         return
                     }
                     val activity = context.findActivity()
                     if (activity == null) {
                         countdownSeconds = 0
-                        errorMessage = "Unable to access SMS verification in this window."
+                        if (selectedMethod == VerifyContactMethod.PHONE) {
+                            errorMessage = "Unable to access SMS verification in this window."
+                        }
                         return
                     }
                     when (
@@ -176,7 +184,7 @@ fun VerifyAccountScreen(
                             firebaseResendToken = res.resendToken
                             countdownSeconds = 60
                             timerGeneration++
-                            if (isResend) {
+                            if (isResend && selectedMethod == VerifyContactMethod.PHONE) {
                                 infoMessage = "A new 6-digit SMS code was sent to ${user.phone}."
                             }
                         }
@@ -185,13 +193,17 @@ fun VerifyAccountScreen(
                         }
                         is FirebaseSmsSendResult.Error -> {
                             countdownSeconds = 0
-                            errorMessage = res.message
+                            if (selectedMethod == VerifyContactMethod.PHONE) {
+                                errorMessage = res.message
+                            }
                         }
                     }
                 }
             }
         } finally {
-            isSending = false
+            if (sendingMethod == method) {
+                sendingMethod = null
+            }
         }
     }
 
@@ -222,7 +234,7 @@ fun VerifyAccountScreen(
     }
 
     fun submitVerification() {
-        if (isVerifying || isSending) return
+        if (isVerifying) return
         val code = digits.joinToString("")
         if (code.length != 6 || !code.all { it.isDigit() }) {
             errorMessage = "Incorrect code, try again"
@@ -592,7 +604,7 @@ fun VerifyAccountScreen(
                                         clearDigits()
                                         selectedMethod = VerifyContactMethod.PHONE
                                     },
-                                    enabled = !isSending && !isVerifying,
+                                    enabled = !isVerifying,
                                     autoTapLoading = false,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -637,7 +649,7 @@ fun VerifyAccountScreen(
                 WeAppGradientButton(
                     text = if (isVerifying) "Verifying..." else "Verify",
                     isLoading = isVerifying,
-                    enabled = !isVerifying && !isSending,
+                    enabled = !isVerifying,
                     autoTapLoading = false,
                     testTag = "verify_account_submit_button",
                     modifier = Modifier.fillMaxWidth(),
@@ -713,6 +725,22 @@ fun VerifyAccountScreen(
                             color = WePink
                         )
                     }
+                }
+
+                WeAppTextButton(
+                    onClick = onVerifyLater,
+                    enabled = !isVerifying && !isCancelingContact,
+                    autoTapLoading = false,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("verify_later_button")
+                ) {
+                    Text(
+                        text = "Verify Later (Continue to App)",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = WePurple
+                    )
                 }
 
                 Spacer(Modifier.height(20.dp))

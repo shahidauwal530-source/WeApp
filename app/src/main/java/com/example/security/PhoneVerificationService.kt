@@ -84,13 +84,23 @@ object PhoneVerificationService {
     fun formatE164Phone(dialCode: String, rawPhoneDigits: String): String {
         val cleanDial = dialCode.filter { it.isDigit() }.trimStart('0')
         val cleanRaw = rawPhoneDigits.trim()
-        if (cleanRaw.startsWith("+")) {
+        if (cleanRaw.startsWith("+") || cleanRaw.startsWith("00")) {
             val digits = cleanRaw.filter { it.isDigit() }.trimStart('0')
             return if (digits.length in 7..15) "+$digits" else ""
         }
-        val digitsOnly = cleanRaw.filter { it.isDigit() }.trimStart('0')
+        val rawDigitsOnly = cleanRaw.filter { it.isDigit() }
+        val hadLeadingZero = rawDigitsOnly.startsWith("0")
+        val digitsOnly = rawDigitsOnly.trimStart('0')
         if (digitsOnly.length < 7 || cleanDial.isEmpty()) return ""
-        val combined = if (digitsOnly.startsWith(cleanDial) && digitsOnly.length >= cleanDial.length + 7) {
+        val minAlreadyPrefixedLength = if (cleanDial.length == 1) {
+            cleanDial.length + 10
+        } else {
+            cleanDial.length + 7
+        }
+        val combined = if (!hadLeadingZero &&
+            digitsOnly.startsWith(cleanDial) &&
+            digitsOnly.length >= minAlreadyPrefixedLength
+        ) {
             digitsOnly
         } else {
             "$cleanDial$digitsOnly"
@@ -228,23 +238,25 @@ object PhoneVerificationService {
         language: String
     ): PhoneVerifyOutcome {
         return try {
-            val res = ApiClient.service().verifyPhoneOtp(
-                VerifyPhoneOtpRequest(
-                    phone = e164Phone,
-                    code = "",
-                    firebaseIdToken = firebaseIdToken,
-                    displayName = displayName.trim(),
-                    countryCode = country.code,
-                    countryName = country.name,
-                    countryFlag = country.flag,
-                    state = country.defaultState,
-                    city = country.defaultCity,
-                    currencyCode = country.currencyCode,
-                    language = language,
-                    deviceName = ApiClient.currentDeviceName(),
-                    deviceKey = ApiClient.currentDeviceKey()
+            val res = ApiClient.withColdStartRetry {
+                ApiClient.service().verifyPhoneOtp(
+                    VerifyPhoneOtpRequest(
+                        phone = e164Phone,
+                        code = "",
+                        firebaseIdToken = firebaseIdToken,
+                        displayName = displayName.trim(),
+                        countryCode = country.code,
+                        countryName = country.name,
+                        countryFlag = country.flag,
+                        state = country.defaultState,
+                        city = country.defaultCity,
+                        currencyCode = country.currencyCode,
+                        language = language,
+                        deviceName = ApiClient.currentDeviceName(),
+                        deviceKey = ApiClient.currentDeviceKey()
+                    )
                 )
-            )
+            }
             val user = res.user
             if (res.token.isBlank() || user == null) {
                 PhoneVerifyOutcome.Failed("Could not complete phone verification.")

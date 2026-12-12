@@ -395,6 +395,30 @@ fun WeAppRoot() {
                                                 initialUser = verifiedUser
                                             )
                                         },
+                                        onVerifyLater = {
+                                            val activeToken = ApiClient.getAuthToken()
+                                                ?.takeIf { it.isNotBlank() }
+                                                ?: pending.token
+                                            val currentUser = pending.user
+                                            ApiClient.configure(BuildConfig.WEAPP_API_BASE_URL, activeToken)
+                                            scope.launch {
+                                                prefsStore.setRememberSession(
+                                                    true,
+                                                    currentUser.email.ifBlank { currentUser.phone.ifBlank { currentUser.username } }
+                                                )
+                                                prefsStore.saveAuthSession(activeToken, currentUser.userId)
+                                                prefsStore.saveAccountSnapshot(currentUser)
+                                            }
+                                            pendingVerifySession = null
+                                            signInErrorMessage = null
+                                            signInInfoMessage = null
+                                            requireLockCheckOnLoad = false
+                                            sessionUnlocked = true
+                                            activeSession = ActiveSession(
+                                                userId = currentUser.userId,
+                                                initialUser = currentUser
+                                            )
+                                        },
                                         onChangeContact = {
                                             if (isCancelingPendingVerify) return@VerifyAccountScreen
                                             val matchedCountry = GlobalCountries.byCode(pending.user.countryCode)

@@ -5,6 +5,8 @@ import com.example.BuildConfig
 import com.example.data.normalizeApiBaseUrl
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.HttpException
@@ -88,6 +90,18 @@ object ApiClient {
             .addConverterFactory(MoshiConverterFactory.create(moshi))
             .build()
         return retrofit.create(WeAppApiService::class.java)
+    }
+
+    suspend fun <T> withColdStartRetry(block: suspend () -> T): T {
+        return try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (io: IOException) {
+            runCatching { service().getHealth() }
+            delay(750L)
+            block()
+        }
     }
 
     fun currentDeviceName(): String {

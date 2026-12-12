@@ -264,7 +264,7 @@ function createSmtpLineReader(socket) {
   socket.on('close', () => onError(new Error('SMTP connection closed unexpectedly.')));
 
   return {
-    readResponse(timeoutMs = 15000) {
+    readResponse(timeoutMs = 8000) {
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
           reject(new Error('SMTP server timed out waiting for response.'));
@@ -293,7 +293,7 @@ async function attemptSmtpDelivery({ host, port, useImplicitTls, user, pass, bar
   let socket;
   try {
     socket = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('SMTP connection timed out.')), 12000);
+      const timer = setTimeout(() => reject(new Error('SMTP connection timed out.')), 7000);
       const sock = useImplicitTls
         ? tls.connect({ host, port, servername: host, family: 4 }, () => { clearTimeout(timer); resolve(sock); })
         : net.connect({ host, port, family: 4 }, () => { clearTimeout(timer); resolve(sock); });
@@ -442,7 +442,11 @@ async function sendViaSmtp({ toEmail, subject, html, text }) {
 
 async function sendEmailOtpMessage(toEmail, code, purpose, language) {
   const payload = { toEmail, ...buildOtpEmailPayload(code, purpose, language) };
-  const providers = [sendViaSmtp, sendViaBrevo, sendViaSendGrid, sendViaResend];
+  const resendFrom = firstValidEnv(['RESEND_FROM_EMAIL', 'EMAIL_FROM', 'MAIL_FROM', 'FROM_EMAIL']);
+  const hasVerifiedResendDomain = Boolean(resendFrom && !/@resend\.dev\b/i.test(resendFrom));
+  const providers = hasVerifiedResendDomain
+    ? [sendViaBrevo, sendViaSendGrid, sendViaResend, sendViaSmtp]
+    : [sendViaBrevo, sendViaSendGrid, sendViaSmtp, sendViaResend];
   const errors = [];
 
   for (const sendFn of providers) {
@@ -452,7 +456,7 @@ async function sendEmailOtpMessage(toEmail, code, purpose, language) {
         return { sent: true, provider: result.provider };
       }
       if (result.configured && result.reason) {
-        console.warn(`[EMAIL_PROVIDER_FAILED] provider=${result.provider} reason=${result.reason}`);
+        console.warn(`[EMAIL_PROVIDER_FAILED] provider=${result.provider} reason=${deliveryReason(result.reason)}`);
         errors.push(result.reason);
       }
     } catch (err) {
@@ -465,13 +469,17 @@ async function sendEmailOtpMessage(toEmail, code, purpose, language) {
   if (errors.length === 0) {
     return {
       sent: false,
-      reason: 'Email OTP service is not configured on the server. Add SMTP_USER & SMTP_PASS (Gmail App Password), BREVO_API_KEY, SENDGRID_API_KEY, or RESEND_API_KEY + RESEND_FROM_EMAIL on Render.'
+      reason: 'Email OTP service is not configured on the server. Add BREVO_API_KEY + BREVO_FROM_EMAIL, SENDGRID_API_KEY, RESEND_API_KEY + RESEND_FROM_EMAIL, or SMTP_USER & SMTP_PASS on Render.'
     };
   }
   return {
     sent: false,
     reason: errors[0]
   };
+}
+
+function deliveryReason(reason) {
+  return String(reason || '').replace(/\s+/g, ' ').slice(0, 200);
 }
 
 module.exports = {

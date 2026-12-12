@@ -29,10 +29,8 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
-import java.io.IOException
 import java.security.SecureRandom
 import kotlin.coroutines.resume
 
@@ -208,11 +206,7 @@ object GoogleAuthService {
                     deviceKey = ApiClient.currentDeviceKey()
                 )
 
-                val authResponse = try {
-                    ApiClient.service().googleAuth(googleRequest)
-                } catch (io: IOException) {
-                    runCatching { ApiClient.service().getHealth() }
-                    delay(800L)
+                val authResponse = ApiClient.withColdStartRetry {
                     ApiClient.service().googleAuth(googleRequest)
                 }
 
@@ -250,11 +244,19 @@ object GoogleAuthService {
         } catch (_: GoogleIdTokenParsingException) {
             GoogleAuthOutcome.Failure("Could not verify Google account details. Please try again.")
         } catch (e: GetCredentialException) {
-            val detail = e.errorMessage?.toString().orEmpty()
+            val detail = listOfNotNull(
+                e.errorMessage?.toString()?.trim()?.takeIf { it.isNotEmpty() },
+                e.message?.trim()?.takeIf { it.isNotEmpty() }
+            ).firstOrNull().orEmpty()
             val message = when {
+                detail.contains("28436") || detail.contains("temporarily", ignoreCase = true) -> {
+                    "Google Sign-In is cooling down briefly after a previous dismissal. Please wait a moment and try again, or use Email / Phone."
+                }
                 detail.contains("reauth", ignoreCase = true) ||
                     detail.contains("developer", ignoreCase = true) ||
-                    detail.contains("10") -> {
+                    detail.contains("28444") ||
+                    detail.contains("[10]") ||
+                    detail.equals("10") -> {
                     "Google Sign-In configuration error ($detail). Ensure Google Sign-In and app SHA-1 are enabled in Firebase Console."
                 }
                 detail.isNotBlank() -> detail

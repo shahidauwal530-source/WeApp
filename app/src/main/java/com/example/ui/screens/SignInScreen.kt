@@ -124,6 +124,10 @@ fun SignInScreen(
     var twoFactorMaskedEmail by remember { mutableStateOf("") }
     val scrollState = rememberScrollState()
 
+    LaunchedEffect(Unit) {
+        runCatching { ApiClient.service().getHealth() }
+    }
+
     BackHandler(enabled = usePhoneSignIn) {
         usePhoneSignIn = false
         errorMessage = null
@@ -140,9 +144,11 @@ fun SignInScreen(
             val cleanUser = id.removePrefix("@")
             val validEmail = android.util.Patterns.EMAIL_ADDRESS.matcher(id).matches()
             val validUsername = cleanUser.length in 3..30 && cleanUser.matches(Regex("^[a-zA-Z0-9_]+$"))
-            val looksLikePhone = !id.contains("@") && !id.any { it.isLetter() } && id.filter { it.isDigit() }.length >= 7
-            val validPhone = looksLikePhone &&
-                PhoneVerificationService.formatE164Phone(signInDialCountry.dialCode, id).isNotBlank()
+            val digitCount = id.count { it.isDigit() }
+            val looksLikePhone = !id.contains("@") && !id.any { it.isLetter() } && digitCount in 7..15
+            val validPhone = looksLikePhone && (
+                !id.startsWith("+") || PhoneVerificationService.formatE164Phone("", id).isNotBlank()
+                )
             if (!validEmail && !validUsername && !validPhone) {
                 return "Enter a valid email, @username, or phone number."
             }
@@ -161,9 +167,6 @@ fun SignInScreen(
         if (signInPassword.isEmpty()) {
             return "Please enter your password."
         }
-        if (signInPassword.length < 8) {
-            return "Password must be at least 8 characters."
-        }
         return null
     }
 
@@ -180,14 +183,10 @@ fun SignInScreen(
             infoMessage = null
             try {
                 val rawIdentifier = signInIdentifier.trim()
-                val looksLikePhoneIdentifier = !usePhoneSignIn &&
-                    !rawIdentifier.contains("@") &&
-                    !rawIdentifier.any { it.isLetter() } &&
-                    rawIdentifier.filter { it.isDigit() }.length >= 7
                 val activeIdentifier = when {
                     usePhoneSignIn -> ""
-                    looksLikePhoneIdentifier -> PhoneVerificationService.formatE164Phone(
-                        signInDialCountry.dialCode,
+                    rawIdentifier.startsWith("+") -> PhoneVerificationService.formatE164Phone(
+                        "",
                         rawIdentifier
                     ).ifBlank { rawIdentifier }
                     else -> rawIdentifier
@@ -197,15 +196,17 @@ fun SignInScreen(
                 } else {
                     ""
                 }
-                val response = ApiClient.service().login(
-                    LoginRequest(
-                        identifier = activeIdentifier,
-                        phone = activePhone,
-                        password = signInPassword,
-                        deviceName = ApiClient.currentDeviceName(),
-                        deviceKey = ApiClient.currentDeviceKey()
+                val response = ApiClient.withColdStartRetry {
+                    ApiClient.service().login(
+                        LoginRequest(
+                            identifier = activeIdentifier,
+                            phone = activePhone,
+                            password = signInPassword,
+                            deviceName = ApiClient.currentDeviceName(),
+                            deviceKey = ApiClient.currentDeviceKey()
+                        )
                     )
-                )
+                }
                 val user = response.user
                 when {
                     response.requiresTwoFactor && response.challengeToken.isNotBlank() -> {
@@ -838,14 +839,16 @@ private fun TwoFactorLoginDialog(
             statusMessage = null
             isError = false
             try {
-                val res = ApiClient.service().verifyTwoFactor(
-                    VerifyTwoFactorRequest(
-                        challengeToken = challengeToken,
-                        code = codeInput,
-                        deviceName = ApiClient.currentDeviceName(),
-                        deviceKey = ApiClient.currentDeviceKey()
+                val res = ApiClient.withColdStartRetry {
+                    ApiClient.service().verifyTwoFactor(
+                        VerifyTwoFactorRequest(
+                            challengeToken = challengeToken,
+                            code = codeInput,
+                            deviceName = ApiClient.currentDeviceName(),
+                            deviceKey = ApiClient.currentDeviceKey()
+                        )
                     )
-                )
+                }
                 val user = res.user
                 if (res.token.isBlank() || user == null) {
                     isError = true
@@ -1004,14 +1007,16 @@ internal fun ForgotPasswordResetDialog(
         scope.launch {
             isResetting = true
             try {
-                ApiClient.service().forgotPasswordReset(
-                    ForgotPasswordResetRequest(
-                        email = emailInput.trim().lowercase(),
-                        code = codeInput.trim(),
-                        newPassword = newPassword,
-                        confirmPassword = confirmPassword
+                ApiClient.withColdStartRetry {
+                    ApiClient.service().forgotPasswordReset(
+                        ForgotPasswordResetRequest(
+                            email = emailInput.trim().lowercase(),
+                            code = codeInput.trim(),
+                            newPassword = newPassword,
+                            confirmPassword = confirmPassword
+                        )
                     )
-                )
+                }
                 onResetComplete(emailInput.trim())
             } catch (e: CancellationException) {
                 throw e

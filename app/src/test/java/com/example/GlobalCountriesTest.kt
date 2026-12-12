@@ -37,5 +37,10 @@ class GlobalCountriesTest {
         assertEquals(51, usStates.size)
         assertTrue(usStates.contains("California"))
         assertTrue(usStates.contains("Texas"))
+
+        assertEquals("+227", GlobalCountries.byCode("NE").dialCode)
+        assertEquals("+237", GlobalCountries.byCode("CM").dialCode)
+        assertEquals("+221", GlobalCountries.byCode("SN").dialCode)
+        assertEquals("+971", GlobalCountries.byCode("AE").dialCode)
     }
 }

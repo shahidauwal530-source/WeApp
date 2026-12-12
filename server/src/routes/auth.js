@@ -37,6 +37,7 @@ const authLimiter = rateLimit({
   max: 30,
   standardHeaders: true,
   legacyHeaders: false,
+  keyGenerator: (req) => getClientIp(req) || req.ip || 'unknown',
   message: { error: 'Too many authentication attempts. Please wait a few minutes.' }
 });
 
@@ -320,9 +321,39 @@ router.post('/register', requireDatabase, authLimiter, async (req, res, next) =>
 
     const conflict = await User.findOne({
       $or: [{ username }, { email }, { phone }]
-    }).select('username email phone').lean();
+    })
+      .select('+passwordHash username email phone emailVerified phoneVerified accountStatus userId tokenVersion')
+      .lean();
 
     if (conflict) {
+      const isSameUnverifiedRetry =
+        conflict.accountStatus !== 'deleted' &&
+        !conflict.emailVerified &&
+        !conflict.phoneVerified &&
+        conflict.username === username &&
+        conflict.email === email &&
+        conflict.phone === phone &&
+        Boolean(conflict.passwordHash) &&
+        (await bcrypt.compare(password, conflict.passwordHash));
+
+      if (isSameUnverifiedRetry) {
+        const existingFull = await User.findOneAndUpdate(
+          { userId: conflict.userId },
+          {
+            $set: {
+              lastIp: clientIp,
+              lastDeviceKey: deviceKey,
+              accountStatus: 'active'
+            }
+          },
+          { new: true }
+        ).lean();
+        if (existingFull) {
+          const retryToken = signAuthToken(existingFull.userId, existingFull.tokenVersion || 0);
+          return res.status(200).json({ token: retryToken, user: toPrivateUser(existingFull) });
+        }
+      }
+
       if (conflict.username === username) {
         return res.status(409).json({ error: `Username @${username} is already taken.` });
       }
@@ -456,7 +487,32 @@ router.post('/login', requireDatabase, authLimiter, async (req, res, next) => {
       return res.status(400).json({ error: 'Please enter your email, @username, or phone number.' });
     }
 
-    const user = await User.findOne(query).select('+passwordHash');
+    let user = await User.findOne(query).select('+passwordHash');
+
+    // If user entered a local phone number without country code (e.g. 08012345678),
+    // match only when there is a single unambiguous active user ending with those local digits.
+    const rawLoginPhoneInput = phone || identifier;
+    const isUnprefixedPhoneAttempt =
+      !user &&
+      rawLoginPhoneInput &&
+      !rawLoginPhoneInput.startsWith('+') &&
+      !rawLoginPhoneInput.includes('@') &&
+      !/[a-zA-Z]/.test(rawLoginPhoneInput);
+    if (isUnprefixedPhoneAttempt) {
+      const strippedLocal = rawLoginPhoneInput.replace(/\D/g, '').replace(/^0+/, '');
+      if (/^\d{7,11}$/.test(strippedLocal)) {
+        const suffixMatches = await User.find({
+          phone: { $regex: new RegExp(`^\\+\\d{1,4}${strippedLocal}$`) },
+          accountStatus: { $ne: 'deleted' }
+        })
+          .select('+passwordHash')
+          .limit(2);
+        if (suffixMatches.length === 1) {
+          user = suffixMatches[0];
+        }
+      }
+    }
+
     if (!user || user.accountStatus === 'deleted') {
       await logSecurityEvent({
         userId: 'anonymous',
@@ -928,6 +984,9 @@ router.post('/google', requireDatabase, authLimiter, async (req, res, next) => {
       isNewUser
     });
   } catch (err) {
+    if (err && err.code === 11000) {
+      return res.status(409).json({ error: 'This Google account or email is already linked. Please try again.' });
+    }
     return next(err);
   }
 });

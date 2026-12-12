@@ -77,7 +77,8 @@ fun VerificationScreen(
 
     var selectedTab by remember { mutableStateOf(VerificationMethod.EMAIL) }
     var codeInput by remember(selectedTab) { mutableStateOf("") }
-    var isSending by remember { mutableStateOf(false) }
+    var sendingMethod by remember { mutableStateOf<VerificationMethod?>(null) }
+    val isSending = sendingMethod == selectedTab
     var isVerifying by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
@@ -102,67 +103,85 @@ fun VerificationScreen(
     }
 
     fun sendEmailCode() {
-        if (isSending || emailCooldown > 0) return
+        if (sendingMethod == VerificationMethod.EMAIL || emailCooldown > 0) return
         scope.launch {
-            isSending = true
+            sendingMethod = VerificationMethod.EMAIL
             errorMessage = null
             infoMessage = null
-            when (
-                val res = EmailVerificationService.sendVerification(
-                    email = normalizedEmail,
-                    language = currentLanguage,
-                    purpose = "verify_email"
-                )
-            ) {
-                is EmailSendResult.OtpCodeSent -> {
-                    emailCooldown = res.cooldownSeconds
-                    infoMessage = if (currentLanguage == "ha") {
-                        "An tura lambar tabbatarwa ta lambobi 6 zuwa $normalizedEmail."
-                    } else {
-                        "A 6-digit verification code was sent to $normalizedEmail."
+            try {
+                when (
+                    val res = EmailVerificationService.sendVerification(
+                        email = normalizedEmail,
+                        language = currentLanguage,
+                        purpose = "verify_email"
+                    )
+                ) {
+                    is EmailSendResult.OtpCodeSent -> {
+                        emailCooldown = res.cooldownSeconds
+                        if (selectedTab == VerificationMethod.EMAIL) {
+                            infoMessage = if (currentLanguage == "ha") {
+                                "An tura lambar tabbatarwa ta lambobi 6 zuwa $normalizedEmail."
+                            } else {
+                                "A 6-digit verification code was sent to $normalizedEmail."
+                            }
+                        }
+                    }
+                    is EmailSendResult.AlreadyVerified -> {
+                        infoMessage = "Your email $normalizedEmail is verified!"
+                        onVerified(VerificationMethod.EMAIL)
+                    }
+                    is EmailSendResult.Error -> {
+                        if (res.cooldownRemainingSeconds > 0) {
+                            emailCooldown = res.cooldownRemainingSeconds
+                        }
+                        if (selectedTab == VerificationMethod.EMAIL) {
+                            errorMessage = res.message
+                        }
                     }
                 }
-                is EmailSendResult.AlreadyVerified -> {
-                    infoMessage = "Your email $normalizedEmail is verified!"
-                    onVerified(VerificationMethod.EMAIL)
-                }
-                is EmailSendResult.Error -> {
-                    if (res.cooldownRemainingSeconds > 0) {
-                        emailCooldown = res.cooldownRemainingSeconds
-                    }
-                    errorMessage = res.message
+            } finally {
+                if (sendingMethod == VerificationMethod.EMAIL) {
+                    sendingMethod = null
                 }
             }
-            isSending = false
         }
     }
 
     fun sendPhoneSmsCode(isResend: Boolean = false) {
-        if (isSending || (isResend && phoneCooldown > 0)) return
+        if (sendingMethod == VerificationMethod.PHONE || (isResend && phoneCooldown > 0)) return
         if (e164Phone.isBlank()) {
             errorMessage = "Invalid phone number."
             return
         }
         scope.launch {
-            isSending = true
+            sendingMethod = VerificationMethod.PHONE
             errorMessage = null
             infoMessage = null
-            when (val event = PhoneVerificationService.sendPhoneOtp(context, e164Phone)) {
-                is PhoneSendEvent.CodeSent -> {
-                    phoneCooldown = event.cooldownSeconds
-                    infoMessage = "A 6-digit SMS code was sent to ${event.e164Phone}."
-                }
-                is PhoneSendEvent.AutoVerified -> {
-                    onVerified(VerificationMethod.PHONE)
-                }
-                is PhoneSendEvent.Failed -> {
-                    if (event.cooldownSeconds != null && event.cooldownSeconds > 0) {
+            try {
+                when (val event = PhoneVerificationService.sendPhoneOtp(context, e164Phone)) {
+                    is PhoneSendEvent.CodeSent -> {
                         phoneCooldown = event.cooldownSeconds
+                        if (selectedTab == VerificationMethod.PHONE) {
+                            infoMessage = "A 6-digit SMS code was sent to ${event.e164Phone}."
+                        }
                     }
-                    errorMessage = event.message
+                    is PhoneSendEvent.AutoVerified -> {
+                        onVerified(VerificationMethod.PHONE)
+                    }
+                    is PhoneSendEvent.Failed -> {
+                        if (event.cooldownSeconds != null && event.cooldownSeconds > 0) {
+                            phoneCooldown = event.cooldownSeconds
+                        }
+                        if (selectedTab == VerificationMethod.PHONE) {
+                            errorMessage = event.message
+                        }
+                    }
+                }
+            } finally {
+                if (sendingMethod == VerificationMethod.PHONE) {
+                    sendingMethod = null
                 }
             }
-            isSending = false
         }
     }
 

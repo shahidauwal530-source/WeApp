@@ -86,13 +86,15 @@ object FirebaseVerificationService {
         return when (val result = EmailVerificationService.verifyOtpViaServer(email, cleanCode)) {
             is EmailVerifyResult.Verified -> {
                 try {
-                    val serverUser = ApiClient.service().markEmailVerified(
-                        MarkEmailVerifiedRequest(
-                            email = result.email,
-                            verificationProof = result.verificationProof,
-                            code = cleanCode
+                    val serverUser = ApiClient.withColdStartRetry {
+                        ApiClient.service().markEmailVerified(
+                            MarkEmailVerifiedRequest(
+                                email = result.email,
+                                verificationProof = result.verificationProof,
+                                code = cleanCode
+                            )
                         )
-                    ).user
+                    }.user
                     if (serverUser != null) {
                         FirebaseVerifyCodeResult.Success(serverUser)
                     } else {
@@ -256,23 +258,25 @@ object FirebaseVerificationService {
     ): FirebaseVerifyCodeResult {
         return try {
             val country = GlobalCountries.byCode(currentUser.countryCode)
-            val phoneRes = ApiClient.service().verifyPhoneOtp(
-                VerifyPhoneOtpRequest(
-                    phone = currentUser.phone,
-                    code = "",
-                    firebaseIdToken = idToken,
-                    displayName = currentUser.displayName,
-                    countryCode = country.code,
-                    countryName = country.name,
-                    countryFlag = country.flag,
-                    state = currentUser.state.ifBlank { country.defaultState },
-                    city = currentUser.city.ifBlank { country.defaultCity },
-                    currencyCode = currentUser.currencyCode.ifBlank { country.currencyCode },
-                    language = currentUser.language.ifBlank { "en" },
-                    deviceName = ApiClient.currentDeviceName(),
-                    deviceKey = ApiClient.currentDeviceKey()
+            val phoneRes = ApiClient.withColdStartRetry {
+                ApiClient.service().verifyPhoneOtp(
+                    VerifyPhoneOtpRequest(
+                        phone = currentUser.phone,
+                        code = "",
+                        firebaseIdToken = idToken,
+                        displayName = currentUser.displayName,
+                        countryCode = country.code,
+                        countryName = country.name,
+                        countryFlag = country.flag,
+                        state = currentUser.state.ifBlank { country.defaultState },
+                        city = currentUser.city.ifBlank { country.defaultCity },
+                        currencyCode = currentUser.currencyCode.ifBlank { country.currencyCode },
+                        language = currentUser.language.ifBlank { "en" },
+                        deviceName = ApiClient.currentDeviceName(),
+                        deviceKey = ApiClient.currentDeviceKey()
+                    )
                 )
-            )
+            }
             val serverUser = phoneRes.user
             if (phoneRes.token.isBlank() || serverUser == null) {
                 FirebaseVerifyCodeResult.Error("Could not confirm phone verification with server.")
