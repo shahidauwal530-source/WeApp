@@ -10,7 +10,7 @@ const {
   VerificationCode,
   toPrivateUser
 } = require('../models');
-const { requireDatabase } = require('../config/db');
+const { requireDatabase, ensureCleanIndexes } = require('../config/db');
 const {
   requireAuth,
   verifyFirebaseToken,
@@ -93,6 +93,212 @@ async function generateUniqueUsername(seed) {
     if (!(await User.exists({ username: candidate }))) return candidate;
   }
   return `weapp_${crypto.randomBytes(5).toString('hex')}`;
+}
+
+const INTERNAL_OR_LEGACY_DUP_FIELDS = new Set([
+  'firebaseUid',
+  'uid',
+  'id',
+  'userId',
+  'idempotencyKey',
+  'mobile',
+  'phoneNumber'
+]);
+
+function extractDuplicateKeyInfo(err) {
+  const fields = [];
+  const values = {};
+
+  if (err && err.keyPattern && typeof err.keyPattern === 'object') {
+    for (const k of Object.keys(err.keyPattern)) {
+      if (k && !fields.includes(k)) fields.push(k);
+    }
+  }
+  if (err && err.keyValue && typeof err.keyValue === 'object') {
+    for (const [k, v] of Object.entries(err.keyValue)) {
+      if (k && !fields.includes(k)) fields.push(k);
+      values[k] = v;
+    }
+  }
+
+  const msg = String((err && err.message) || '');
+  if (fields.length === 0) {
+    const dupKeyBlock = msg.match(/dup key:\s*\{([^}]+)\}/i);
+    if (dupKeyBlock && dupKeyBlock[1]) {
+      const pairs = dupKeyBlock[1].split(',');
+      for (const pair of pairs) {
+        const idx = pair.indexOf(':');
+        if (idx > 0) {
+          const k = pair.slice(0, idx).trim().replace(/^["']|["']$/g, '');
+          const rawVal = pair.slice(idx + 1).trim();
+          if (k && !fields.includes(k)) fields.push(k);
+          if (rawVal === 'null') values[k] = null;
+          else if (rawVal === '""' || rawVal === "''") values[k] = '';
+          else values[k] = rawVal.replace(/^["']|["']$/g, '');
+        }
+      }
+    }
+  }
+  if (fields.length === 0) {
+    const indexMatch = msg.match(/index:\s*([A-Za-z0-9_.-]+)/i);
+    if (indexMatch && indexMatch[1]) {
+      const stripped = indexMatch[1].replace(/_-?1$/, '').trim();
+      if (stripped) fields.push(stripped);
+    }
+  }
+
+  return { fields, values };
+}
+
+function classifyDuplicateKeyError(err, candidate = {}) {
+  const { fields, values } = extractDuplicateKeyInfo(err);
+
+  for (const field of fields) {
+    const hasKeyValue = Object.prototype.hasOwnProperty.call(values, field);
+    const val = values[field];
+    if (INTERNAL_OR_LEGACY_DUP_FIELDS.has(field)) {
+      return { kind: 'stale_or_internal', field, fields };
+    }
+    if (
+      (field === 'email' || field === 'phone' || field === 'googleId') &&
+      hasKeyValue &&
+      (val === null || val === '')
+    ) {
+      return { kind: 'stale_or_internal', field, fields };
+    }
+  }
+
+  if (fields.includes('username')) {
+    const uname = cleanString(candidate.username || values.username, 30);
+    return {
+      kind: 'conflict',
+      field: 'username',
+      fields,
+      message: uname ? `Username @${uname} is already taken.` : 'This username is already taken.'
+    };
+  }
+  if (fields.includes('email')) {
+    return {
+      kind: 'conflict',
+      field: 'email',
+      fields,
+      message: 'An account with this email already exists. Please Sign In.'
+    };
+  }
+  if (fields.includes('phone')) {
+    return {
+      kind: 'conflict',
+      field: 'phone',
+      fields,
+      message: 'An account with this phone number already exists.'
+    };
+  }
+  if (fields.includes('googleId')) {
+    return {
+      kind: 'conflict',
+      field: 'googleId',
+      fields,
+      message: 'This Google account is already linked to another WeApp account.'
+    };
+  }
+
+  return {
+    kind: 'stale_or_internal',
+    field: fields[0] || 'unknown',
+    fields
+  };
+}
+
+async function createUserWithIndexHeal(buildPayload, candidate = {}) {
+  try {
+    return await User.create(buildPayload(false));
+  } catch (err) {
+    if (err && err.code === 11000) {
+      const info = classifyDuplicateKeyError(err, candidate);
+      if (info.kind === 'stale_or_internal') {
+        console.warn(`[AUTH_INDEX_HEAL] Retrying User.create after 11000 on ${info.field}: ${err.message}`);
+        await ensureCleanIndexes({ force: true }).catch(() => {});
+        return await User.create(buildPayload(info.field === 'userId'));
+      }
+    }
+    throw err;
+  }
+}
+
+async function recordLoginSession({ userId, deviceKey, deviceName, city, countryName }) {
+  try {
+    await LoginSession.findOneAndUpdate(
+      { userId, deviceKey },
+      {
+        $set: {
+          deviceName,
+          city: city || 'Global',
+          countryName: countryName || 'Global',
+          activeFlag: true
+        }
+      },
+      { upsert: true, new: true }
+    );
+  } catch (err) {
+    console.warn('[AUTH_SESSION_WARN]', err && err.message ? err.message : err);
+  }
+}
+
+async function recordPostSignupSideEffects({
+  userId,
+  deviceKey,
+  deviceName,
+  city,
+  countryName,
+  countryFlag,
+  notifBody,
+  includeSession = false
+}) {
+  try {
+    const tasks = [
+      WalletTransaction.findOneAndUpdate(
+        { userId, idempotencyKey: 'welcome_bonus' },
+        {
+          $setOnInsert: {
+            userId,
+            title: 'Welcome to WeApp Bonus',
+            txType: 'earn',
+            amount: 100,
+            idempotencyKey: 'welcome_bonus'
+          }
+        },
+        { upsert: true, new: true }
+      ),
+      UserNotification.create({
+        userId,
+        actorId: userId,
+        actorName: 'WeApp Global',
+        notifType: 'system',
+        title: `Welcome to WeApp ${countryFlag}`,
+        body: notifBody,
+        readFlag: false
+      })
+    ];
+    if (includeSession) {
+      tasks.push(
+        LoginSession.findOneAndUpdate(
+          { userId, deviceKey },
+          {
+            $set: {
+              deviceName,
+              city: city || 'Global',
+              countryName: countryName || 'Global',
+              activeFlag: true
+            }
+          },
+          { upsert: true, new: true }
+        )
+      );
+    }
+    await Promise.all(tasks);
+  } catch (err) {
+    console.warn('[AUTH_POST_SIGNUP_WARN]', err && err.message ? err.message : err);
+  }
 }
 
 const WEAPP_DEFAULT_GOOGLE_CLIENT_IDS = [
@@ -363,76 +569,74 @@ router.post('/register', requireDatabase, authLimiter, async (req, res, next) =>
       return res.status(409).json({ error: 'An account with this phone number already exists.' });
     }
 
-    const userId = `u_${crypto.randomBytes(12).toString('hex')}`;
+    let userId = `u_${crypto.randomBytes(12).toString('hex')}`;
     const passwordHash = await bcrypt.hash(password, 12);
 
-    const createdUser = await User.create({
-      userId,
-      username,
-      displayName,
-      email,
-      emailVerified: false,
-      phone,
-      countryCode,
-      countryName,
-      countryFlag,
-      state,
-      city,
-      currencyCode,
-      bio,
-      dateOfBirth,
-      gender,
-      photoUrl,
-      plan: 'FREE',
-      coins: 100,
-      rankPoints: 10,
-      darkMode: themeMode === 'dark',
-      themeMode,
-      fontSize: 'medium',
-      language,
-      passwordLockEnabled,
-      passwordHash,
-      passwordUpdatedAt: new Date(),
-      registrationIp: clientIp,
-      lastIp: clientIp,
-      lastDeviceKey: deviceKey,
-      tokenVersion: 0,
-      accountStatus: 'active'
-    });
+    const createdUser = await createUserWithIndexHeal(
+      (regenerateUserId) => {
+        if (regenerateUserId) {
+          userId = `u_${crypto.randomBytes(12).toString('hex')}`;
+        }
+        return {
+          userId,
+          username,
+          displayName,
+          email,
+          emailVerified: false,
+          phone,
+          countryCode,
+          countryName,
+          countryFlag,
+          state,
+          city,
+          currencyCode,
+          bio,
+          dateOfBirth,
+          gender,
+          photoUrl,
+          plan: 'FREE',
+          coins: 100,
+          rankPoints: 10,
+          darkMode: themeMode === 'dark',
+          themeMode,
+          fontSize: 'medium',
+          language,
+          passwordLockEnabled,
+          passwordHash,
+          passwordUpdatedAt: new Date(),
+          registrationIp: clientIp,
+          lastIp: clientIp,
+          lastDeviceKey: deviceKey,
+          tokenVersion: 0,
+          accountStatus: 'active'
+        };
+      },
+      { username, email, phone }
+    );
 
     const locationSummary = [city, state, countryName].filter(Boolean).join(', ');
-    await Promise.all([
-      WalletTransaction.create({
-        userId,
-        title: 'Welcome to WeApp Bonus',
-        txType: 'earn',
-        amount: 100,
-        idempotencyKey: 'welcome_bonus'
-      }),
-      UserNotification.create({
-        userId,
-        actorId: userId,
-        actorName: 'WeApp Global',
-        notifType: 'system',
-        title: `Welcome to WeApp ${countryFlag}`,
-        body: `Your global account is live in ${locationSummary}. +100 WeCoins added!`,
-        readFlag: false
-      }),
-      LoginSession.create({
-        userId,
-        deviceKey,
-        deviceName,
-        city,
-        countryName,
-        activeFlag: true
-      })
-    ]);
+    await recordPostSignupSideEffects({
+      userId: createdUser.userId,
+      deviceKey,
+      deviceName,
+      city,
+      countryName,
+      countryFlag,
+      notifBody: `Your global account is live in ${locationSummary}. +100 WeCoins added!`,
+      includeSession: true
+    });
 
-    const token = signAuthToken(userId, 0);
+    const token = signAuthToken(createdUser.userId, 0);
     return res.status(201).json({ token, user: toPrivateUser(createdUser.toObject()) });
   } catch (err) {
     if (err && err.code === 11000) {
-      return res.status(409).json({ error: 'Username, email, or phone number is already registered.' });
+      const info = classifyDuplicateKeyError(err, {
+        username: cleanString(req.body?.username, 30).toLowerCase().replace(/^@/, '')
+      });
+      if (info.kind === 'conflict' && info.message) {
+        return res.status(409).json({ error: info.message });
+      }
+      return res.status(503).json({ error: 'Registration service is updating database indexes. Please tap Create Account again.' });
     }
     return next(err);
   }
@@ -627,18 +831,13 @@ router.post('/login', requireDatabase, authLimiter, async (req, res, next) => {
       });
     }
 
-    await LoginSession.findOneAndUpdate(
-      { userId: user.userId, deviceKey },
-      {
-        $set: {
-          deviceName,
-          city: user.city || 'Global',
-          countryName: user.countryName || 'Global',
-          activeFlag: true
-        }
-      },
-      { upsert: true, new: true }
-    );
+    await recordLoginSession({
+      userId: user.userId,
+      deviceKey,
+      deviceName,
+      city: user.city || 'Global',
+      countryName: user.countryName || 'Global'
+    });
 
     const token = signAuthToken(user.userId, user.tokenVersion || 0);
     return res.json({ token, user: toPrivateUser(user.toObject()) });
@@ -699,18 +898,13 @@ router.post('/login/verify-2fa', requireDatabase, authLimiter, async (req, res, 
     const effectiveDeviceKey = decoded.deviceKey || deviceKey;
     const effectiveDeviceName = decoded.deviceName || deviceName;
 
-    await LoginSession.findOneAndUpdate(
-      { userId: user.userId, deviceKey: effectiveDeviceKey },
-      {
-        $set: {
-          deviceName: effectiveDeviceName,
-          city: user.city || 'Global',
-          countryName: user.countryName || 'Global',
-          activeFlag: true
-        }
-      },
-      { upsert: true, new: true }
-    );
+    await recordLoginSession({
+      userId: user.userId,
+      deviceKey: effectiveDeviceKey,
+      deviceName: effectiveDeviceName,
+      city: user.city || 'Global',
+      countryName: user.countryName || 'Global'
+    });
 
     const token = signAuthToken(user.userId, user.tokenVersion || 0);
     return res.json({ token, user: toPrivateUser(user.toObject()) });
@@ -884,59 +1078,59 @@ router.post('/google', requireDatabase, authLimiter, async (req, res, next) => {
     let isNewUser = false;
     if (!user) {
       isNewUser = true;
-      const userId = `u_${crypto.randomBytes(12).toString('hex')}`;
+      let userId = `u_${crypto.randomBytes(12).toString('hex')}`;
       const usernameSeed = verification.email.split('@')[0] || verification.displayName;
       const username = await generateUniqueUsername(usernameSeed);
 
-      user = await User.create({
-        userId,
-        googleId: verification.googleId,
-        username,
-        displayName: verification.displayName,
-        email: verification.email,
-        emailVerified: true,
-        emailVerifiedAt: new Date(),
-        countryCode,
-        countryName,
-        countryFlag,
-        state,
-        city,
-        currencyCode,
-        photoUrl: verification.photoUrl,
-        plan: 'FREE',
-        coins: 100,
-        rankPoints: 10,
-        darkMode: false,
-        themeMode: 'light',
-        fontSize: 'medium',
-        language,
-        passwordLockEnabled: false,
-        registrationIp: clientIp,
-        lastIp: clientIp,
-        lastDeviceKey: deviceKey,
-        tokenVersion: 0,
-        accountStatus: 'active'
-      });
+      user = await createUserWithIndexHeal(
+        (regenerateUserId) => {
+          if (regenerateUserId) {
+            userId = `u_${crypto.randomBytes(12).toString('hex')}`;
+          }
+          return {
+            userId,
+            googleId: verification.googleId,
+            username,
+            displayName: verification.displayName,
+            email: verification.email,
+            emailVerified: true,
+            emailVerifiedAt: new Date(),
+            countryCode,
+            countryName,
+            countryFlag,
+            state,
+            city,
+            currencyCode,
+            photoUrl: verification.photoUrl,
+            plan: 'FREE',
+            coins: 100,
+            rankPoints: 10,
+            darkMode: false,
+            themeMode: 'light',
+            fontSize: 'medium',
+            language,
+            passwordLockEnabled: false,
+            registrationIp: clientIp,
+            lastIp: clientIp,
+            lastDeviceKey: deviceKey,
+            tokenVersion: 0,
+            accountStatus: 'active'
+          };
+        },
+        { username, email: verification.email }
+      );
 
       const locationSummary = [city, state, countryName].filter(Boolean).join(', ');
-      await Promise.all([
-        WalletTransaction.create({
-          userId,
-          title: 'Welcome to WeApp Bonus',
-          txType: 'earn',
-          amount: 100,
-          idempotencyKey: 'welcome_bonus'
-        }),
-        UserNotification.create({
-          userId,
-          actorId: userId,
-          actorName: 'WeApp Global',
-          notifType: 'system',
-          title: `Welcome to WeApp ${countryFlag}`,
-          body: `Your Google account is connected in ${locationSummary}. +100 WeCoins added!`,
-          readFlag: false
-        })
-      ]);
+      await recordPostSignupSideEffects({
+        userId: user.userId,
+        deviceKey,
+        deviceName,
+        city,
+        countryName,
+        countryFlag,
+        notifBody: `Your Google account is connected in ${locationSummary}. +100 WeCoins added!`,
+        includeSession: false
+      });
     } else {
       let changed = false;
       if (!user.googleId) {
@@ -964,18 +1158,13 @@ router.post('/google', requireDatabase, authLimiter, async (req, res, next) => {
       if (changed) await user.save();
     }
 
-    await LoginSession.findOneAndUpdate(
-      { userId: user.userId, deviceKey },
-      {
-        $set: {
-          deviceName,
-          city: user.city || city,
-          countryName: user.countryName || countryName,
-          activeFlag: true
-        }
-      },
-      { upsert: true, new: true }
-    );
+    await recordLoginSession({
+      userId: user.userId,
+      deviceKey,
+      deviceName,
+      city: user.city || city,
+      countryName: user.countryName || countryName
+    });
 
     const token = signAuthToken(user.userId, user.tokenVersion || 0);
     return res.status(isNewUser ? 201 : 200).json({
@@ -985,7 +1174,11 @@ router.post('/google', requireDatabase, authLimiter, async (req, res, next) => {
     });
   } catch (err) {
     if (err && err.code === 11000) {
-      return res.status(409).json({ error: 'This Google account or email is already linked. Please try again.' });
+      const info = classifyDuplicateKeyError(err);
+      if (info.kind === 'conflict' && info.message) {
+        return res.status(409).json({ error: info.message });
+      }
+      return res.status(503).json({ error: 'Google sign-in is updating database indexes. Please try again.' });
     }
     return next(err);
   }
@@ -1076,56 +1269,56 @@ router.post('/verify-phone-otp', requireDatabase, authLimiter, async (req, res, 
     let isNewUser = false;
     if (!user) {
       isNewUser = true;
-      const userId = `u_${crypto.randomBytes(12).toString('hex')}`;
+      let userId = `u_${crypto.randomBytes(12).toString('hex')}`;
       const username = await generateUniqueUsername(`user_${digitsOnly.slice(-6)}`);
       const resolvedName = displayNameInput || `WeApp ${digitsOnly.slice(-4)}`;
 
-      user = await User.create({
-        userId,
-        username,
-        displayName: resolvedName,
-        phone,
-        phoneVerified: true,
-        countryCode,
-        countryName,
-        countryFlag,
-        state,
-        city,
-        currencyCode,
-        plan: 'FREE',
-        coins: 100,
-        rankPoints: 10,
-        darkMode: false,
-        themeMode: 'light',
-        fontSize: 'medium',
-        language,
-        passwordLockEnabled: false,
-        registrationIp: clientIp,
-        lastIp: clientIp,
-        lastDeviceKey: deviceKey,
-        tokenVersion: 0,
-        accountStatus: 'active'
-      });
+      user = await createUserWithIndexHeal(
+        (regenerateUserId) => {
+          if (regenerateUserId) {
+            userId = `u_${crypto.randomBytes(12).toString('hex')}`;
+          }
+          return {
+            userId,
+            username,
+            displayName: resolvedName,
+            phone,
+            phoneVerified: true,
+            countryCode,
+            countryName,
+            countryFlag,
+            state,
+            city,
+            currencyCode,
+            plan: 'FREE',
+            coins: 100,
+            rankPoints: 10,
+            darkMode: false,
+            themeMode: 'light',
+            fontSize: 'medium',
+            language,
+            passwordLockEnabled: false,
+            registrationIp: clientIp,
+            lastIp: clientIp,
+            lastDeviceKey: deviceKey,
+            tokenVersion: 0,
+            accountStatus: 'active'
+          };
+        },
+        { username, phone }
+      );
 
       const locationSummary = [city, state, countryName].filter(Boolean).join(', ');
-      await Promise.all([
-        WalletTransaction.create({
-          userId,
-          title: 'Welcome to WeApp Bonus',
-          txType: 'earn',
-          amount: 100,
-          idempotencyKey: 'welcome_bonus'
-        }),
-        UserNotification.create({
-          userId,
-          actorId: userId,
-          actorName: 'WeApp Global',
-          notifType: 'system',
-          title: `Welcome to WeApp ${countryFlag}`,
-          body: `Your phone account is verified in ${locationSummary}. +100 WeCoins added!`,
-          readFlag: false
-        })
-      ]);
+      await recordPostSignupSideEffects({
+        userId: user.userId,
+        deviceKey,
+        deviceName,
+        city,
+        countryName,
+        countryFlag,
+        notifBody: `Your phone account is verified in ${locationSummary}. +100 WeCoins added!`,
+        includeSession: false
+      });
     } else {
       user.phone = phone;
       user.phoneVerified = true;
@@ -1139,18 +1332,13 @@ router.post('/verify-phone-otp', requireDatabase, authLimiter, async (req, res, 
       await user.save();
     }
 
-    await LoginSession.findOneAndUpdate(
-      { userId: user.userId, deviceKey },
-      {
-        $set: {
-          deviceName,
-          city: user.city || city,
-          countryName: user.countryName || countryName,
-          activeFlag: true
-        }
-      },
-      { upsert: true, new: true }
-    );
+    await recordLoginSession({
+      userId: user.userId,
+      deviceKey,
+      deviceName,
+      city: user.city || city,
+      countryName: user.countryName || countryName
+    });
 
     const token = signAuthToken(user.userId, user.tokenVersion || 0);
     return res.status(isNewUser ? 201 : 200).json({
@@ -1159,6 +1347,13 @@ router.post('/verify-phone-otp', requireDatabase, authLimiter, async (req, res, 
       isNewUser
     });
   } catch (err) {
+    if (err && err.code === 11000) {
+      const info = classifyDuplicateKeyError(err);
+      if (info.kind === 'conflict' && info.message) {
+        return res.status(409).json({ error: info.message });
+      }
+      return res.status(503).json({ error: 'Phone verification is updating database indexes. Please try again.' });
+    }
     return next(err);
   }
 });
@@ -1418,37 +1613,40 @@ router.post('/sync-user', requireDatabase, verifyFirebaseToken, async (req, res,
           : await generateUniqueUsername(requestedUsername || (tokenEmail ? tokenEmail.split('@')[0] : resolvedName));
       const resolvedPhoto = bodyPhoto || tokenPicture || '';
 
-      user = await User.create({
-        firebaseUid: uid,
-        userId: uid,
-        username: usernameSeed,
-        name: resolvedName,
-        displayName: resolvedName,
-        email: tokenEmail || undefined,
-        emailVerified: Boolean(tokenEmail),
-        emailVerifiedAt: tokenEmail ? new Date() : null,
-        photoURL: resolvedPhoto,
-        photoUrl: resolvedPhoto,
-        country,
-        countryCode,
-        countryName: country,
-        countryFlag,
-        city,
-        language,
-        currency,
-        currencyCode: currency,
-        coins: 0,
-        isPRO: false,
-        plan: 'FREE',
-        fcmToken,
-        privacy: {
-          whoCanSeePosts: 'Everyone',
-          whoCanMessage: 'Everyone'
-        },
-        registrationIp: clientIp,
-        lastIp: clientIp,
-        accountStatus: 'active'
-      });
+      user = await createUserWithIndexHeal(
+        () => ({
+          firebaseUid: uid,
+          userId: uid,
+          username: usernameSeed,
+          name: resolvedName,
+          displayName: resolvedName,
+          email: tokenEmail || undefined,
+          emailVerified: Boolean(tokenEmail),
+          emailVerifiedAt: tokenEmail ? new Date() : null,
+          photoURL: resolvedPhoto,
+          photoUrl: resolvedPhoto,
+          country,
+          countryCode,
+          countryName: country,
+          countryFlag,
+          city,
+          language,
+          currency,
+          currencyCode: currency,
+          coins: 0,
+          isPRO: false,
+          plan: 'FREE',
+          fcmToken,
+          privacy: {
+            whoCanSeePosts: 'Everyone',
+            whoCanMessage: 'Everyone'
+          },
+          registrationIp: clientIp,
+          lastIp: clientIp,
+          accountStatus: 'active'
+        }),
+        { username: usernameSeed, email: tokenEmail }
+      );
     } else {
       let changed = false;
       if (!user.firebaseUid) {
@@ -1487,6 +1685,10 @@ router.post('/sync-user', requireDatabase, verifyFirebaseToken, async (req, res,
     });
   } catch (err) {
     if (err && err.code === 11000) {
+      const info = classifyDuplicateKeyError(err);
+      if (info.kind === 'conflict' && info.message) {
+        return res.status(409).json({ error: info.message });
+      }
       return res.status(409).json({ error: 'Account conflict while syncing user profile.' });
     }
     return next(err);
@@ -1494,4 +1696,5 @@ router.post('/sync-user', requireDatabase, verifyFirebaseToken, async (req, res,
 });
 
 router.isValidStrongPassword = isValidStrongPassword;
+router.classifyDuplicateKeyError = classifyDuplicateKeyError;
 module.exports = router;

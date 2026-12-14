@@ -255,3 +255,53 @@ test('requireEmailVerified allows email-verified or phone-verified users and blo
   assert.equal(statusCode, 403);
   assert.equal(jsonBody.code, 'EMAIL_VERIFICATION_REQUIRED');
 });
+
+test('classifyDuplicateKeyError distinguishes stale/null unique index errors from real user conflicts', () => {
+  const authRouter = require('../src/routes/auth');
+  const classify = authRouter.classifyDuplicateKeyError;
+
+  const staleFirebase = classify({
+    code: 11000,
+    keyPattern: { firebaseUid: 1 },
+    keyValue: { firebaseUid: null },
+    message: 'E11000 duplicate key error collection: weapp.users index: firebaseUid_1 dup key: { firebaseUid: null }'
+  });
+  assert.equal(staleFirebase.kind, 'stale_or_internal');
+  assert.equal(staleFirebase.field, 'firebaseUid');
+
+  const staleLegacyUid = classify({
+    code: 11000,
+    message: 'E11000 duplicate key error collection: weapp.users index: uid_1 dup key: { uid: null }'
+  });
+  assert.equal(staleLegacyUid.kind, 'stale_or_internal');
+  assert.equal(staleLegacyUid.field, 'uid');
+
+  const staleNullEmail = classify({
+    code: 11000,
+    keyPattern: { email: 1 },
+    keyValue: { email: null },
+    message: 'E11000 duplicate key error collection: weapp.users index: email_1 dup key: { email: null }'
+  });
+  assert.equal(staleNullEmail.kind, 'stale_or_internal');
+
+  const realUsername = classify(
+    {
+      code: 11000,
+      keyPattern: { username: 1 },
+      keyValue: { username: 'amina_b' }
+    },
+    { username: 'amina_b' }
+  );
+  assert.equal(realUsername.kind, 'conflict');
+  assert.equal(realUsername.field, 'username');
+  assert.match(realUsername.message, /@amina_b/);
+
+  const realEmail = classify({
+    code: 11000,
+    keyPattern: { email: 1 },
+    keyValue: { email: 'amina@example.com' }
+  });
+  assert.equal(realEmail.kind, 'conflict');
+  assert.equal(realEmail.field, 'email');
+  assert.match(realEmail.message, /email already exists/i);
+});

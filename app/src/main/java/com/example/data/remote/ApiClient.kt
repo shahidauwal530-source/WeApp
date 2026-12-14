@@ -101,6 +101,14 @@ object ApiClient {
             runCatching { service().getHealth() }
             delay(750L)
             block()
+        } catch (http: HttpException) {
+            if (http.code() == 502 || http.code() == 504) {
+                runCatching { service().getHealth() }
+                delay(1000L)
+                block()
+            } else {
+                throw http
+            }
         }
     }
 

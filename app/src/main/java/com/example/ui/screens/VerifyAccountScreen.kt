@@ -149,7 +149,7 @@ fun VerifyAccountScreen(
                                 timerGeneration++
                             }
                             if (selectedMethod == VerifyContactMethod.EMAIL) {
-                                errorMessage = res.message
+                                errorMessage = formatVerifyErrorMessage(res.message, VerifyContactMethod.EMAIL)
                             }
                         }
                     }
@@ -618,6 +618,21 @@ fun VerifyAccountScreen(
                                     )
                                 }
                             }
+                            WeAppTextButton(
+                                onClick = onVerifyLater,
+                                enabled = !isVerifying && !isCancelingContact,
+                                autoTapLoading = false,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("verify_error_continue_button")
+                            ) {
+                                Text(
+                                    text = "Continue to App (Verify Later)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = WePurple
+                                )
+                            }
                         }
                     }
                 }
@@ -787,5 +802,22 @@ private fun VerifyMethodTab(
                 color = if (selected) Color.White else colorScheme.onSurfaceVariant
             )
         }
+    }
+}
+
+private fun formatVerifyErrorMessage(raw: String, method: VerifyContactMethod): String {
+    if (method != VerifyContactMethod.EMAIL) return raw
+    val lower = raw.lowercase()
+    return if (
+        lower.contains("resend") ||
+        lower.contains("brevo") ||
+        lower.contains("sendgrid") ||
+        lower.contains("smtp") ||
+        lower.contains("not configured on the server") ||
+        lower.contains("temporarily unavailable")
+    ) {
+        "Email verification is temporarily unavailable. You can verify via SMS or continue to the app and verify later."
+    } else {
+        raw
     }
 }

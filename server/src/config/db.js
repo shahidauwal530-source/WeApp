@@ -2,6 +2,96 @@ const mongoose = require('mongoose');
 
 let isConnected = false;
 
+let indexHealPromise = null;
+let indexHealCompleted = false;
+
+async function ensureCleanIndexes({ force = false } = {}) {
+  if (mongoose.connection.readyState !== 1) {
+    return { healed: false, reason: 'not_connected' };
+  }
+  if (indexHealCompleted && !force) {
+    return { healed: true, cached: true };
+  }
+  if (indexHealPromise) {
+    return indexHealPromise;
+  }
+
+  indexHealPromise = (async () => {
+    const db = mongoose.connection.db;
+    if (!db) {
+      return { healed: false, reason: 'no_db_handle' };
+    }
+
+    const { User, WalletTransaction } = require('../models');
+    const sparseUserFields = new Set(['firebaseUid', 'googleId', 'email', 'phone']);
+    const allowedUniqueUserFields = new Set(['firebaseUid', 'userId', 'googleId', 'username', 'email', 'phone']);
+
+    try {
+      const usersCol = db.collection('users');
+      for (const field of sparseUserFields) {
+        await usersCol.updateMany(
+          { [field]: { $in: [null, ''] } },
+          { $unset: { [field]: '' } }
+        );
+      }
+
+      const existingUserIndexes = await usersCol.indexes().catch(() => []);
+      for (const idx of existingUserIndexes) {
+        if (!idx || idx.name === '_id_' || !idx.unique) continue;
+        const keys = Object.keys(idx.key || {});
+        if (keys.length === 1) {
+          const field = keys[0];
+          const isLegacyUnknown = !allowedUniqueUserFields.has(field);
+          const isNonSparseOptional = sparseUserFields.has(field) && !idx.sparse;
+          if (isLegacyUnknown || isNonSparseOptional) {
+            console.warn(`[DB_INDEX_HEAL] Dropping stale users index ${idx.name} (${JSON.stringify(idx.key)})`);
+            await usersCol.dropIndex(idx.name).catch(() => {});
+          }
+        }
+      }
+
+      await User.syncIndexes().catch((err) => {
+        console.warn('[DB_INDEX_HEAL] User.syncIndexes warning:', err && err.message ? err.message : err);
+      });
+    } catch (err) {
+      console.warn('[DB_INDEX_HEAL] users cleanup warning:', err && err.message ? err.message : err);
+    }
+
+    try {
+      const walletCol = db.collection('wallettransactions');
+      await walletCol.updateMany(
+        { idempotencyKey: { $in: [null, ''] } },
+        { $unset: { idempotencyKey: '' } }
+      );
+      const existingWalletIndexes = await walletCol.indexes().catch(() => []);
+      for (const idx of existingWalletIndexes) {
+        if (!idx || idx.name === '_id_' || !idx.unique) continue;
+        const keys = Object.keys(idx.key || {});
+        const isStandaloneIdempotency = keys.length === 1 && keys[0] === 'idempotencyKey';
+        const isNonSparseCompound =
+          keys.length === 2 && keys.includes('userId') && keys.includes('idempotencyKey') && !idx.sparse;
+        if (isStandaloneIdempotency || isNonSparseCompound) {
+          console.warn(`[DB_INDEX_HEAL] Dropping stale wallettransactions index ${idx.name}`);
+          await walletCol.dropIndex(idx.name).catch(() => {});
+        }
+      }
+
+      await WalletTransaction.syncIndexes().catch((err) => {
+        console.warn('[DB_INDEX_HEAL] WalletTransaction.syncIndexes warning:', err && err.message ? err.message : err);
+      });
+    } catch (err) {
+      console.warn('[DB_INDEX_HEAL] wallettransactions cleanup warning:', err && err.message ? err.message : err);
+    }
+
+    indexHealCompleted = true;
+    return { healed: true };
+  })().finally(() => {
+    indexHealPromise = null;
+  });
+
+  return indexHealPromise;
+}
+
 async function connectDatabase() {
   const uri = (process.env.MONGODB_URI || '').trim();
   if (!uri) {
@@ -21,6 +111,9 @@ async function connectDatabase() {
 
   isConnected = true;
   console.log('[DB] Connected to MongoDB Atlas successfully.');
+  await ensureCleanIndexes().catch((err) => {
+    console.warn('[DB_INDEX_HEAL] Initial index check warning:', err && err.message ? err.message : err);
+  });
   return true;
 }
 
@@ -45,6 +138,7 @@ function requireDatabase(_req, res, next) {
 
 module.exports = {
   connectDatabase,
+  ensureCleanIndexes,
   getDbStatus,
   requireDatabase
 };

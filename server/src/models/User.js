@@ -99,6 +99,15 @@ const UserSchema = new Schema(
   { timestamps: true }
 );
 
+UserSchema.pre('validate', function normalizeSparseUniqueFields(next) {
+  for (const field of ['firebaseUid', 'googleId', 'email', 'phone']) {
+    if (this[field] === null || this[field] === '') {
+      this[field] = undefined;
+    }
+  }
+  next();
+});
+
 function toMillis(val) {
   if (!val) return null;
   if (typeof val === 'number') return val;
