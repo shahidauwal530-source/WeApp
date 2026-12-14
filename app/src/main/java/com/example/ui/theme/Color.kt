@@ -19,6 +19,13 @@ val WeGold = Color(0xFFF59E0B)
 val WeEmerald = Color(0xFF10B981)
 val WeRose = Color(0xFFF43F5E)
 
+// Facebook-inspired Find Friends Palette
+val WeFacebookBlue = Color(0xFF1877F2)
+val WeFacebookGreyButton = Color(0xFFE4E6EB)
+val WeFacebookSubtleBg = Color(0xFFF0F2F5)
+val WeFacebookTextPrimary = Color(0xFF050505)
+val WeFacebookTextSecondary = Color(0xFF65676B)
+
 // Light Theme Surfaces (Primary Clean Aesthetic)
 val LightBackground = Color(0xFFFFFFFF)
 val LightSurface = Color(0xFFFFFFFF)

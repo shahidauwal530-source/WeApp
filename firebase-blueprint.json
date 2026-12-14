@@ -1,0 +1,121 @@
+{
+  "entities": {
+    "UserDirectoryProfile": {
+      "title": "UserDirectoryProfile",
+      "description": "Public directory profile stored in Firestore users collection for Find Friends discovery.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name shown on friend cards."
+        },
+        "username": {
+          "type": "string",
+          "description": "Unique handle."
+        },
+        "photoUrl": {
+          "type": "string",
+          "description": "HTTPS profile image URL."
+        },
+        "city": {
+          "type": "string"
+        },
+        "countryName": {
+          "type": "string"
+        },
+        "countryFlag": {
+          "type": "string"
+        },
+        "friendIds": {
+          "type": "array",
+          "description": "List of friend UIDs used to compute mutual friends."
+        },
+        "pendingRequestsCount": {
+          "type": "integer",
+          "description": "Pending incoming friend requests counter."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "username", "updatedAt"]
+    },
+    "FriendRequest": {
+      "title": "FriendRequest",
+      "description": "Friend request document linking senderId and receiverId.",
+      "type": "object",
+      "properties": {
+        "senderId": {
+          "type": "string",
+          "description": "UID of the user who sent the request."
+        },
+        "receiverId": {
+          "type": "string",
+          "description": "UID of the user receiving the request."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "accepted", "rejected"]
+        },
+        "senderName": {
+          "type": "string"
+        },
+        "senderPhotoUrl": {
+          "type": "string"
+        },
+        "receiverName": {
+          "type": "string"
+        },
+        "receiverPhotoUrl": {
+          "type": "string"
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["senderId", "receiverId", "status", "timestamp"]
+    },
+    "Friendship": {
+      "title": "Friendship",
+      "description": "Confirmed friend relationship document stored when a request is accepted.",
+      "type": "object",
+      "properties": {
+        "userIds": {
+          "type": "array",
+          "description": "Sorted two-element array of friend UIDs."
+        },
+        "user1Id": {
+          "type": "string"
+        },
+        "user2Id": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userIds", "user1Id", "user2Id", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserDirectoryProfile" },
+      "description": "Signed-in users directory excluding sensitive credentials."
+    },
+    "/friend_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/FriendRequest" },
+      "description": "Pending, accepted, or rejected friend requests between users."
+    },
+    "/friends/{friendshipId}": {
+      "schema": { "$ref": "#/entities/Friendship" },
+      "description": "Confirmed friend pairs created when a friend request is accepted."
+    }
+  }
+}

@@ -41,6 +41,7 @@ import com.example.localization.stringsFor
 import com.example.notifications.FcmTokenRegistrar
 import com.example.permissions.WeAppPermissions
 import com.example.security.GoogleAuthService
+import com.example.ui.FindFriendViewModel
 import com.example.ui.MainViewModel
 import com.example.ui.UiState
 import com.example.ui.components.MainTab
@@ -79,7 +80,8 @@ private enum class SecondaryRoute {
     BLOCKED_USERS,
     NOTIFICATION_SETTINGS,
     SECURITY_SETTINGS,
-    DATA_AND_BATTERY
+    DATA_AND_BATTERY,
+    FIND_FRIENDS
 }
 
 private data class ActiveSession(
@@ -751,6 +753,38 @@ private fun MainWeAppScaffold(
                     },
                     onBack = { secondaryRoute = SecondaryRoute.NONE }
                 )
+                SecondaryRoute.FIND_FRIENDS -> {
+                    val blockedIds = remember(safetyList) {
+                        safetyList.filter { it.listType == "blocked" }
+                            .map { it.targetUserId }
+                            .toSet()
+                    }
+                    val blockedIdsState = remember { kotlinx.coroutines.flow.MutableStateFlow(blockedIds) }
+                    LaunchedEffect(blockedIds) {
+                        blockedIdsState.value = blockedIds
+                    }
+                    val findFriendViewModel: FindFriendViewModel = viewModel(
+                        key = "find_friends_${profile.userId}",
+                        factory = viewModelFactory {
+                            initializer {
+                                FindFriendViewModel(
+                                    repository = FindFriendRepository(context),
+                                    currentUserProfile = profile,
+                                    backendPublicUsersFlow = viewModel.publicUsersState,
+                                    followingIdsFlow = viewModel.followingIds,
+                                    blockedIdsFlow = blockedIdsState,
+                                    onSyncFollowWithBackend = { targetId, targetName ->
+                                        viewModel.toggleFollow(targetId, targetName)
+                                    }
+                                )
+                            }
+                        }
+                    )
+                    FindFriendScreen(
+                        viewModel = findFriendViewModel,
+                        onBack = { secondaryRoute = SecondaryRoute.NONE }
+                    )
+                }
                 SecondaryRoute.SEARCH -> SearchScreen(
                     currentUser = profile,
                     publicUsersState = publicUsersState,
@@ -1140,6 +1174,7 @@ private fun MainWeAppScaffold(
                                 viewModel.submitReport("post", postId, reason, details)
                             },
                             onShowMessage = { viewModel.showMessage(it) },
+                            onOpenFriends = { secondaryRoute = SecondaryRoute.FIND_FRIENDS },
                             onOpenSearch = { secondaryRoute = SecondaryRoute.SEARCH },
                             onOpenNotifications = { secondaryRoute = SecondaryRoute.NOTIFICATIONS },
                             onOpenLive = { secondaryRoute = SecondaryRoute.LIVE },

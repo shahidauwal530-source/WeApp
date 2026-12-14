@@ -97,6 +97,7 @@ fun HomeFeedScreen(
     onReportUser: (targetUserId: String, reason: String, details: String) -> Unit = { _, _, _ -> },
     onReportPost: (postId: String, reason: String, details: String) -> Unit,
     onShowMessage: (String) -> Unit = {},
+    onOpenFriends: () -> Unit = {},
     onOpenSearch: () -> Unit,
     onOpenNotifications: () -> Unit,
     onOpenLive: () -> Unit,
@@ -229,6 +230,16 @@ fun HomeFeedScreen(
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    WeAppIconButton(
+                        onClick = onOpenFriends,
+                        modifier = Modifier.testTag("home_friends_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.People,
+                            contentDescription = "Friends",
+                            tint = WeFacebookBlue
+                        )
+                    }
                     WeAppIconButton(
                         onClick = onOpenSearch,
                         modifier = Modifier.testTag("home_search_button")

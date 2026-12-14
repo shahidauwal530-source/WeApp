@@ -128,6 +128,7 @@ jobs:
             --tests com.example.PasswordSecurityTest \
             --tests com.example.EfficiencyAndPaginationTest \
             --tests com.example.WeAppApiServiceTest \
+            --tests com.example.FindFriendTest \
             --stacktrace --no-configuration-cache
 
   server-check:

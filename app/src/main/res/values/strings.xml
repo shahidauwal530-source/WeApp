@@ -1,3 +1,16 @@
 <resources>
     <string name="app_name">WeApp</string>
+    <string name="friends_title">Friends</string>
+    <string name="search_friends_hint">Search friends...</string>
+    <string name="tab_suggestions">Suggestions</string>
+    <string name="tab_friend_requests">Friend Requests (%1$d)</string>
+    <string name="friend_requests_section">Friend Requests</string>
+    <string name="people_you_may_know_section">People You May Know</string>
+    <string name="see_all">See All</string>
+    <string name="confirm_friend">Confirm</string>
+    <string name="delete_friend_request">Delete</string>
+    <string name="add_friend">Add Friend</string>
+    <string name="cancel_friend_request">Cancel Request</string>
+    <string name="remove_suggestion">Remove</string>
+    <string name="now_friends_toast">You are now friends</string>
 </resources>

@@ -269,5 +269,42 @@ object GoogleAuthService {
             )
         }
     }
+
+    suspend fun linkFirebaseWithGoogle(context: Context): Result<Unit> {
+        val activity = context.findActivity()
+            ?: return Result.failure(IllegalStateException("Unable to launch Google Sign-In from this screen."))
+        val clientId = resolveClientId(activity)
+        if (clientId.isEmpty()) {
+            return Result.failure(IllegalStateException("Google Client ID is not configured."))
+        }
+        return try {
+            val credentialManager = CredentialManager.create(activity)
+            val result = requestGoogleCredential(credentialManager, activity, clientId)
+            val cred = result.credential
+            if (cred is CustomCredential && cred.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                val idToken = GoogleIdTokenCredential.createFrom(cred.data).idToken
+                if (FirebaseApp.getApps(activity.applicationContext).isEmpty()) {
+                    FirebaseApp.initializeApp(activity.applicationContext)
+                }
+                if (FirebaseApp.getApps(activity.applicationContext).isEmpty()) {
+                    return Result.failure(IllegalStateException("Firebase is not initialized in this build."))
+                }
+                val authErr = suspendCancellableCoroutine<Throwable?> { cont ->
+                    Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(idToken, null))
+                        .addOnSuccessListener { if (cont.isActive) cont.resume(null) }
+                        .addOnFailureListener { exc -> if (cont.isActive) cont.resume(exc) }
+                }
+                if (authErr != null) Result.failure(authErr) else Result.success(Unit)
+            } else {
+                Result.failure(IllegalStateException("Unexpected credential type returned by Google."))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: GetCredentialCancellationException) {
+            Result.failure(IllegalStateException("Google Sign-In cancelled"))
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(e.localizedMessage ?: "Google Sign-In failed", e))
+        }
+    }
 }
 
