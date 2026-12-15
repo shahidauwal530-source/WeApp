@@ -147,13 +147,12 @@ fun HomeFeedScreen(
             scope.launch {
                 val effectiveCloud = cloudinaryCloudName.ifBlank { "tocubx11" }
                 val effectivePreset = cloudinaryUploadPreset.ifBlank { "weapp_preset" }
-                val uploadedUrl = CloudinaryUploader.uploadImage(
+                val resolved = CloudinaryUploader.uploadImageWithBackendFallback(
                     context = context,
                     imageUri = uri,
                     cloudName = effectiveCloud,
                     uploadPreset = effectivePreset
                 ).getOrNull()
-                val resolved = uploadedUrl ?: encodeCompressedWebpDataUri(context, uri)
                 isProcessingMedia = false
                 if (!resolved.isNullOrBlank()) {
                     selectedMediaUrl = resolved

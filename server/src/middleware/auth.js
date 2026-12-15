@@ -107,6 +107,7 @@ async function verifyFirebaseToken(req, res, next) {
     req.firebaseUser = {
       uid,
       email: typeof decoded.email === 'string' ? decoded.email.toLowerCase() : '',
+      emailVerified: Boolean(decoded.email_verified),
       name: typeof decoded.name === 'string' ? decoded.name : '',
       picture: typeof decoded.picture === 'string' ? decoded.picture : ''
     };
@@ -151,6 +152,7 @@ async function requireAuth(req, res, next) {
       req.firebaseUser = {
         uid: fbUid,
         email: typeof decoded.email === 'string' ? decoded.email.toLowerCase() : '',
+        emailVerified: Boolean(decoded.email_verified),
         name: typeof decoded.name === 'string' ? decoded.name : '',
         picture: typeof decoded.picture === 'string' ? decoded.picture : ''
       };

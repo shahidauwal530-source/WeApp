@@ -40,6 +40,7 @@ import com.example.data.remote.LogoutRequest
 import com.example.localization.stringsFor
 import com.example.notifications.FcmTokenRegistrar
 import com.example.permissions.WeAppPermissions
+import com.example.security.FirebaseAuthSyncService
 import com.example.security.GoogleAuthService
 import com.example.ui.FindFriendViewModel
 import com.example.ui.MainViewModel
@@ -441,6 +442,10 @@ fun WeAppRoot() {
                                                             ApiClient.setAuthToken(tokenToDelete)
                                                             runCatching { ApiClient.service().deleteAccount() }
                                                         }
+                                                        FirebaseAuthSyncService.deleteCurrentFirebaseUserIfMatching(
+                                                            context = context,
+                                                            email = pending.user.email
+                                                        )
                                                     }
                                                 } finally {
                                                     if (ApiClient.getAuthToken() == tokenToDelete) {
@@ -507,6 +512,7 @@ private fun AuthenticatedWeApp(
     onSignOut: () -> Unit,
     onPasswordResetSignOut: () -> Unit = onSignOut
 ) {
+    val context = LocalContext.current
     val repositoryScope = rememberCoroutineScope()
     val viewModel: MainViewModel = viewModel(
         key = userId,
@@ -620,7 +626,9 @@ private fun AuthenticatedWeApp(
                     )
                 } else {
                     LaunchedEffect(profile.userId) {
+                        prefsStore.syncAccountAppearancePrefs(profile)
                         viewModel.registerSession(profile.city, profile.countryName)
+                        FirebaseAuthSyncService.syncDirectoryProfileIfSignedIn(context, profile)
                     }
                     MainWeAppScaffold(
                         profile = profile,
@@ -1233,7 +1241,10 @@ private fun MainWeAppScaffold(
                                 viewModel.submitReport("comment", commentId, reason, details)
                             },
                             onShareVideo = { viewModel.shareVideo(it) },
-                            onToggleFollow = { targetId, targetName -> viewModel.toggleFollow(targetId, targetName) }
+                            onToggleFollow = { targetId, targetName -> viewModel.toggleFollow(targetId, targetName) },
+                            onWatchVideoReward = { videoId, watchSeconds ->
+                                viewModel.claimWatchVideoReward(videoId, watchSeconds)
+                            }
                         )
                         MainTab.GAME -> GameArenaScreen(
                             currentUser = profile,

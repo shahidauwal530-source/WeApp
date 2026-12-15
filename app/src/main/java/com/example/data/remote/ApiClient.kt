@@ -41,10 +41,11 @@ object ApiClient {
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(45, TimeUnit.SECONDS)
             .addInterceptor { chain ->
+                val request = chain.request()
                 val token = currentToken
-                val requestBuilder = chain.request().newBuilder()
+                val requestBuilder = request.newBuilder()
                     .header("Accept", "application/json")
-                if (!token.isNullOrBlank()) {
+                if (request.header("Authorization").isNullOrBlank() && !token.isNullOrBlank()) {
                     requestBuilder.header("Authorization", "Bearer $token")
                 }
                 chain.proceed(requestBuilder.build())

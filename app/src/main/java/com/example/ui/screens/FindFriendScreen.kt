@@ -36,14 +36,12 @@ import com.example.R
 import com.example.data.FindFriendRepository
 import com.example.data.FriendRequestItem
 import com.example.data.FriendSuggestionItem
-import com.example.security.GoogleAuthService
 import com.example.ui.FindFriendTab
 import com.example.ui.FindFriendViewModel
 import com.example.ui.UiState
 import com.example.ui.components.WeAppAvatar
 import com.example.ui.components.WeAppIconButton
 import com.example.ui.theme.*
-import kotlinx.coroutines.launch
 
 @Composable
 fun FindFriendScreen(
@@ -53,7 +51,6 @@ fun FindFriendScreen(
     BackHandler(onBack = onBack)
 
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
@@ -62,9 +59,8 @@ fun FindFriendScreen(
     val showAllSuggestions by viewModel.showAllSuggestions.collectAsStateWithLifecycle()
     val busyIds by viewModel.busyIds.collectAsStateWithLifecycle()
 
-    var isLinkingGoogle by remember { mutableStateOf(false) }
-
     LaunchedEffect(viewModel) {
+        viewModel.refreshBackendFriendState()
         viewModel.toastMessage.collect { message ->
             Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         }
@@ -258,87 +254,6 @@ fun FindFriendScreen(
                             .background(Color.White),
                         contentPadding = PaddingValues(bottom = 24.dp)
                     ) {
-                        if (!data.isFirebaseSignedIn) {
-                            item(key = "firebase_sync_banner") {
-                                Surface(
-                                    color = WeFacebookBlue.copy(alpha = 0.08f),
-                                    shape = RoundedCornerShape(14.dp),
-                                    border = BorderStroke(1.dp, WeFacebookBlue.copy(alpha = 0.25f)),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "Sync Live Friend Requests",
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 14.sp,
-                                                color = WeFacebookTextPrimary
-                                            )
-                                            Text(
-                                                text = "Link Google once to sync Firestore friends & requests across devices.",
-                                                fontSize = 12.sp,
-                                                color = WeFacebookTextSecondary
-                                            )
-                                        }
-                                        Spacer(Modifier.width(10.dp))
-                                        Button(
-                                            onClick = {
-                                                if (!isLinkingGoogle) {
-                                                    isLinkingGoogle = true
-                                                    scope.launch {
-                                                        val res = GoogleAuthService.linkFirebaseWithGoogle(context)
-                                                        isLinkingGoogle = false
-                                                        if (res.isSuccess) {
-                                                            viewModel.onGoogleLinkedRefresh()
-                                                            Toast.makeText(
-                                                                context,
-                                                                "Synced with Firebase Friends",
-                                                                Toast.LENGTH_SHORT
-                                                            ).show()
-                                                        } else {
-                                                            Toast.makeText(
-                                                                context,
-                                                                res.exceptionOrNull()?.localizedMessage ?: "Google sync cancelled",
-                                                                Toast.LENGTH_SHORT
-                                                            ).show()
-                                                        }
-                                                    }
-                                                }
-                                            },
-                                            enabled = !isLinkingGoogle,
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = WeFacebookBlue,
-                                                contentColor = Color.White
-                                            ),
-                                            shape = RoundedCornerShape(8.dp),
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                            modifier = Modifier
-                                                .heightIn(min = 40.dp)
-                                                .testTag("sync_firebase_friends_button")
-                                        ) {
-                                            if (isLinkingGoogle) {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(16.dp),
-                                                    color = Color.White,
-                                                    strokeWidth = 2.dp
-                                                )
-                                            } else {
-                                                Text("Sync", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
                         // 2. FRIEND REQUESTS SECTION
                         if (showRequestsSection) {
                             item(key = "requests_header") {

@@ -176,7 +176,7 @@ object GoogleAuthService {
                 credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
             ) {
                 val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
-                withTimeoutOrNull(4_000L) {
+                withTimeoutOrNull(8_000L) {
                     runCatching {
                         if (FirebaseApp.getApps(activity.applicationContext).isEmpty()) {
                             FirebaseApp.initializeApp(activity.applicationContext)
@@ -192,9 +192,11 @@ object GoogleAuthService {
                         }
                     }
                 }
+                val firebaseIdToken = FirebaseAuthSyncService.currentFirebaseIdToken(activity)
 
                 val googleRequest = GoogleAuthRequest(
                     idToken = googleIdTokenCredential.idToken,
+                    firebaseIdToken = firebaseIdToken,
                     countryCode = country.code,
                     countryName = country.name,
                     countryFlag = country.flag,
@@ -214,6 +216,14 @@ object GoogleAuthService {
                 if (authResponse.token.isBlank() || user == null) {
                     GoogleAuthOutcome.Failure("Unable to complete Google sign-in. Please try again.")
                 } else {
+                    ApiClient.setAuthToken(authResponse.token)
+                    FirebaseAuthSyncService.ensureFirebaseUserLinkedWithBackend(
+                        context = activity,
+                        backendToken = authResponse.token,
+                        user = user,
+                        firebaseIdToken = firebaseIdToken
+                    )
+                    FirebaseAuthSyncService.syncDirectoryProfileIfSignedIn(activity, user)
                     GoogleAuthOutcome.Success(
                         token = authResponse.token,
                         user = user,

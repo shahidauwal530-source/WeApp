@@ -42,8 +42,10 @@ import com.example.data.remote.ForgotPasswordResetRequest
 import com.example.data.remote.LoginRequest
 import com.example.data.remote.VerifyTwoFactorRequest
 import com.example.localization.AppStrings
+import com.example.security.DirectFirebaseAuthOutcome
 import com.example.security.EmailSendResult
 import com.example.security.EmailVerificationService
+import com.example.security.FirebaseAuthSyncService
 import com.example.security.GoogleAuthOutcome
 import com.example.security.GoogleAuthService
 import com.example.security.PasswordSecurity
@@ -122,6 +124,7 @@ fun SignInScreen(
     var showPhoneOtpDialog by remember { mutableStateOf(false) }
     var twoFactorChallengeToken by remember { mutableStateOf<String?>(null) }
     var twoFactorMaskedEmail by remember { mutableStateOf("") }
+    var twoFactorPasswordSnapshot by remember { mutableStateOf("") }
     val scrollState = rememberScrollState()
 
     LaunchedEffect(Unit) {
@@ -208,16 +211,26 @@ fun SignInScreen(
                     )
                 }
                 val user = response.user
+                val rawPassword = signInPassword
                 when {
                     response.requiresTwoFactor && response.challengeToken.isNotBlank() -> {
                         twoFactorChallengeToken = response.challengeToken
                         twoFactorMaskedEmail = response.twoFactorEmailMasked.ifBlank { activeIdentifier }
+                        twoFactorPasswordSnapshot = rawPassword
                         errorMessage = null
                     }
                     response.token.isBlank() || user == null -> {
                         errorMessage = "Unable to start login session. Please try again."
                     }
                     else -> {
+                        ApiClient.setAuthToken(response.token)
+                        FirebaseAuthSyncService.syncSignInWithFirebase(
+                            context = context,
+                            backendToken = response.token,
+                            password = rawPassword,
+                            user = user,
+                            customToken = response.firebaseCustomToken
+                        )
                         val savedHint = activeIdentifier.ifBlank { user.email.ifBlank { user.phone } }
                         signInPassword = ""
                         onRememberSessionChanged(rememberSession, savedHint)
@@ -227,6 +240,35 @@ fun SignInScreen(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                val trimmedEmail = signInIdentifier.trim()
+                val canTryFirebaseFallback = e is retrofit2.HttpException &&
+                    e.code() == 401 &&
+                    !usePhoneSignIn &&
+                    android.util.Patterns.EMAIL_ADDRESS.matcher(trimmedEmail).matches()
+                if (canTryFirebaseFallback) {
+                    when (
+                        val fbOutcome = FirebaseAuthSyncService.tryDirectFirebaseEmailSignInAndSync(
+                            context = context,
+                            email = trimmedEmail,
+                            password = signInPassword,
+                            country = signInDialCountry,
+                            language = currentLanguage
+                        )
+                    ) {
+                        is DirectFirebaseAuthOutcome.Success -> {
+                            val savedHint = fbOutcome.user.email.ifBlank { trimmedEmail }
+                            signInPassword = ""
+                            onRememberSessionChanged(rememberSession, savedHint)
+                            onLoginSuccess(fbOutcome.token, fbOutcome.user, rememberSession, savedHint)
+                            return@launch
+                        }
+                        is DirectFirebaseAuthOutcome.Failure -> {
+                            errorMessage = fbOutcome.message
+                            return@launch
+                        }
+                        DirectFirebaseAuthOutcome.NotApplicable -> Unit
+                    }
+                }
                 errorMessage = ApiClient.parseErrorMessage(e, "Failed to sign in. Please try again.")
             } finally {
                 isSigningIn = false
@@ -794,14 +836,17 @@ fun SignInScreen(
         TwoFactorLoginDialog(
             challengeToken = activeTwoFactorToken,
             maskedEmail = twoFactorMaskedEmail,
+            passwordForFirebaseSync = twoFactorPasswordSnapshot,
             currentLanguage = currentLanguage,
             onDismiss = {
                 twoFactorChallengeToken = null
                 twoFactorMaskedEmail = ""
+                twoFactorPasswordSnapshot = ""
             },
             onVerified = { token, user ->
                 twoFactorChallengeToken = null
                 twoFactorMaskedEmail = ""
+                twoFactorPasswordSnapshot = ""
                 signInPassword = ""
                 val savedHint = signInIdentifier.trim().ifBlank { user.email.ifBlank { user.phone } }
                 onRememberSessionChanged(rememberSession, savedHint)
@@ -815,10 +860,12 @@ fun SignInScreen(
 private fun TwoFactorLoginDialog(
     challengeToken: String,
     maskedEmail: String,
+    passwordForFirebaseSync: String,
     currentLanguage: String,
     onDismiss: () -> Unit,
     onVerified: (token: String, user: PrivateUser) -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var codeInput by remember { mutableStateOf("") }
     var isVerifying by remember { mutableStateOf(false) }
@@ -854,6 +901,14 @@ private fun TwoFactorLoginDialog(
                     isError = true
                     statusMessage = "Could not complete 2FA verification."
                 } else {
+                    ApiClient.setAuthToken(res.token)
+                    FirebaseAuthSyncService.syncSignInWithFirebase(
+                        context = context,
+                        backendToken = res.token,
+                        password = passwordForFirebaseSync,
+                        user = user,
+                        customToken = res.firebaseCustomToken
+                    )
                     onVerified(res.token, user)
                 }
             } catch (e: CancellationException) {

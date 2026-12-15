@@ -22,6 +22,8 @@ const {
   LiveMessage,
   ChatThread,
   ChatMessage,
+  FriendRequest,
+  Friendship,
   VerificationCode,
   toPrivateUser,
   toPublicUser,
@@ -427,6 +429,8 @@ router.delete('/me', requireDatabase, requireAuth, async (req, res, next) => {
       UserFollow.deleteMany({ $or: [{ userId: uid }, { targetUserId: uid }] }),
       HiddenPost.deleteMany({ userId: uid }),
       SavedPost.deleteMany({ userId: uid }),
+      FriendRequest.deleteMany({ $or: [{ senderId: uid }, { receiverId: uid }] }),
+      Friendship.deleteMany({ userIds: uid }),
       ContentReport.deleteMany({ reporterId: uid }),
       User.deleteOne({ userId: uid }),
       revokeJwtToken(req.authTokenPayload)

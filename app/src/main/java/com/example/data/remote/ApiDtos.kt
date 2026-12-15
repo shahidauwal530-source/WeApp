@@ -41,6 +41,7 @@ data class CheckUsernameResponse(val available: Boolean = false)
 @Keep
 data class AuthResponse(
     val token: String = "",
+    val firebaseCustomToken: String = "",
     val user: PrivateUser? = null,
     val isNewUser: Boolean = false,
     val requiresTwoFactor: Boolean = false,
@@ -188,6 +189,43 @@ data class FeedPrefsResponse(
     val followingIds: List<String> = emptyList()
 )
 
+@Keep
+data class BackendFriendRequestDto(
+    val id: String = "",
+    val senderId: String = "",
+    val receiverId: String = "",
+    val status: String = "pending",
+    val senderName: String = "",
+    val senderPhotoUrl: String = "",
+    val mutualFriendsCount: Int = 0,
+    val createdAt: Long? = null,
+    val updatedAt: Long? = null
+)
+
+@Keep
+data class FriendStateResponse(
+    val confirmedFriendIds: List<String> = emptyList(),
+    val incomingRequests: List<BackendFriendRequestDto> = emptyList(),
+    val outgoingRequestUserIds: List<String> = emptyList(),
+    val mutualCountsByUser: Map<String, Int> = emptyMap()
+)
+
+@Keep
+data class FriendRequestActionResponse(
+    val ok: Boolean = false,
+    val alreadyFriends: Boolean = false,
+    val request: BackendFriendRequestDto? = null
+)
+
+@Keep
+data class UploadMediaResponse(
+    val ok: Boolean = false,
+    val fileName: String = "",
+    val mimeType: String = "",
+    val sizeBytes: Long = 0L,
+    val secureUrl: String = ""
+)
+
 // --- Request Bodies ---
 
 @Keep
@@ -211,7 +249,8 @@ data class RegisterRequest(
     val language: String,
     val passwordLockEnabled: Boolean,
     val deviceName: String,
-    val deviceKey: String
+    val deviceKey: String,
+    val firebaseIdToken: String = ""
 )
 
 @Keep
@@ -220,7 +259,8 @@ data class LoginRequest(
     val phone: String,
     val password: String,
     val deviceName: String,
-    val deviceKey: String
+    val deviceKey: String,
+    val firebaseIdToken: String = ""
 )
 
 @Keep
@@ -240,6 +280,7 @@ data class LogoutRequest(
 @Keep
 data class GoogleAuthRequest(
     val idToken: String,
+    val firebaseIdToken: String = "",
     val countryCode: String,
     val countryName: String,
     val countryFlag: String,
@@ -249,6 +290,23 @@ data class GoogleAuthRequest(
     val language: String,
     val deviceName: String,
     val deviceKey: String
+)
+
+@Keep
+data class SyncUserRequest(
+    val name: String = "",
+    val displayName: String = "",
+    val username: String = "",
+    val photoUrl: String = "",
+    val country: String = "",
+    val countryName: String = "",
+    val countryCode: String = "",
+    val countryFlag: String = "",
+    val city: String = "",
+    val language: String = "en",
+    val currency: String = "",
+    val currencyCode: String = "",
+    val fcmToken: String = ""
 )
 
 @Keep
@@ -501,4 +559,16 @@ data class ContentReportRequest(
     val targetId: String,
     val reason: String,
     val details: String
+)
+
+@Keep
+data class SendFriendRequestBody(
+    val targetUserId: String
+)
+
+@Keep
+data class UploadMediaRequest(
+    val fileName: String,
+    val mimeType: String,
+    val base64Data: String
 )

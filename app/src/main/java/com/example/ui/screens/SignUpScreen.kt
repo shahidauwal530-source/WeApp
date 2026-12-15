@@ -34,6 +34,7 @@ import com.example.data.PrivateUser
 import com.example.data.remote.ApiClient
 import com.example.data.remote.RegisterRequest
 import com.example.localization.AppStrings
+import com.example.security.FirebaseAuthSyncService
 import com.example.security.GoogleAuthOutcome
 import com.example.security.GoogleAuthService
 import com.example.security.PasswordSecurity
@@ -165,6 +166,17 @@ fun SignUpScreen(
                 if (response.token.isBlank() || user == null) {
                     errorMessage = "Unable to complete registration. Please try again."
                 } else {
+                    val cleanEmail = signUpEmail.trim().lowercase()
+                    val rawPassword = signUpPassword
+                    ApiClient.setAuthToken(response.token)
+                    FirebaseAuthSyncService.syncSignUpWithFirebase(
+                        context = context,
+                        backendToken = response.token,
+                        email = cleanEmail,
+                        password = rawPassword,
+                        user = user,
+                        customToken = response.firebaseCustomToken
+                    )
                     signUpPassword = ""
                     signUpConfirmPassword = ""
                     onRegisterSuccess(response.token, user)

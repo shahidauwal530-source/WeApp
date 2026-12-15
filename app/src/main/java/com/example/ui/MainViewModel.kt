@@ -872,6 +872,16 @@ class MainViewModel(
         repo.claimDailyCoins()
     }
 
+    fun claimWatchVideoReward(videoId: String, watchSeconds: Int) {
+        viewModelScope.launch {
+            repository.claimWatchVideoReward(videoId, watchSeconds).onSuccess { awarded ->
+                if (awarded > 0L) {
+                    _statusBanner.value = "+$awarded WeCoins earned for watching!"
+                }
+            }
+        }
+    }
+
     fun upgradePlan(plan: SubscriptionPlan, paystackReference: String = "") =
         launchMutation("upgrade_${plan.code}", "Upgraded to ${plan.code}!") { repo ->
             repo.upgradeSubscription(plan, paystackReference)

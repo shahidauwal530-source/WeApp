@@ -4,6 +4,7 @@ import okhttp3.ResponseBody
 import retrofit2.http.Body
 import retrofit2.http.DELETE
 import retrofit2.http.GET
+import retrofit2.http.Header
 import retrofit2.http.POST
 import retrofit2.http.PUT
 import retrofit2.http.Path
@@ -42,6 +43,12 @@ interface WeAppApiService {
 
     @POST("api/auth/verify-phone-otp")
     suspend fun verifyPhoneOtp(@Body body: VerifyPhoneOtpRequest): AuthResponse
+
+    @POST("api/auth/sync-user")
+    suspend fun syncFirebaseUser(
+        @Header("Authorization") bearerFirebaseToken: String,
+        @Body body: SyncUserRequest
+    ): AuthResponse
 
     @GET("api/auth/me")
     suspend fun getMe(): UserResponse
@@ -110,6 +117,23 @@ interface WeAppApiService {
 
     @DELETE("api/users/{targetId}/follow")
     suspend fun unfollowUser(@Path("targetId") targetId: String): OkResponse
+
+    // --- Friends ---
+
+    @GET("api/friends/state")
+    suspend fun getFriendsState(): FriendStateResponse
+
+    @POST("api/friends/requests")
+    suspend fun sendFriendRequest(@Body body: SendFriendRequestBody): FriendRequestActionResponse
+
+    @DELETE("api/friends/requests/{targetUserId}")
+    suspend fun cancelFriendRequest(@Path("targetUserId") targetUserId: String): OkResponse
+
+    @POST("api/friends/requests/{requestId}/confirm")
+    suspend fun confirmFriendRequest(@Path("requestId") requestId: String): FriendRequestActionResponse
+
+    @POST("api/friends/requests/{requestId}/reject")
+    suspend fun rejectFriendRequest(@Path("requestId") requestId: String): OkResponse
 
     // --- Feed & Stories ---
 
@@ -346,4 +370,9 @@ interface WeAppApiService {
 
     @PUT("api/safety/push-token")
     suspend fun registerPushToken(@Body body: RegisterPushTokenRequest): OkResponse
+
+    // --- Media Upload ---
+
+    @POST("api/upload")
+    suspend fun uploadMedia(@Body body: UploadMediaRequest): UploadMediaResponse
 }

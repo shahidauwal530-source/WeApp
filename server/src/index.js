@@ -23,6 +23,7 @@ const marketplaceRoutes = require('./routes/marketplace');
 const liveRoutes = require('./routes/live');
 const walletRoutes = require('./routes/wallet');
 const safetyRoutes = require('./routes/safety');
+const friendRoutes = require('./routes/friends');
 const uploadRoutes = require('./routes/uploads');
 
 const app = express();
@@ -113,6 +114,7 @@ app.use('/api/marketplace', marketplaceRoutes);
 app.use('/api/live', liveRoutes);
 app.use('/api/wallet', walletRoutes);
 app.use('/api/safety', safetyRoutes);
+app.use('/api/friends', friendRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/uploads', uploadRoutes);
 

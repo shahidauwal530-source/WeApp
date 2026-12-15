@@ -11,6 +11,7 @@ const {
   toPrivateUser
 } = require('../models');
 const { requireDatabase, ensureCleanIndexes } = require('../config/db');
+const { admin, hasServiceAccount, verifyFirebaseIdTokenStrict } = require('../config/firebase');
 const {
   requireAuth,
   verifyFirebaseToken,
@@ -453,6 +454,39 @@ async function verifyFirebasePhoneIdToken(idToken) {
   return { ok: true, phone: verifiedPhone, uid: String(payload.sub) };
 }
 
+async function resolveOptionalFirebaseUid(rawFirebaseIdToken, expectedEmail = '') {
+  const token = typeof rawFirebaseIdToken === 'string' ? rawFirebaseIdToken.trim() : '';
+  if (!token) return '';
+  try {
+    const decoded = await verifyFirebaseIdTokenStrict(token);
+    const uid = typeof decoded?.uid === 'string' ? decoded.uid : String(decoded?.sub || '');
+    if (!uid) return '';
+    const tokenEmail = typeof decoded?.email === 'string' ? decoded.email.trim().toLowerCase() : '';
+    const cleanExpected = String(expectedEmail || '').trim().toLowerCase();
+    if (cleanExpected && tokenEmail && tokenEmail !== cleanExpected) {
+      return '';
+    }
+    const existingOwner = await User.findOne({ firebaseUid: uid, accountStatus: { $ne: 'deleted' } })
+      .select('userId email')
+      .lean();
+    if (existingOwner && cleanExpected && existingOwner.email && existingOwner.email !== cleanExpected) {
+      return '';
+    }
+    return uid;
+  } catch (_) {
+    return '';
+  }
+}
+
+async function mintOptionalFirebaseCustomToken(uid) {
+  if (!hasServiceAccount || !uid) return '';
+  try {
+    return await admin.auth().createCustomToken(String(uid));
+  } catch (_) {
+    return '';
+  }
+}
+
 async function sendEmailOtp(toEmail, code, purpose, language) {
   return sendEmailOtpMessage(toEmail, code, purpose, language);
 }
@@ -570,6 +604,7 @@ router.post('/register', requireDatabase, authLimiter, async (req, res, next) =>
     }
 
     let userId = `u_${crypto.randomBytes(12).toString('hex')}`;
+    const optionalFirebaseUid = await resolveOptionalFirebaseUid(req.body.firebaseIdToken, email);
     const passwordHash = await bcrypt.hash(password, 12);
 
     const createdUser = await createUserWithIndexHeal(
@@ -578,6 +613,7 @@ router.post('/register', requireDatabase, authLimiter, async (req, res, next) =>
           userId = `u_${crypto.randomBytes(12).toString('hex')}`;
         }
         return {
+          firebaseUid: optionalFirebaseUid || undefined,
           userId,
           username,
           displayName,
@@ -627,7 +663,12 @@ router.post('/register', requireDatabase, authLimiter, async (req, res, next) =>
     });
 
     const token = signAuthToken(createdUser.userId, 0);
-    return res.status(201).json({ token, user: toPrivateUser(createdUser.toObject()) });
+    const firebaseCustomToken = await mintOptionalFirebaseCustomToken(createdUser.firebaseUid);
+    return res.status(201).json({
+      token,
+      firebaseCustomToken,
+      user: toPrivateUser(createdUser.toObject())
+    });
   } catch (err) {
     if (err && err.code === 11000) {
       const info = classifyDuplicateKeyError(err, {
@@ -793,6 +834,12 @@ router.post('/login', requireDatabase, authLimiter, async (req, res, next) => {
     if (user.accountStatus === 'deactivated') {
       user.accountStatus = 'active';
     }
+    const optionalFirebaseUid = !user.firebaseUid
+      ? await resolveOptionalFirebaseUid(req.body.firebaseIdToken, user.email || '')
+      : '';
+    if (optionalFirebaseUid) {
+      user.firebaseUid = optionalFirebaseUid;
+    }
     await user.save();
 
     if (user.twoFactorEnabled && user.email) {
@@ -840,7 +887,8 @@ router.post('/login', requireDatabase, authLimiter, async (req, res, next) => {
     });
 
     const token = signAuthToken(user.userId, user.tokenVersion || 0);
-    return res.json({ token, user: toPrivateUser(user.toObject()) });
+    const firebaseCustomToken = await mintOptionalFirebaseCustomToken(user.firebaseUid);
+    return res.json({ token, firebaseCustomToken, user: toPrivateUser(user.toObject()) });
   } catch (err) {
     return next(err);
   }
@@ -907,7 +955,8 @@ router.post('/login/verify-2fa', requireDatabase, authLimiter, async (req, res, 
     });
 
     const token = signAuthToken(user.userId, user.tokenVersion || 0);
-    return res.json({ token, user: toPrivateUser(user.toObject()) });
+    const firebaseCustomToken = await mintOptionalFirebaseCustomToken(user.firebaseUid);
+    return res.json({ token, firebaseCustomToken, user: toPrivateUser(user.toObject()) });
   } catch (err) {
     return next(err);
   }
@@ -1075,6 +1124,10 @@ router.post('/google', requireDatabase, authLimiter, async (req, res, next) => {
       return res.status(401).json({ error: 'This account has been deleted.' });
     }
 
+    const optionalFirebaseUid = !user?.firebaseUid
+      ? await resolveOptionalFirebaseUid(req.body.firebaseIdToken, verification.email)
+      : '';
+
     let isNewUser = false;
     if (!user) {
       isNewUser = true;
@@ -1088,6 +1141,7 @@ router.post('/google', requireDatabase, authLimiter, async (req, res, next) => {
             userId = `u_${crypto.randomBytes(12).toString('hex')}`;
           }
           return {
+            firebaseUid: optionalFirebaseUid || undefined,
             userId,
             googleId: verification.googleId,
             username,
@@ -1133,6 +1187,10 @@ router.post('/google', requireDatabase, authLimiter, async (req, res, next) => {
       });
     } else {
       let changed = false;
+      if (!user.firebaseUid && optionalFirebaseUid) {
+        user.firebaseUid = optionalFirebaseUid;
+        changed = true;
+      }
       if (!user.googleId) {
         user.googleId = verification.googleId;
         changed = true;
@@ -1167,8 +1225,10 @@ router.post('/google', requireDatabase, authLimiter, async (req, res, next) => {
     });
 
     const token = signAuthToken(user.userId, user.tokenVersion || 0);
+    const firebaseCustomToken = await mintOptionalFirebaseCustomToken(user.firebaseUid);
     return res.status(isNewUser ? 201 : 200).json({
       token,
+      firebaseCustomToken,
       user: toPrivateUser(user.toObject()),
       isNewUser
     });
@@ -1279,6 +1339,7 @@ router.post('/verify-phone-otp', requireDatabase, authLimiter, async (req, res, 
             userId = `u_${crypto.randomBytes(12).toString('hex')}`;
           }
           return {
+            firebaseUid: firebaseVerification.uid || undefined,
             userId,
             username,
             displayName: resolvedName,
@@ -1320,6 +1381,12 @@ router.post('/verify-phone-otp', requireDatabase, authLimiter, async (req, res, 
         includeSession: false
       });
     } else {
+      if (!user.firebaseUid && firebaseVerification.uid) {
+        const owner = await User.exists({ userId: { $ne: user.userId }, firebaseUid: firebaseVerification.uid });
+        if (!owner) {
+          user.firebaseUid = firebaseVerification.uid;
+        }
+      }
       user.phone = phone;
       user.phoneVerified = true;
       user.failedLoginAttempts = 0;
@@ -1341,8 +1408,10 @@ router.post('/verify-phone-otp', requireDatabase, authLimiter, async (req, res, 
     });
 
     const token = signAuthToken(user.userId, user.tokenVersion || 0);
+    const firebaseCustomToken = await mintOptionalFirebaseCustomToken(user.firebaseUid);
     return res.status(isNewUser ? 201 : 200).json({
       token,
+      firebaseCustomToken,
       user: toPrivateUser(user.toObject()),
       isNewUser
     });
@@ -1604,6 +1673,7 @@ router.post('/sync-user', requireDatabase, verifyFirebaseToken, async (req, res,
     }
 
     let isNewUser = false;
+    const firebaseEmailVerified = Boolean(req.firebaseUser?.emailVerified);
     if (!user) {
       isNewUser = true;
       const resolvedName = bodyName || tokenName || (tokenEmail ? tokenEmail.split('@')[0] : 'WeApp User');
@@ -1621,8 +1691,8 @@ router.post('/sync-user', requireDatabase, verifyFirebaseToken, async (req, res,
           name: resolvedName,
           displayName: resolvedName,
           email: tokenEmail || undefined,
-          emailVerified: Boolean(tokenEmail),
-          emailVerifiedAt: tokenEmail ? new Date() : null,
+          emailVerified: firebaseEmailVerified,
+          emailVerifiedAt: firebaseEmailVerified ? new Date() : null,
           photoURL: resolvedPhoto,
           photoUrl: resolvedPhoto,
           country,
@@ -1633,7 +1703,8 @@ router.post('/sync-user', requireDatabase, verifyFirebaseToken, async (req, res,
           language,
           currency,
           currencyCode: currency,
-          coins: 0,
+          coins: 100,
+          rankPoints: 10,
           isPRO: false,
           plan: 'FREE',
           fcmToken,
@@ -1650,7 +1721,15 @@ router.post('/sync-user', requireDatabase, verifyFirebaseToken, async (req, res,
     } else {
       let changed = false;
       if (!user.firebaseUid) {
-        user.firebaseUid = uid;
+        const existingOwner = await User.exists({ userId: { $ne: user.userId }, firebaseUid: uid });
+        if (!existingOwner) {
+          user.firebaseUid = uid;
+          changed = true;
+        }
+      }
+      if (!user.emailVerified && firebaseEmailVerified) {
+        user.emailVerified = true;
+        user.emailVerifiedAt = new Date();
         changed = true;
       }
       if (fcmToken && fcmToken !== user.fcmToken) {
@@ -1679,7 +1758,9 @@ router.post('/sync-user', requireDatabase, verifyFirebaseToken, async (req, res,
       }
     }
 
+    const token = signAuthToken(user.userId, user.tokenVersion || 0);
     return res.status(isNewUser ? 201 : 200).json({
+      token,
       user: toPrivateUser(user.toObject()),
       isNewUser
     });

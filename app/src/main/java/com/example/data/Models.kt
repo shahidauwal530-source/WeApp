@@ -6,6 +6,7 @@ import androidx.annotation.Keep
 data class PrivateUser(
     val id: String = "",
     val userId: String = "",
+    val firebaseUid: String = "",
     val username: String = "",
     val displayName: String = "",
     val email: String = "",

@@ -154,15 +154,15 @@ fun ReelEditorPublishScreen(
             // Fallback to sourceUri if device lacks hardware Media3 encoder for Transformer
             val uploadTargetUri = exportedResult.getOrNull() ?: videoUri
 
-            uploadStatusText = "Uploading video to Cloudinary..."
-            val cloudRes = CloudinaryUploader.uploadVideo(
+            uploadStatusText = "Uploading video..."
+            val cloudRes = CloudinaryUploader.uploadVideoWithBackendFallback(
                 context = context,
                 videoUri = uploadTargetUri,
                 cloudName = cloudName,
                 uploadPreset = preset,
                 onProgress = { p ->
                     uploadProgress = 0.35f + p * 0.55f
-                    uploadStatusText = "Uploading to Cloudinary (${(p * 100).toInt()}%)..."
+                    uploadStatusText = "Uploading video (${(p * 100).toInt()}%)..."
                 }
             )
 

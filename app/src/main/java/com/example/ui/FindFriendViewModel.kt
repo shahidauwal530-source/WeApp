@@ -46,8 +46,10 @@ class FindFriendViewModel(
     val showAllSuggestions: StateFlow<Boolean> = _showAllSuggestions.asStateFlow()
 
     private val _dismissedSuggestionIds = MutableStateFlow<Set<String>>(emptySet())
-    private val _localSentRequestIds = MutableStateFlow<Set<String>>(emptySet())
+    private val _optimisticSentIds = MutableStateFlow<Set<String>>(emptySet())
+    private val _optimisticCancelledIds = MutableStateFlow<Set<String>>(emptySet())
     private val _handledRequestIds = MutableStateFlow<Set<String>>(emptySet())
+    private val _backendFriendState = MutableStateFlow(BackendFriendStateSnapshot())
 
     private val _busyIds = MutableStateFlow<Set<String>>(emptySet())
     val busyIds: StateFlow<Set<String>> = _busyIds.asStateFlow()
@@ -59,11 +61,24 @@ class FindFriendViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), repository.currentFirebaseUid())
 
     init {
+        refreshBackendFriendState()
         viewModelScope.launch {
             firebaseUidFlow.collectLatest { uid ->
                 if (!uid.isNullOrBlank()) {
                     repository.syncCurrentUserDirectoryProfile(uid, currentUserProfile)
                 }
+            }
+        }
+    }
+
+    fun refreshBackendFriendState() {
+        viewModelScope.launch {
+            repository.fetchBackendFriendState().onSuccess { snapshot ->
+                _backendFriendState.value = snapshot
+                _optimisticSentIds.update { it - snapshot.outgoingRequestUserIds }
+                _optimisticCancelledIds.update { it intersect snapshot.outgoingRequestUserIds }
+            }.onFailure { err ->
+                Log.w(TAG, "Backend friend state fetch failed", err)
             }
         }
     }
@@ -114,113 +129,162 @@ class FindFriendViewModel(
     private val localControlFlow = combine(
         _searchQuery,
         _dismissedSuggestionIds,
-        _localSentRequestIds,
+        _optimisticSentIds,
+        _optimisticCancelledIds,
         _handledRequestIds
-    ) { query, dismissed, localSent, handled ->
-        LocalFilters(query, dismissed, localSent, handled)
+    ) { query, dismissed, sent, cancelled, handled ->
+        LocalFilters(query, dismissed, sent, cancelled, handled)
     }
 
     private data class LocalFilters(
         val query: String,
         val dismissedIds: Set<String>,
-        val localSentIds: Set<String>,
+        val optimisticSentIds: Set<String>,
+        val optimisticCancelledIds: Set<String>,
         val handledRequestIds: Set<String>
     )
 
-    val uiState: StateFlow<UiState<FindFriendUiData>> = combine(
-        firestoreBundleFlow,
-        backendPublicUsersFlow,
-        followingIdsFlow,
-        blockedIdsFlow,
-        localControlFlow
-    ) { bundle, backendUsersState, followingIds, blockedIds, local ->
-        val firestoreUserMap = bundle.users.associateBy { it.uid }
-        val backendUsers = (backendUsersState as? UiState.Success)?.data ?: emptyList()
-        val backendUserMap = backendUsers.associateBy { it.userId }
+    private data class NetworkInputs(
+        val bundle: FirestoreBundle,
+        val backendFriends: BackendFriendStateSnapshot,
+        val backendUsersState: UiState<List<PublicUser>>,
+        val followingIds: Set<String>,
+        val blockedIds: Set<String>
+    )
 
-        val confirmedFriendIds = bundle.friendships
+    val uiState: StateFlow<UiState<FindFriendUiData>> = combine(
+        combine(
+            firestoreBundleFlow,
+            _backendFriendState,
+            backendPublicUsersFlow,
+            followingIdsFlow,
+            blockedIdsFlow
+        ) { bundle, backendFriends, backendUsersState, followingIds, blockedIds ->
+            NetworkInputs(bundle, backendFriends, backendUsersState, followingIds, blockedIds)
+        },
+        localControlFlow
+    ) { net, local ->
+        val bundle = net.bundle
+        val backendFriends = net.backendFriends
+        val backendUsers = (net.backendUsersState as? UiState.Success)?.data ?: emptyList()
+        val backendUserMap = backendUsers.associateBy { it.userId }
+        val firestoreUserMap = bundle.users.associateBy { it.uid }
+
+        val firestoreConfirmedFriendIds = bundle.friendships
             .flatMap { it.userIds }
             .filter { it != bundle.uid }
             .toSet()
 
-        val myNetworkIds = confirmedFriendIds + followingIds
-        val outgoingReceiverIds = bundle.outgoingRequests.map { it.receiverId }.toSet() + local.localSentIds
+        val confirmedFriendIds = backendFriends.confirmedFriendIds + firestoreConfirmedFriendIds
+        val myNetworkIds = confirmedFriendIds + net.followingIds
+        val firestoreOutgoingIds = bundle.outgoingRequests.map { it.receiverId }.toSet()
+        val outgoingReceiverIds = ((backendFriends.outgoingRequestUserIds + firestoreOutgoingIds + local.optimisticSentIds) - local.optimisticCancelledIds)
 
-        val allRequests = bundle.incomingRequests
-            .filter { req ->
+        // Merge incoming requests from Express/MongoDB backend + Firestore (deduped by senderId)
+        val mergedRequestsBySender = linkedMapOf<String, FriendRequestItem>()
+
+        backendFriends.incomingRequests.forEach { req ->
+            val senderId = req.senderId
+            if (senderId.isNotBlank() &&
                 req.id !in local.handledRequestIds &&
-                    req.senderId !in blockedIds &&
-                    req.senderId !in confirmedFriendIds
-            }
-            .map { req ->
-                val senderDoc = firestoreUserMap[req.senderId]
-                val backendDoc = backendUserMap[req.senderId]
+                senderId !in local.handledRequestIds &&
+                senderId !in net.blockedIds &&
+                senderId !in confirmedFriendIds
+            ) {
+                val backendDoc = backendUserMap[senderId]
+                val senderDoc = firestoreUserMap[senderId]
                 val resolvedName = req.senderName
-                    .ifBlank { senderDoc?.displayName.orEmpty() }
                     .ifBlank { backendDoc?.displayName.orEmpty() }
-                    .ifBlank { senderDoc?.username.orEmpty() }
+                    .ifBlank { senderDoc?.displayName.orEmpty() }
+                    .ifBlank { backendDoc?.username.orEmpty() }
                     .ifBlank { "WeApp User" }
                 val resolvedPhoto = req.senderPhotoUrl
-                    .ifBlank { senderDoc?.photoUrl.orEmpty() }
                     .ifBlank { backendDoc?.photoUrl.orEmpty() }
-                val mutualCount = computeMutualCount(myNetworkIds, senderDoc?.friendIds ?: emptyList())
-                FriendRequestItem(
+                    .ifBlank { senderDoc?.photoUrl.orEmpty() }
+                val firestoreMutual = computeMutualCount(myNetworkIds, senderDoc?.friendIds ?: emptyList())
+                val mutualCount = maxOf(req.mutualFriendsCount, firestoreMutual, backendFriends.mutualCountsByUser[senderId] ?: 0)
+                mergedRequestsBySender[senderId] = FriendRequestItem(
                     requestId = req.id,
-                    senderId = req.senderId,
+                    senderId = senderId,
                     senderName = resolvedName,
                     senderPhotoUrl = resolvedPhoto,
                     mutualFriendsCount = mutualCount,
-                    timestampMillis = req.timestamp?.toDate()?.time ?: 0L
-                )
-            }
-
-        val incomingSenderIds = allRequests.map { it.senderId }.toSet()
-
-        // Build People You May Know from Firestore users first, then supplement with backend directory users
-        val seenUsernames = mutableSetOf<String>()
-        val seenIds = mutableSetOf<String>()
-        val allSuggestions = mutableListOf<FriendSuggestionItem>()
-
-        bundle.users.forEach { u ->
-            if (u.uid != bundle.uid &&
-                u.uid != currentUserProfile.userId &&
-                u.uid !in confirmedFriendIds &&
-                u.uid !in incomingSenderIds &&
-                u.uid !in blockedIds &&
-                u.uid !in local.dismissedIds
-            ) {
-                seenIds += u.uid
-                if (u.username.isNotBlank()) seenUsernames += u.username.lowercase()
-                allSuggestions += FriendSuggestionItem(
-                    userId = u.uid,
-                    displayName = u.displayName.ifBlank { u.username }.ifBlank { "WeApp User" },
-                    username = u.username,
-                    photoUrl = u.photoUrl,
-                    city = u.city,
-                    countryFlag = u.countryFlag,
-                    mutualFriendsCount = computeMutualCount(myNetworkIds, u.friendIds),
-                    isRequestSent = u.uid in outgoingReceiverIds,
-                    pendingRequestsCount = u.pendingRequestsCount,
-                    isFirestoreBacked = true
+                    timestampMillis = req.updatedAt ?: req.createdAt ?: 0L,
+                    backendRequestId = req.id,
+                    firestoreRequestId = null
                 )
             }
         }
 
+        bundle.incomingRequests.forEach { req ->
+            val senderId = req.senderId
+            if (senderId.isNotBlank() &&
+                req.id !in local.handledRequestIds &&
+                senderId !in local.handledRequestIds &&
+                senderId !in net.blockedIds &&
+                senderId !in confirmedFriendIds
+            ) {
+                val existing = mergedRequestsBySender[senderId]
+                val senderDoc = firestoreUserMap[senderId]
+                val backendDoc = backendUserMap[senderId]
+                val resolvedName = existing?.senderName
+                    ?: req.senderName
+                        .ifBlank { senderDoc?.displayName.orEmpty() }
+                        .ifBlank { backendDoc?.displayName.orEmpty() }
+                        .ifBlank { senderDoc?.username.orEmpty() }
+                        .ifBlank { "WeApp User" }
+                val resolvedPhoto = existing?.senderPhotoUrl
+                    ?: req.senderPhotoUrl
+                        .ifBlank { senderDoc?.photoUrl.orEmpty() }
+                        .ifBlank { backendDoc?.photoUrl.orEmpty() }
+                val firestoreMutual = computeMutualCount(myNetworkIds, senderDoc?.friendIds ?: emptyList())
+                val mutualCount = maxOf(
+                    existing?.mutualFriendsCount ?: 0,
+                    firestoreMutual,
+                    backendFriends.mutualCountsByUser[senderId] ?: 0
+                )
+                mergedRequestsBySender[senderId] = FriendRequestItem(
+                    requestId = existing?.requestId ?: req.id,
+                    senderId = senderId,
+                    senderName = resolvedName,
+                    senderPhotoUrl = resolvedPhoto,
+                    mutualFriendsCount = mutualCount,
+                    timestampMillis = maxOf(existing?.timestampMillis ?: 0L, req.timestamp?.toDate()?.time ?: 0L),
+                    backendRequestId = existing?.backendRequestId,
+                    firestoreRequestId = req.id
+                )
+            }
+        }
+
+        val allRequests = mergedRequestsBySender.values
+            .sortedByDescending { it.timestampMillis }
+        val incomingSenderIds = allRequests.map { it.senderId }.toSet()
+
+        // Build People You May Know from backend directory + Firestore users
+        val seenUsernames = mutableSetOf<String>()
+        val seenIds = mutableSetOf<String>()
+        val allSuggestions = mutableListOf<FriendSuggestionItem>()
+
         backendUsers.forEach { u ->
             val usernameKey = u.username.trim().lowercase()
-            val alreadyIncluded = u.userId in seenIds ||
-                (usernameKey.isNotBlank() && usernameKey in seenUsernames) ||
-                (usernameKey.isNotBlank() && usernameKey == currentUserProfile.username.trim().lowercase())
-            if (!alreadyIncluded &&
+            val firestoreMatch = firestoreUserMap[u.userId]
+            val selfUsername = currentUserProfile.username.trim().lowercase()
+            if (u.userId.isNotBlank() &&
                 u.userId != currentUserProfile.userId &&
                 u.userId != bundle.uid &&
+                (usernameKey.isBlank() || usernameKey != selfUsername) &&
                 u.userId !in confirmedFriendIds &&
                 u.userId !in incomingSenderIds &&
-                u.userId !in blockedIds &&
+                u.userId !in net.blockedIds &&
                 u.userId !in local.dismissedIds &&
                 u.accountStatus != "deactivated"
             ) {
                 seenIds += u.userId
+                if (usernameKey.isNotBlank()) seenUsernames += usernameKey
+                val mutualCount = maxOf(
+                    backendFriends.mutualCountsByUser[u.userId] ?: 0,
+                    computeMutualCount(myNetworkIds, firestoreMatch?.friendIds ?: emptyList())
+                )
                 allSuggestions += FriendSuggestionItem(
                     userId = u.userId,
                     displayName = u.displayName.ifBlank { u.username }.ifBlank { "WeApp User" },
@@ -228,10 +292,46 @@ class FindFriendViewModel(
                     photoUrl = u.photoUrl,
                     city = u.city,
                     countryFlag = u.countryFlag,
-                    mutualFriendsCount = if (u.userId in followingIds) 1 else 0,
+                    mutualFriendsCount = mutualCount,
                     isRequestSent = u.userId in outgoingReceiverIds,
-                    pendingRequestsCount = 0L,
-                    isFirestoreBacked = false
+                    pendingRequestsCount = firestoreMatch?.pendingRequestsCount ?: 0L,
+                    isFirestoreBacked = firestoreMatch != null,
+                    isBackendBacked = true
+                )
+            }
+        }
+
+        bundle.users.forEach { u ->
+            val usernameKey = u.username.trim().lowercase()
+            val alreadyIncluded = u.uid in seenIds ||
+                (usernameKey.isNotBlank() && usernameKey in seenUsernames) ||
+                (usernameKey.isNotBlank() && usernameKey == currentUserProfile.username.trim().lowercase())
+            if (!alreadyIncluded &&
+                u.uid != bundle.uid &&
+                u.uid != currentUserProfile.userId &&
+                u.uid !in confirmedFriendIds &&
+                u.uid !in incomingSenderIds &&
+                u.uid !in net.blockedIds &&
+                u.uid !in local.dismissedIds
+            ) {
+                seenIds += u.uid
+                if (usernameKey.isNotBlank()) seenUsernames += usernameKey
+                val mutualCount = maxOf(
+                    computeMutualCount(myNetworkIds, u.friendIds),
+                    backendFriends.mutualCountsByUser[u.uid] ?: 0
+                )
+                allSuggestions += FriendSuggestionItem(
+                    userId = u.uid,
+                    displayName = u.displayName.ifBlank { u.username }.ifBlank { "WeApp User" },
+                    username = u.username,
+                    photoUrl = u.photoUrl,
+                    city = u.city,
+                    countryFlag = u.countryFlag,
+                    mutualFriendsCount = mutualCount,
+                    isRequestSent = u.uid in outgoingReceiverIds,
+                    pendingRequestsCount = u.pendingRequestsCount,
+                    isFirestoreBacked = true,
+                    isBackendBacked = u.uid in backendUserMap
                 )
             }
         }
@@ -301,87 +401,135 @@ class FindFriendViewModel(
 
     fun confirmRequest(request: FriendRequestItem) {
         val uid = firebaseUidFlow.value
-        if (uid.isNullOrBlank()) {
-            _toastMessage.tryEmit("Please link Google Sign-In to confirm friend requests")
-            return
-        }
         viewModelScope.launch {
             _busyIds.update { it + request.requestId }
-            val result = repository.confirmFriendRequest(uid, request)
-            _busyIds.update { it - request.requestId }
-            if (result.isSuccess) {
-                _handledRequestIds.update { it + request.requestId }
-                if (request.senderId !in followingIdsFlow.value) {
-                    onSyncFollowWithBackend(request.senderId, request.senderName)
+            try {
+                var backendSuccess = false
+                var backendFailure: Throwable? = null
+                if (!request.backendRequestId.isNullOrBlank()) {
+                    val res = repository.confirmBackendFriendRequest(request.backendRequestId)
+                    backendSuccess = res.isSuccess
+                    backendFailure = res.exceptionOrNull()
                 }
-                _toastMessage.tryEmit("You are now friends")
-            } else {
-                _toastMessage.tryEmit(
-                    result.exceptionOrNull()?.localizedMessage ?: "Could not confirm friend request"
-                )
+
+                var firestoreSuccess = false
+                var firestoreFailure: Throwable? = null
+                if (!uid.isNullOrBlank() && !request.firestoreRequestId.isNullOrBlank()) {
+                    val res = repository.confirmFriendRequest(
+                        uid,
+                        request.copy(requestId = request.firestoreRequestId)
+                    )
+                    firestoreSuccess = res.isSuccess
+                    firestoreFailure = res.exceptionOrNull()
+                }
+
+                if (backendSuccess || firestoreSuccess) {
+                    _handledRequestIds.update { it + request.requestId + request.senderId }
+                    if (request.senderId !in followingIdsFlow.value) {
+                        onSyncFollowWithBackend(request.senderId, request.senderName)
+                    }
+                    refreshBackendFriendState()
+                    _toastMessage.tryEmit("You are now friends")
+                } else {
+                    val err = backendFailure ?: firestoreFailure
+                    _toastMessage.tryEmit(
+                        err?.localizedMessage ?: "Could not confirm friend request"
+                    )
+                }
+            } finally {
+                _busyIds.update { it - request.requestId }
             }
         }
     }
 
     fun deleteRequest(request: FriendRequestItem) {
         val uid = firebaseUidFlow.value
-        if (uid.isNullOrBlank()) {
-            _handledRequestIds.update { it + request.requestId }
-            return
-        }
         viewModelScope.launch {
             _busyIds.update { it + request.requestId }
-            val result = repository.deleteFriendRequest(uid, request)
-            _busyIds.update { it - request.requestId }
-            if (result.isSuccess) {
-                _handledRequestIds.update { it + request.requestId }
-            } else {
-                _toastMessage.tryEmit(
-                    result.exceptionOrNull()?.localizedMessage ?: "Could not delete friend request"
-                )
+            try {
+                var backendSuccess = false
+                var backendFailure: Throwable? = null
+                if (!request.backendRequestId.isNullOrBlank()) {
+                    val res = repository.rejectBackendFriendRequest(request.backendRequestId)
+                    backendSuccess = res.isSuccess
+                    backendFailure = res.exceptionOrNull()
+                }
+
+                var firestoreSuccess = false
+                var firestoreFailure: Throwable? = null
+                if (!uid.isNullOrBlank() && !request.firestoreRequestId.isNullOrBlank()) {
+                    val res = repository.deleteFriendRequest(
+                        uid,
+                        request.copy(requestId = request.firestoreRequestId)
+                    )
+                    firestoreSuccess = res.isSuccess
+                    firestoreFailure = res.exceptionOrNull()
+                }
+
+                if (backendSuccess || firestoreSuccess) {
+                    _handledRequestIds.update { it + request.requestId + request.senderId }
+                    refreshBackendFriendState()
+                } else {
+                    val err = backendFailure ?: firestoreFailure
+                    _toastMessage.tryEmit(
+                        err?.localizedMessage ?: "Could not delete friend request"
+                    )
+                }
+            } finally {
+                _busyIds.update { it - request.requestId }
             }
         }
     }
 
     fun toggleAddFriend(suggestion: FriendSuggestionItem) {
         val uid = firebaseUidFlow.value
-        if (uid.isNullOrBlank()) {
-            // Backend-only session fallback: toggle local pending request + follow in WeApp backend
-            val wasSent = suggestion.userId in _localSentRequestIds.value
-            _localSentRequestIds.update { current ->
-                if (wasSent) current - suggestion.userId else current + suggestion.userId
-            }
-            onSyncFollowWithBackend(suggestion.userId, suggestion.displayName)
-            _toastMessage.tryEmit(
-                if (wasSent) "Friend request cancelled" else "Friend request sent"
-            )
-            return
-        }
-
+        val cancelling = suggestion.isRequestSent
         viewModelScope.launch {
             _busyIds.update { it + suggestion.userId }
-            if (suggestion.isRequestSent) {
-                val res = repository.cancelFriendRequest(uid, suggestion)
-                _busyIds.update { it - suggestion.userId }
-                if (res.isSuccess) {
-                    _localSentRequestIds.update { it - suggestion.userId }
-                    _toastMessage.tryEmit("Friend request cancelled")
+            try {
+                var backendSuccess = false
+                var backendFailure: Throwable? = null
+                if (suggestion.isBackendBacked || uid.isNullOrBlank()) {
+                    val res = if (cancelling) {
+                        repository.cancelBackendFriendRequest(suggestion.userId)
+                    } else {
+                        repository.sendBackendFriendRequest(suggestion.userId).map { }
+                    }
+                    backendSuccess = res.isSuccess
+                    backendFailure = res.exceptionOrNull()
+                }
+
+                var firestoreSuccess = false
+                var firestoreFailure: Throwable? = null
+                if (!uid.isNullOrBlank() && suggestion.isFirestoreBacked) {
+                    val res = if (cancelling) {
+                        repository.cancelFriendRequest(uid, suggestion)
+                    } else {
+                        repository.sendFriendRequest(uid, currentUserProfile, suggestion)
+                    }
+                    firestoreSuccess = res.isSuccess
+                    firestoreFailure = res.exceptionOrNull()
+                }
+
+                if (backendSuccess || firestoreSuccess) {
+                    if (cancelling) {
+                        _optimisticSentIds.update { it - suggestion.userId }
+                        _optimisticCancelledIds.update { it + suggestion.userId }
+                        _toastMessage.tryEmit("Friend request cancelled")
+                    } else {
+                        _optimisticCancelledIds.update { it - suggestion.userId }
+                        _optimisticSentIds.update { it + suggestion.userId }
+                        _toastMessage.tryEmit("Friend request sent")
+                    }
+                    refreshBackendFriendState()
                 } else {
+                    val err = backendFailure ?: firestoreFailure
                     _toastMessage.tryEmit(
-                        res.exceptionOrNull()?.localizedMessage ?: "Could not cancel request"
+                        err?.localizedMessage ?: if (cancelling) "Could not cancel request" else "Could not send friend request"
                     )
                 }
-            } else {
-                val res = repository.sendFriendRequest(uid, currentUserProfile, suggestion)
+            } finally {
                 _busyIds.update { it - suggestion.userId }
-                if (res.isSuccess) {
-                    _localSentRequestIds.update { it + suggestion.userId }
-                    _toastMessage.tryEmit("Friend request sent")
-                } else {
-                    _toastMessage.tryEmit(
-                        res.exceptionOrNull()?.localizedMessage ?: "Could not send friend request"
-                    )
-                }
             }
         }
     }
@@ -391,6 +539,7 @@ class FindFriendViewModel(
     }
 
     fun onGoogleLinkedRefresh() {
+        refreshBackendFriendState()
         val uid = repository.currentFirebaseUid() ?: return
         viewModelScope.launch {
             repository.syncCurrentUserDirectoryProfile(uid, currentUserProfile)

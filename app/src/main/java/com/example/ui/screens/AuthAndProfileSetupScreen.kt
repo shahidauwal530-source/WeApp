@@ -359,7 +359,8 @@ internal fun PhoneOtpAuthDialog(
                             firebaseIdToken = ev.firebaseIdToken,
                             displayName = fullNameInput,
                             country = dialCountry,
-                            language = currentLanguage
+                            language = currentLanguage,
+                            context = context
                         )
                     ) {
                         is PhoneVerifyOutcome.Verified -> onAuthSuccess(outcome.token, outcome.user)

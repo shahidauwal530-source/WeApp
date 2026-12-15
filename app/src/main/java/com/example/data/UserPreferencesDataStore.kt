@@ -452,4 +452,19 @@ class UserPreferencesDataStore(context: Context) {
             it[Keys.CLOUDINARY_PRESET] = uploadPreset.trim()
         }
     }
+
+    suspend fun syncAccountAppearancePrefs(user: PrivateUser) {
+        val safeTheme = if (user.themeMode in listOf("dark", "light", "system")) user.themeMode else "light"
+        val safeFont = if (user.fontSize in listOf("small", "medium", "large")) user.fontSize else "medium"
+        val safeLang = if (GlobalLanguages.supported.any { it.first == user.language }) user.language else "en"
+        dataStore.edit { prefs ->
+            prefs[Keys.THEME_MODE] = safeTheme
+            prefs[Keys.FONT_SIZE] = safeFont
+            prefs[Keys.LANGUAGE] = safeLang
+            prefs[Keys.DATA_SAVER] = user.dataSaver
+            prefs[Keys.BATTERY_SAVER] = user.batterySaver
+            prefs[Keys.AUTO_PLAY] = user.autoPlayVideos
+            prefs[Keys.FEWER_ADS] = user.showFewerAds
+        }
+    }
 }

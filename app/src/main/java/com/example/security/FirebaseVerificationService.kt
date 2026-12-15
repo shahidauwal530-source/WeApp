@@ -245,7 +245,7 @@ object FirebaseVerificationService {
         val idToken = outcome as? String
             ?: return FirebaseSmsSendResult.Error("Unable to verify SMS code right now.")
 
-        return when (val synced = syncVerifiedPhoneWithServer(idToken, currentUser)) {
+        return when (val synced = syncVerifiedPhoneWithServer(activity, idToken, currentUser)) {
             is FirebaseVerifyCodeResult.Success -> FirebaseSmsSendResult.AutoVerified(synced.user)
             is FirebaseVerifyCodeResult.InvalidCode -> FirebaseSmsSendResult.Error(synced.message)
             is FirebaseVerifyCodeResult.Error -> FirebaseSmsSendResult.Error(synced.message)
@@ -253,6 +253,7 @@ object FirebaseVerificationService {
     }
 
     private suspend fun syncVerifiedPhoneWithServer(
+        context: Context,
         idToken: String,
         currentUser: PrivateUser
     ): FirebaseVerifyCodeResult {
@@ -282,6 +283,13 @@ object FirebaseVerificationService {
                 FirebaseVerifyCodeResult.Error("Could not confirm phone verification with server.")
             } else {
                 ApiClient.setAuthToken(phoneRes.token)
+                FirebaseAuthSyncService.ensureFirebaseUserLinkedWithBackend(
+                    context = context,
+                    backendToken = phoneRes.token,
+                    user = serverUser,
+                    firebaseIdToken = idToken
+                )
+                FirebaseAuthSyncService.syncDirectoryProfileIfSignedIn(context, serverUser)
                 FirebaseVerifyCodeResult.Success(serverUser)
             }
         } catch (e: CancellationException) {
@@ -318,7 +326,7 @@ object FirebaseVerificationService {
                 return FirebaseVerifyCodeResult.Error("Unable to retrieve Firebase verification token.")
             }
 
-            syncVerifiedPhoneWithServer(idToken, currentUser)
+            syncVerifiedPhoneWithServer(context, idToken, currentUser)
         } catch (e: CancellationException) {
             throw e
         } catch (_: FirebaseAuthInvalidCredentialsException) {

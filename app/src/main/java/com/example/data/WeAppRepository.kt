@@ -1,6 +1,7 @@
 package com.example.data
 
 import com.example.data.remote.*
+import com.example.security.FirebaseAuthSyncService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.coroutineScope
@@ -56,6 +57,7 @@ class WeAppRepository(
     val isLoadingMorePosts = _isLoadingMorePosts.asStateFlow()
 
     private val detailRefreshSignal = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    private val claimedWatchVideoIds = mutableSetOf<String>()
 
     private val _isServerReachable = MutableStateFlow(true)
     val isServerReachable = _isServerReachable.asStateFlow()
@@ -545,6 +547,7 @@ class WeAppRepository(
             ApiClient.setAuthToken(res.token)
             onAuthTokenRotated(res.token)
         }
+        FirebaseAuthSyncService.updateCurrentFirebasePasswordIfInitialized(newPassword)
         runCatching {
             _privateUser.value = api().getMe().user
             _notifications.value = api().getNotifications().notifications
@@ -604,6 +607,7 @@ class WeAppRepository(
 
     suspend fun deleteAccountData(): Result<Unit> = runApiMutation {
         api().deleteAccount()
+        FirebaseAuthSyncService.deleteCurrentFirebaseUserIfInitialized()
     }
 
     suspend fun buildUserDataExportJson(): String {
@@ -666,6 +670,39 @@ class WeAppRepository(
         runCatching {
             _walletTransactions.value = api().getWalletTransactions().transactions
             _notifications.value = api().getNotifications().notifications
+        }
+    }
+
+    suspend fun claimWatchVideoReward(videoId: String, watchSeconds: Int): Result<Long> {
+        val cleanId = videoId.trim()
+        if (cleanId.isEmpty() || watchSeconds < 10 || cleanId in claimedWatchVideoIds) {
+            return Result.success(0L)
+        }
+        return try {
+            val res = api().watchVideoReward(
+                WatchVideoRewardRequest(
+                    videoId = cleanId,
+                    watchSeconds = watchSeconds.coerceIn(10, 3600)
+                )
+            )
+            claimedWatchVideoIds += cleanId
+            res.user?.let { _privateUser.value = it }
+            runCatching {
+                _walletTransactions.value = api().getWalletTransactions().transactions
+            }
+            _isServerReachable.value = true
+            Result.success(res.awardedCoins)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: retrofit2.HttpException) {
+            if (e.code() == 409) {
+                claimedWatchVideoIds += cleanId
+                Result.success(0L)
+            } else {
+                Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
+            }
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
         }
     }
 

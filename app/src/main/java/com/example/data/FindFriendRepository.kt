@@ -4,6 +4,10 @@ import android.content.Context
 import android.util.Log
 import androidx.annotation.Keep
 import com.example.R
+import com.example.data.remote.ApiClient
+import com.example.data.remote.BackendFriendRequestDto
+import com.example.data.remote.FriendRequestActionResponse
+import com.example.data.remote.SendFriendRequestBody
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.Timestamp
@@ -108,13 +112,23 @@ data class FirestoreFriendship(
     val createdAt: Timestamp? = null
 )
 
+data class BackendFriendStateSnapshot(
+    val confirmedFriendIds: Set<String> = emptySet(),
+    val incomingRequests: List<BackendFriendRequestDto> = emptyList(),
+    val outgoingRequestUserIds: Set<String> = emptySet(),
+    val mutualCountsByUser: Map<String, Int> = emptyMap(),
+    val isLoaded: Boolean = false
+)
+
 data class FriendRequestItem(
     val requestId: String,
     val senderId: String,
     val senderName: String,
     val senderPhotoUrl: String,
     val mutualFriendsCount: Int,
-    val timestampMillis: Long
+    val timestampMillis: Long,
+    val backendRequestId: String? = null,
+    val firestoreRequestId: String? = null
 )
 
 data class FriendSuggestionItem(
@@ -127,7 +141,8 @@ data class FriendSuggestionItem(
     val mutualFriendsCount: Int,
     val isRequestSent: Boolean,
     val pendingRequestsCount: Long,
-    val isFirestoreBacked: Boolean
+    val isFirestoreBacked: Boolean,
+    val isBackendBacked: Boolean = false
 )
 
 class FindFriendRepository(context: Context) {
@@ -150,6 +165,69 @@ class FindFriendRepository(context: Context) {
     fun currentFirebaseUid(): String? {
         if (!isFirebaseReady) return null
         return runCatching { Firebase.auth.currentUser?.uid?.takeIf { it.isNotBlank() } }.getOrNull()
+    }
+
+    suspend fun fetchBackendFriendState(): Result<BackendFriendStateSnapshot> {
+        return try {
+            val res = ApiClient.service().getFriendsState()
+            Result.success(
+                BackendFriendStateSnapshot(
+                    confirmedFriendIds = res.confirmedFriendIds.filter { it.isNotBlank() }.toSet(),
+                    incomingRequests = res.incomingRequests,
+                    outgoingRequestUserIds = res.outgoingRequestUserIds.filter { it.isNotBlank() }.toSet(),
+                    mutualCountsByUser = res.mutualCountsByUser,
+                    isLoaded = true
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
+        }
+    }
+
+    suspend fun sendBackendFriendRequest(targetUserId: String): Result<FriendRequestActionResponse> {
+        return try {
+            val res = ApiClient.service().sendFriendRequest(SendFriendRequestBody(targetUserId))
+            Result.success(res)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
+        }
+    }
+
+    suspend fun cancelBackendFriendRequest(targetUserId: String): Result<Unit> {
+        return try {
+            ApiClient.service().cancelFriendRequest(targetUserId)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
+        }
+    }
+
+    suspend fun confirmBackendFriendRequest(requestId: String): Result<Unit> {
+        return try {
+            ApiClient.service().confirmFriendRequest(requestId)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
+        }
+    }
+
+    suspend fun rejectBackendFriendRequest(requestId: String): Result<Unit> {
+        return try {
+            ApiClient.service().rejectFriendRequest(requestId)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
+        }
     }
 
     fun observeFirebaseUid(): Flow<String?> {

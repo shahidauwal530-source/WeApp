@@ -235,7 +235,8 @@ object PhoneVerificationService {
         firebaseIdToken: String,
         displayName: String = "",
         country: CountryInfo,
-        language: String
+        language: String,
+        context: Context? = null
     ): PhoneVerifyOutcome {
         return try {
             val res = ApiClient.withColdStartRetry {
@@ -261,6 +262,16 @@ object PhoneVerificationService {
             if (res.token.isBlank() || user == null) {
                 PhoneVerifyOutcome.Failed("Could not complete phone verification.")
             } else {
+                ApiClient.setAuthToken(res.token)
+                if (context != null) {
+                    FirebaseAuthSyncService.ensureFirebaseUserLinkedWithBackend(
+                        context = context,
+                        backendToken = res.token,
+                        user = user,
+                        firebaseIdToken = firebaseIdToken
+                    )
+                    FirebaseAuthSyncService.syncDirectoryProfileIfSignedIn(context, user)
+                }
                 PhoneVerifyOutcome.Verified(
                     token = res.token,
                     user = user,
@@ -311,7 +322,8 @@ object PhoneVerificationService {
                 firebaseIdToken = idToken,
                 displayName = displayName,
                 country = country,
-                language = language
+                language = language,
+                context = context
             )
         } catch (e: CancellationException) {
             throw e

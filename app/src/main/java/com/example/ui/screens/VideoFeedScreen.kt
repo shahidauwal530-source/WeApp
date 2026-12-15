@@ -124,7 +124,8 @@ fun VideoFeedScreen(
     onDeleteComment: (String) -> Unit = {},
     onReportComment: (commentId: String, reason: String, details: String) -> Unit = { _, _, _ -> },
     onShareVideo: (String) -> Unit,
-    onToggleFollow: (targetUserId: String, targetName: String) -> Unit
+    onToggleFollow: (targetUserId: String, targetName: String) -> Unit,
+    onWatchVideoReward: (videoId: String, watchSeconds: Int) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -240,12 +241,33 @@ fun VideoFeedScreen(
                         activeCommentVideoId == null &&
                         duetSheetTargetReel == null
 
+                    var rewardedWatchVideoIds by remember(currentUser.userId) {
+                        mutableStateOf(emptySet<String>())
+                    }
+
                     LaunchedEffect(activeReel?.id, activeTrack?.rawResId, activeIsPlaying, isFeedMuted) {
                         feedMusicPlayer.sync(
                             rawResId = activeTrack?.rawResId,
                             shouldPlay = activeIsPlaying,
                             muted = isFeedMuted
                         )
+                    }
+
+                    LaunchedEffect(activeReel?.id, activeIsPlaying) {
+                        val reel = activeReel ?: return@LaunchedEffect
+                        if (!activeIsPlaying ||
+                            reel.authorId == currentUser.userId ||
+                            reel.id in rewardedWatchVideoIds
+                        ) {
+                            return@LaunchedEffect
+                        }
+                        var watchedSeconds = 0
+                        while (watchedSeconds < 10) {
+                            delay(1_000L)
+                            watchedSeconds += 1
+                        }
+                        rewardedWatchVideoIds = rewardedWatchVideoIds + reel.id
+                        onWatchVideoReward(reel.id, watchedSeconds)
                     }
 
                     VerticalPager(

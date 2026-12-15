@@ -2,6 +2,10 @@ package com.example.data
 
 import android.content.Context
 import android.net.Uri
+import android.util.Base64
+import com.example.data.remote.ApiClient
+import com.example.data.remote.UploadMediaRequest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -846,5 +850,95 @@ object CloudinaryUploader {
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    suspend fun uploadImageWithBackendFallback(
+        context: Context,
+        imageUri: Uri,
+        cloudName: String,
+        uploadPreset: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        if (cloudName.isNotBlank() && uploadPreset.isNotBlank()) {
+            val cloudResult = uploadImage(context, imageUri, cloudName, uploadPreset)
+            if (cloudResult.isSuccess) return@withContext cloudResult
+        }
+
+        val compressedBytes = compressImageToWebpMax200Kb(
+            context = context,
+            uri = imageUri,
+            maxWidthPx = EfficiencyPolicy.MAX_UPLOAD_IMAGE_WIDTH_PX,
+            maxBytes = EfficiencyPolicy.MAX_UPLOAD_IMAGE_BYTES
+        ) ?: return@withContext Result.failure(
+            IllegalStateException("Unable to process selected image. Choose a JPG, PNG, or WebP image.")
+        )
+
+        val base64 = Base64.encodeToString(compressedBytes, Base64.NO_WRAP)
+        val fileName = "weapp_${java.util.UUID.randomUUID()}.webp"
+        try {
+            val res = ApiClient.service().uploadMedia(
+                UploadMediaRequest(
+                    fileName = fileName,
+                    mimeType = "image/webp",
+                    base64Data = base64
+                )
+            )
+            if (res.secureUrl.isNotBlank()) {
+                return@withContext Result.success(res.secureUrl)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Fall through to inline WebP data URI accepted by posts & profile endpoints
+        }
+
+        Result.success("data:image/webp;base64,$base64")
+    }
+
+    suspend fun uploadVideoWithBackendFallback(
+        context: Context,
+        videoUri: Uri,
+        cloudName: String,
+        uploadPreset: String,
+        onProgress: (Float) -> Unit = {}
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val cloudRes = uploadVideo(context, videoUri, cloudName, uploadPreset, onProgress)
+        if (cloudRes.isSuccess) return@withContext cloudRes
+
+        val fileSize: Long = if (videoUri.scheme == "file") {
+            File(videoUri.path ?: "").length()
+        } else {
+            context.contentResolver.openAssetFileDescriptor(videoUri, "r")?.use { it.length } ?: -1L
+        }
+        // Only attempt JSON base64 upload for clips under 3.8MB (within Express 6MB JSON limit)
+        if (fileSize in 1L..3_800_000L) {
+            val rawBytes = runCatching {
+                if (videoUri.scheme == "file") {
+                    File(videoUri.path ?: "").readBytes()
+                } else {
+                    context.contentResolver.openInputStream(videoUri)?.use { it.readBytes() }
+                }
+            }.getOrNull()
+
+            if (rawBytes != null && rawBytes.isNotEmpty()) {
+                try {
+                    val res = ApiClient.service().uploadMedia(
+                        UploadMediaRequest(
+                            fileName = "weapp_reel_${java.util.UUID.randomUUID()}.mp4",
+                            mimeType = "video/mp4",
+                            base64Data = Base64.encodeToString(rawBytes, Base64.NO_WRAP)
+                        )
+                    )
+                    if (res.secureUrl.startsWith("https://")) {
+                        onProgress(1f)
+                        return@withContext Result.success(res.secureUrl)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Preserve original Cloudinary failure message below
+                }
+            }
+        }
+        cloudRes
     }
 }

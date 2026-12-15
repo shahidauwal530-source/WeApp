@@ -130,7 +130,7 @@ function toPrivateUser(doc) {
   return {
     id: doc.userId || uid,
     userId: doc.userId || uid,
-    firebaseUid: uid,
+    firebaseUid: doc.firebaseUid || '',
     uid,
     username: doc.username || '',
     name: doc.name || doc.displayName || '',

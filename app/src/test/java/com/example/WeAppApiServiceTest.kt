@@ -14,13 +14,17 @@ import com.example.data.remote.LogoutRequest
 import com.example.data.remote.MarkEmailVerifiedRequest
 import com.example.data.remote.RegisterPushTokenRequest
 import com.example.data.remote.RegisterRequest
+import com.example.data.remote.SendFriendRequestBody
 import com.example.data.remote.SendMessageRequest
 import com.example.data.remote.SendPhoneOtpRequest
+import com.example.data.remote.SyncUserRequest
 import com.example.data.remote.UpdateAppearanceRequest
 import com.example.data.remote.UpdatePostRequest
+import com.example.data.remote.UploadMediaRequest
 import com.example.data.remote.VerifyEmailOtpRequest
 import com.example.data.remote.VerifyPhoneOtpRequest
 import com.example.data.remote.VerifyTwoFactorRequest
+import com.example.data.remote.WatchVideoRewardRequest
 import com.example.data.remote.WeAppApiService
 import com.example.data.remote.WithdrawRequest
 import kotlinx.coroutines.test.runTest
@@ -61,7 +65,7 @@ class WeAppApiServiceTest {
                 val entry = RecordedRequest(
                     method = req.method,
                     path = req.url.encodedPath,
-                    authHeader = tokenProvider()?.let { "Bearer $it" } ?: req.header("Authorization"),
+                    authHeader = req.header("Authorization") ?: tokenProvider()?.let { "Bearer $it" },
                     body = buffer.readUtf8()
                 )
                 recorded.add(entry)
@@ -645,5 +649,141 @@ class WeAppApiServiceTest {
         assertFalse(CloudinaryUploader.isSafeUploadExtensionAndMime("bad.exe", "image/jpeg", isVideo = false))
         assertFalse(CloudinaryUploader.isSafeUploadExtensionAndMime("xss.html", "text/html", isVideo = false))
         assertFalse(CloudinaryUploader.isSafeUploadExtensionAndMime("code.js", "application/javascript", isVideo = false))
+    }
+
+    @Test
+    fun `friends endpoints, watch-video reward, and upload endpoint serialize properly`() = runTest {
+        val (service, recorded) = createMockService(tokenProvider = { "jwt_friends_1" }) { req ->
+            when {
+                req.method == "GET" && req.path == "/api/friends/state" -> 200 to """
+                    {
+                      "confirmedFriendIds": ["u_10"],
+                      "incomingRequests": [
+                        {
+                          "id": "fr_1",
+                          "senderId": "u_20",
+                          "receiverId": "u_01",
+                          "status": "pending",
+                          "senderName": "Amina Bello",
+                          "senderPhotoUrl": "",
+                          "mutualFriendsCount": 4
+                        }
+                      ],
+                      "outgoingRequestUserIds": ["u_30"],
+                      "mutualCountsByUser": {"u_20": 4, "u_30": 2}
+                    }
+                """.trimIndent()
+                req.method == "POST" && req.path == "/api/friends/requests" -> 201 to """
+                    {"ok":true,"request":{"id":"fr_2","senderId":"u_01","receiverId":"u_40","status":"pending"}}
+                """.trimIndent()
+                req.method == "DELETE" && req.path == "/api/friends/requests/u_40" -> 200 to """{"ok":true}"""
+                req.method == "POST" && req.path == "/api/friends/requests/fr_1/confirm" -> 200 to """{"ok":true}"""
+                req.method == "POST" && req.path == "/api/friends/requests/fr_2/reject" -> 200 to """{"ok":true}"""
+                req.method == "POST" && req.path == "/api/wallet/watch-video" -> 200 to """
+                    {"user":{"id":"u_01","userId":"u_01","coins":305},"awardedCoins":5}
+                """.trimIndent()
+                req.method == "POST" && req.path == "/api/upload" -> 201 to """
+                    {"ok":true,"fileName":"weapp_123.webp","mimeType":"image/webp","sizeBytes":1024,"secureUrl":"https://res.cloudinary.com/demo/image/upload/weapp_123.webp"}
+                """.trimIndent()
+                else -> 404 to """{"error":"Not found"}"""
+            }
+        }
+
+        val state = service.getFriendsState()
+        assertEquals(listOf("u_10"), state.confirmedFriendIds)
+        assertEquals(1, state.incomingRequests.size)
+        assertEquals(4, state.incomingRequests.single().mutualFriendsCount)
+        assertEquals(listOf("u_30"), state.outgoingRequestUserIds)
+        assertEquals(2, state.mutualCountsByUser["u_30"])
+
+        val sendRes = service.sendFriendRequest(SendFriendRequestBody("u_40"))
+        assertTrue(sendRes.ok)
+        assertEquals("u_40", sendRes.request?.receiverId)
+
+        assertTrue(service.cancelFriendRequest("u_40").ok)
+        assertTrue(service.confirmFriendRequest("fr_1").ok)
+        assertTrue(service.rejectFriendRequest("fr_2").ok)
+
+        val rewardRes = service.watchVideoReward(WatchVideoRewardRequest("vid_01", 12))
+        assertEquals(5L, rewardRes.awardedCoins)
+        assertEquals(305L, rewardRes.user?.coins)
+
+        val uploadRes = service.uploadMedia(UploadMediaRequest("pic.webp", "image/webp", "UklGRg=="))
+        assertTrue(uploadRes.ok)
+        assertEquals("https://res.cloudinary.com/demo/image/upload/weapp_123.webp", uploadRes.secureUrl)
+        assertEquals(7, recorded.size)
+    }
+
+    @Test
+    fun `firebase sync-user endpoint preserves firebase bearer header and deserializes custom tokens`() = runTest {
+        val (service, recorded) = createMockService(tokenProvider = { "backend_jwt_should_not_override" }) { req ->
+            when {
+                req.method == "POST" && req.path == "/api/auth/sync-user" -> 200 to """
+                    {
+                      "token": "weapp_jwt_synced_1",
+                      "user": {
+                        "id": "u_fb_1",
+                        "userId": "u_fb_1",
+                        "firebaseUid": "fb_uid_999",
+                        "username": "zainab_fb",
+                        "displayName": "Zainab Musa",
+                        "email": "zainab@example.com",
+                        "coins": 100
+                      },
+                      "isNewUser": true
+                    }
+                """.trimIndent()
+                req.method == "POST" && req.path == "/api/auth/login" -> 200 to """
+                    {
+                      "token": "weapp_jwt_login_1",
+                      "firebaseCustomToken": "fb_custom_tok_abc",
+                      "user": {
+                        "id": "u_02",
+                        "userId": "u_02",
+                        "firebaseUid": "fb_uid_02",
+                        "username": "musa_ali",
+                        "displayName": "Musa Ali",
+                        "email": "musa@example.com"
+                      }
+                    }
+                """.trimIndent()
+                else -> 404 to """{"error":"Not found"}"""
+            }
+        }
+
+        val syncRes = service.syncFirebaseUser(
+            bearerFirebaseToken = "Bearer firebase_id_token_xyz",
+            body = SyncUserRequest(
+                name = "Zainab Musa",
+                displayName = "Zainab Musa",
+                username = "zainab_fb",
+                country = "Nigeria",
+                countryName = "Nigeria",
+                countryCode = "NG",
+                countryFlag = "🇳🇬",
+                city = "Kano",
+                language = "ha",
+                currency = "NGN",
+                currencyCode = "NGN"
+            )
+        )
+        assertEquals("weapp_jwt_synced_1", syncRes.token)
+        assertTrue(syncRes.isNewUser)
+        assertEquals("fb_uid_999", syncRes.user?.firebaseUid)
+        assertEquals("Bearer firebase_id_token_xyz", recorded[0].authHeader)
+        assertTrue(recorded[0].body.contains("\"username\":\"zainab_fb\""))
+
+        val loginRes = service.login(
+            LoginRequest(
+                identifier = "musa@example.com",
+                phone = "",
+                password = "Password1",
+                deviceName = "Pixel 8",
+                deviceKey = "google_husky",
+                firebaseIdToken = "firebase_optional_id_tok"
+            )
+        )
+        assertEquals("fb_custom_tok_abc", loginRes.firebaseCustomToken)
+        assertTrue(recorded[1].body.contains("\"firebaseIdToken\":\"firebase_optional_id_tok\""))
     }
 }

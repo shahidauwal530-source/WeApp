@@ -108,33 +108,27 @@ fun EditProfileScreen(
             val effectiveCloud = cloudNameInput.trim().ifBlank { "tocubx11" }
             val effectivePreset = uploadPresetInput.trim().ifBlank { "weapp_preset" }
             onSaveCloudinaryConfig(effectiveCloud, effectivePreset)
-            if (effectiveCloud.isNotBlank()) {
-                uploadingMedia = true
-                scope.launch {
-                    val result = CloudinaryUploader.uploadImage(context, uri, effectiveCloud, effectivePreset)
-                    uploadingMedia = false
-                    result.fold(
-                        onSuccess = { url ->
-                            photoUrl = url
-                            onShowMessage("Profile photo uploaded to Cloudinary!")
-                        },
-                        onFailure = { e ->
-                            onShowMessage(e.localizedMessage ?: "Cloudinary upload failed")
-                        }
-                    )
-                }
-            } else {
-                uploadingMedia = true
-                scope.launch {
-                    val compressed = encodeCompressedWebpDataUri(context, uri)
-                    uploadingMedia = false
-                    if (!compressed.isNullOrBlank()) {
-                        photoUrl = compressed
-                        onShowMessage("Profile photo compressed cleanly. Ready to save.")
-                    } else {
-                        onShowMessage("Unable to process selected image. Choose a JPG/PNG under 5MB.")
+            uploadingMedia = true
+            scope.launch {
+                val result = CloudinaryUploader.uploadImageWithBackendFallback(
+                    context = context,
+                    imageUri = uri,
+                    cloudName = effectiveCloud,
+                    uploadPreset = effectivePreset
+                )
+                uploadingMedia = false
+                result.fold(
+                    onSuccess = { url ->
+                        photoUrl = url
+                        onShowMessage(
+                            if (url.startsWith("https://")) "Profile photo uploaded!"
+                            else "Profile photo ready. Tap Save Changes."
+                        )
+                    },
+                    onFailure = { e ->
+                        onShowMessage(e.localizedMessage ?: "Unable to process selected image")
                     }
-                }
+                )
             }
         }
     }
@@ -146,33 +140,27 @@ fun EditProfileScreen(
             val effectiveCloud = cloudNameInput.trim().ifBlank { "tocubx11" }
             val effectivePreset = uploadPresetInput.trim().ifBlank { "weapp_preset" }
             onSaveCloudinaryConfig(effectiveCloud, effectivePreset)
-            if (effectiveCloud.isNotBlank()) {
-                uploadingMedia = true
-                scope.launch {
-                    val result = CloudinaryUploader.uploadImage(context, uri, effectiveCloud, effectivePreset)
-                    uploadingMedia = false
-                    result.fold(
-                        onSuccess = { url ->
-                            coverPhotoUrl = url
-                            onShowMessage("Cover photo uploaded to Cloudinary!")
-                        },
-                        onFailure = { e ->
-                            onShowMessage(e.localizedMessage ?: "Cloudinary upload failed")
-                        }
-                    )
-                }
-            } else {
-                uploadingMedia = true
-                scope.launch {
-                    val compressed = encodeCompressedWebpDataUri(context, uri)
-                    uploadingMedia = false
-                    if (!compressed.isNullOrBlank()) {
-                        coverPhotoUrl = compressed
-                        onShowMessage("Cover photo compressed cleanly. Ready to save.")
-                    } else {
-                        onShowMessage("Unable to process selected image. Choose a JPG/PNG under 5MB.")
+            uploadingMedia = true
+            scope.launch {
+                val result = CloudinaryUploader.uploadImageWithBackendFallback(
+                    context = context,
+                    imageUri = uri,
+                    cloudName = effectiveCloud,
+                    uploadPreset = effectivePreset
+                )
+                uploadingMedia = false
+                result.fold(
+                    onSuccess = { url ->
+                        coverPhotoUrl = url
+                        onShowMessage(
+                            if (url.startsWith("https://")) "Cover photo uploaded!"
+                            else "Cover photo ready. Tap Save Changes."
+                        )
+                    },
+                    onFailure = { e ->
+                        onShowMessage(e.localizedMessage ?: "Unable to process selected image")
                     }
-                }
+                )
             }
         }
     }

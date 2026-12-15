@@ -247,6 +247,30 @@ const SecurityAuditLogSchema = new Schema(
   { timestamps: true }
 );
 
+const FriendRequestSchema = new Schema(
+  {
+    senderId: { type: String, required: true, index: true },
+    receiverId: { type: String, required: true, index: true },
+    status: { type: String, enum: ['pending', 'accepted', 'rejected'], default: 'pending', index: true },
+    senderName: { type: String, default: '' },
+    senderPhotoUrl: { type: String, default: '' },
+    receiverName: { type: String, default: '' },
+    receiverPhotoUrl: { type: String, default: '' }
+  },
+  { timestamps: true }
+);
+FriendRequestSchema.index({ senderId: 1, receiverId: 1 }, { unique: true });
+
+const FriendshipSchema = new Schema(
+  {
+    pairKey: { type: String, required: true, unique: true, index: true },
+    userIds: { type: [String], required: true, index: true },
+    user1Id: { type: String, required: true },
+    user2Id: { type: String, required: true }
+  },
+  { timestamps: true }
+);
+
 function serializeEntity(doc, extraMapper) {
   const id = doc._id ? String(doc._id) : doc.id || '';
   const base = { ...doc };
@@ -291,6 +315,8 @@ module.exports = {
   UserFollow: mongoose.models.UserFollow || mongoose.model('UserFollow', UserFollowSchema),
   HiddenPost: mongoose.models.HiddenPost || mongoose.model('HiddenPost', HiddenPostSchema),
   SavedPost: mongoose.models.SavedPost || mongoose.model('SavedPost', SavedPostSchema),
+  FriendRequest: mongoose.models.FriendRequest || mongoose.model('FriendRequest', FriendRequestSchema),
+  Friendship: mongoose.models.Friendship || mongoose.model('Friendship', FriendshipSchema),
   VerificationCode:
     mongoose.models.VerificationCode || mongoose.model('VerificationCode', VerificationCodeSchema),
   RevokedToken: mongoose.models.RevokedToken || mongoose.model('RevokedToken', RevokedTokenSchema),
