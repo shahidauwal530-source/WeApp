@@ -1,0 +1,193 @@
+const { Server } = require('socket.io');
+const { authenticateTokenString } = require('../middleware/auth');
+const { cleanString, cleanBoolean } = require('../middleware/sanitize');
+const { ChatThread, LiveRoom } = require('../models');
+const { areUsersBlocked } = require('../utils/blocks');
+
+let ioInstance = null;
+
+function buildSocketAllowedOrigins() {
+  const configured = (process.env.CORS_ORIGIN || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return function corsOriginValidator(origin, callback) {
+    if (!origin) return callback(null, true);
+    if (configured.includes(origin)) return callback(null, true);
+    return callback(new Error('Origin not allowed by Socket.IO CORS policy'));
+  };
+}
+
+function getUserRoomNames(userId, firebaseUid = '') {
+  const rooms = [];
+  if (userId) rooms.push(`user:${userId}`);
+  if (firebaseUid && firebaseUid !== userId) rooms.push(`user:${firebaseUid}`);
+  return rooms;
+}
+
+function attachSocketServer(httpServer) {
+  const io = new Server(httpServer, {
+    path: '/socket.io/',
+    cors: {
+      origin: buildSocketAllowedOrigins(),
+      methods: ['GET', 'POST'],
+      credentials: false
+    },
+    pingInterval: 25000,
+    pingTimeout: 20000,
+    maxHttpBufferSize: 1e6
+  });
+
+  io.use(async (socket, next) => {
+    try {
+      const authToken =
+        (socket.handshake.auth && socket.handshake.auth.token) ||
+        socket.handshake.headers?.authorization ||
+        socket.handshake.query?.token ||
+        '';
+      const result = await authenticateTokenString(String(authToken || ''));
+      if (!result.ok) {
+        return next(new Error(result.error || 'Unauthorized socket connection'));
+      }
+      socket.data.user = result.user;
+      socket.data.userId = result.userId;
+      socket.data.firebaseUid = result.user.firebaseUid || '';
+      return next();
+    } catch (err) {
+      return next(new Error('Socket authentication error'));
+    }
+  });
+
+  io.on('connection', (socket) => {
+    const uid = socket.data.userId;
+    const fbUid = socket.data.firebaseUid;
+    for (const room of getUserRoomNames(uid, fbUid)) {
+      socket.join(room);
+    }
+
+    socket.emit('socket:ready', {
+      userId: uid,
+      connectedAtMillis: Date.now()
+    });
+
+    socket.on('chat:join', async (payload = {}, ack) => {
+      try {
+        const chatId = cleanString(payload?.chatId, 140);
+        if (!chatId) return ack?.({ ok: false, error: 'chatId required' });
+        const thread = await ChatThread.findOne({ chatId, participantIds: uid }).select('chatId participantIds isGroup').lean();
+        if (!thread) return ack?.({ ok: false, error: 'Not authorized for chat room' });
+        if (!thread.isGroup) {
+          const peerId = (thread.participantIds || []).find((id) => id !== uid);
+          if (peerId && (await areUsersBlocked(uid, peerId))) {
+            return ack?.({ ok: false, error: 'Chat unavailable due to block settings' });
+          }
+        }
+        await socket.join(`chat:${chatId}`);
+        return ack?.({ ok: true, chatId });
+      } catch (_) {
+        return ack?.({ ok: false, error: 'Unable to join chat room' });
+      }
+    });
+
+    socket.on('chat:leave', async (payload = {}) => {
+      const chatId = cleanString(payload?.chatId, 140);
+      if (chatId) await socket.leave(`chat:${chatId}`);
+    });
+
+    socket.on('chat:typing', async (payload = {}) => {
+      try {
+        const chatId = cleanString(payload?.chatId, 140);
+        const typing = cleanBoolean(payload?.typing, false);
+        if (!chatId) return;
+        const thread = await ChatThread.findOne({ chatId, participantIds: uid }).select('participantIds').lean();
+        if (!thread) return;
+        const op = typing
+          ? { $addToSet: { typingUserIds: uid } }
+          : { $pull: { typingUserIds: uid } };
+        await ChatThread.updateOne({ chatId }, op);
+        emitToChat(chatId, thread.participantIds, 'chat:typing', {
+          chatId,
+          userId: uid,
+          typing,
+          timestampMillis: Date.now()
+        });
+      } catch (_) {
+        // Ignore transient typing errors
+      }
+    });
+
+    socket.on('live:join', async (payload = {}, ack) => {
+      try {
+        const roomId = cleanString(payload?.roomId, 64);
+        if (!roomId) return ack?.({ ok: false, error: 'roomId required' });
+        const room = await LiveRoom.findById(roomId).select('hostId').lean().catch(() => null);
+        if (room && (await areUsersBlocked(uid, room.hostId))) {
+          return ack?.({ ok: false, error: 'Blocked from this live room' });
+        }
+        await socket.join(`live:${roomId}`);
+        return ack?.({ ok: true, roomId });
+      } catch (_) {
+        return ack?.({ ok: false, error: 'Unable to join live room' });
+      }
+    });
+
+    socket.on('live:leave', async (payload = {}) => {
+      const roomId = cleanString(payload?.roomId, 64);
+      if (roomId) await socket.leave(`live:${roomId}`);
+    });
+  });
+
+  ioInstance = io;
+  return io;
+}
+
+function getIo() {
+  return ioInstance;
+}
+
+function emitToUser(targetUserIds, eventName, payload) {
+  if (!ioInstance) return false;
+  const ids = Array.isArray(targetUserIds) ? targetUserIds : [targetUserIds];
+  const rooms = Array.from(new Set(ids.filter((id) => typeof id === 'string' && id.trim()).map((id) => `user:${id.trim()}`)));
+  if (rooms.length === 0) return false;
+  let emitter = ioInstance;
+  for (const room of rooms) {
+    emitter = emitter.to(room);
+  }
+  emitter.emit(eventName, payload);
+  return true;
+}
+
+function emitToChat(chatId, participantIds, eventName, payload) {
+  if (!ioInstance) return false;
+  const rooms = new Set();
+  if (chatId) rooms.add(`chat:${chatId}`);
+  if (Array.isArray(participantIds)) {
+    for (const pid of participantIds) {
+      if (typeof pid === 'string' && pid.trim()) {
+        rooms.add(`user:${pid.trim()}`);
+      }
+    }
+  }
+  if (rooms.size === 0) return false;
+  let emitter = ioInstance;
+  for (const room of rooms) {
+    emitter = emitter.to(room);
+  }
+  emitter.emit(eventName, payload);
+  return true;
+}
+
+function emitToLiveRoom(roomId, eventName, payload) {
+  if (!ioInstance || !roomId) return false;
+  ioInstance.to(`live:${roomId}`).emit(eventName, payload);
+  return true;
+}
+
+module.exports = {
+  attachSocketServer,
+  getIo,
+  emitToUser,
+  emitToChat,
+  emitToLiveRoom
+};

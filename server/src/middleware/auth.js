@@ -4,14 +4,9 @@ const { User, RevokedToken } = require('../models');
 const { verifyFirebaseIdTokenStrict } = require('../config/firebase');
 const { getClientIp, getDeviceKey, logSecurityEvent } = require('../utils/securityAudit');
 
-// Resolve JWT secret from environment or generate an ephemeral per-process secret when unset
 let resolvedSecret = (process.env.JWT_SECRET || '').trim();
 if (!resolvedSecret) {
-  if (process.env.NODE_ENV === 'production') {
-    console.warn('[AUTH] WARNING: JWT_SECRET is not set in production! Using temporary runtime secret.');
-  } else {
-    console.warn('[AUTH] JWT_SECRET not set; generated temporary runtime secret for this process.');
-  }
+  console.warn('[AUTH] JWT_SECRET not set in env; using ephemeral per-process runtime secret.');
   resolvedSecret = crypto.randomBytes(48).toString('hex');
 }
 
@@ -20,10 +15,7 @@ function signAuthToken(userId, tokenVersion = 0) {
   return jwt.sign(
     { sub: userId, jti, tv: Number(tokenVersion || 0), purpose: 'access' },
     resolvedSecret,
-    {
-      algorithm: 'HS256',
-      expiresIn: '30d'
-    }
+    { algorithm: 'HS256', expiresIn: '30d' }
   );
 }
 
@@ -41,14 +33,6 @@ function verifyChallengeToken(token, expectedPurpose) {
     throw new Error('Invalid challenge token purpose.');
   }
   return decoded;
-}
-
-function verifyAuthToken(token) {
-  const decoded = jwt.verify(token, resolvedSecret, { algorithms: ['HS256'] });
-  if (decoded.purpose && decoded.purpose !== 'access') {
-    return '';
-  }
-  return typeof decoded.sub === 'string' ? decoded.sub : '';
 }
 
 function verifyAuthTokenFull(token) {
@@ -88,22 +72,91 @@ function peekJwtAlgorithm(token) {
 }
 
 /**
- * Middleware: verifies Firebase ID token via Firebase Admin (weapp-33ef6)
- * Sets req.user = { uid, email, name, picture }, req.firebaseUser, and req.userId.
+ * Shared authentication resolver for both Express HTTP routes and Socket.IO handshakes.
  */
+async function authenticateTokenString(rawToken) {
+  const token = typeof rawToken === 'string' ? rawToken.trim().replace(/^Bearer\s+/i, '') : '';
+  if (!token) {
+    return { ok: false, status: 401, error: 'Authentication required. Please sign in.' };
+  }
+
+  const alg = peekJwtAlgorithm(token);
+  if (alg === 'RS256') {
+    let decoded;
+    try {
+      decoded = await verifyFirebaseIdTokenStrict(token);
+    } catch (_) {
+      return { ok: false, status: 401, error: 'Invalid or expired Firebase ID token.' };
+    }
+    const fbUid = typeof decoded.uid === 'string' ? decoded.uid : String(decoded.sub || '');
+    if (!fbUid) {
+      return { ok: false, status: 401, error: 'Invalid Firebase ID token.' };
+    }
+    const user = await User.findOne({ $or: [{ firebaseUid: fbUid }, { userId: fbUid }] }).lean();
+    if (!user || user.accountStatus === 'deleted') {
+      return { ok: false, status: 401, error: 'User profile not synced. Please sign in again.' };
+    }
+    return {
+      ok: true,
+      user,
+      userId: user.userId || fbUid,
+      firebaseUser: {
+        uid: fbUid,
+        email: typeof decoded.email === 'string' ? decoded.email.toLowerCase() : '',
+        emailVerified: Boolean(decoded.email_verified),
+        name: typeof decoded.name === 'string' ? decoded.name : '',
+        picture: typeof decoded.picture === 'string' ? decoded.picture : ''
+      }
+    };
+  }
+
+  let decoded;
+  try {
+    decoded = verifyAuthTokenFull(token);
+  } catch (_) {
+    return { ok: false, status: 401, error: 'Session expired or invalid. Please sign in again.' };
+  }
+
+  const uid = typeof decoded.sub === 'string' ? decoded.sub : '';
+  if (!uid) {
+    return { ok: false, status: 401, error: 'Invalid session token.' };
+  }
+
+  if (decoded.jti) {
+    const revoked = await RevokedToken.exists({ jti: decoded.jti });
+    if (revoked) {
+      return { ok: false, status: 401, error: 'Session has been logged out. Please sign in again.' };
+    }
+  }
+
+  const user = await User.findOne({ $or: [{ userId: uid }, { firebaseUid: uid }] }).lean();
+  if (!user || user.accountStatus === 'deleted') {
+    return { ok: false, status: 401, error: 'Account no longer active. Please sign in again.' };
+  }
+
+  if (Number(decoded.tv || 0) !== Number(user.tokenVersion || 0)) {
+    return { ok: false, status: 401, error: 'Session invalidated. Please sign in again.' };
+  }
+
+  return {
+    ok: true,
+    user,
+    userId: user.userId || uid,
+    authTokenPayload: decoded
+  };
+}
+
 async function verifyFirebaseToken(req, res, next) {
   try {
     const token = extractBearerToken(req);
     if (!token) {
       return res.status(401).json({ error: 'Authorization Bearer Firebase ID token is required.' });
     }
-
     const decoded = await verifyFirebaseIdTokenStrict(token);
     const uid = typeof decoded.uid === 'string' ? decoded.uid : typeof decoded.sub === 'string' ? decoded.sub : '';
     if (!uid) {
       return res.status(401).json({ error: 'Invalid Firebase ID token.' });
     }
-
     req.firebaseUser = {
       uid,
       email: typeof decoded.email === 'string' ? decoded.email.toLowerCase() : '',
@@ -116,85 +169,25 @@ async function verifyFirebaseToken(req, res, next) {
     req.clientIp = getClientIp(req);
     req.clientDeviceKey = getDeviceKey(req);
     return next();
-  } catch (err) {
-    return res.status(401).json({
-      error: 'Invalid or expired Firebase token. Please sign in again.'
-    });
+  } catch (_) {
+    return res.status(401).json({ error: 'Invalid or expired Firebase token. Please sign in again.' });
   }
 }
 
-/**
- * Resolves the MongoDB User document for either a WeApp JWT session OR a Firebase ID Token.
- */
 async function requireAuth(req, res, next) {
   try {
-    const token = extractBearerToken(req);
-    if (!token) {
-      return res.status(401).json({ error: 'Authentication required. Please sign in.' });
+    const result = await authenticateTokenString(extractBearerToken(req));
+    if (!result.ok) {
+      return res.status(result.status || 401).json({ error: result.error });
     }
-
-    const alg = peekJwtAlgorithm(token);
-    if (alg === 'RS256') {
-      let decoded;
-      try {
-        decoded = await verifyFirebaseIdTokenStrict(token);
-      } catch (_) {
-        return res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
-      }
-      const fbUid = typeof decoded.uid === 'string' ? decoded.uid : String(decoded.sub || '');
-      if (!fbUid) {
-        return res.status(401).json({ error: 'Invalid Firebase ID token.' });
-      }
-      const user = await User.findOne({ $or: [{ firebaseUid: fbUid }, { userId: fbUid }] }).lean();
-      if (!user || user.accountStatus === 'deleted') {
-        return res.status(401).json({ error: 'User profile not synced. Please sign in again.' });
-      }
-      req.firebaseUser = {
-        uid: fbUid,
-        email: typeof decoded.email === 'string' ? decoded.email.toLowerCase() : '',
-        emailVerified: Boolean(decoded.email_verified),
-        name: typeof decoded.name === 'string' ? decoded.name : '',
-        picture: typeof decoded.picture === 'string' ? decoded.picture : ''
-      };
-      req.user = user;
-      req.userId = user.userId || fbUid;
-      req.clientIp = getClientIp(req);
-      req.clientDeviceKey = getDeviceKey(req);
-      return next();
-    }
-
-    const decoded = verifyAuthTokenFull(token);
-    const uid = typeof decoded.sub === 'string' ? decoded.sub : '';
-    if (!uid) {
-      return res.status(401).json({ error: 'Invalid session token.' });
-    }
-
-    if (decoded.jti) {
-      const revoked = await RevokedToken.exists({ jti: decoded.jti });
-      if (revoked) {
-        return res.status(401).json({ error: 'Session has been logged out. Please sign in again.' });
-      }
-    }
-
-    const user = await User.findOne({ $or: [{ userId: uid }, { firebaseUid: uid }] }).lean();
-    if (!user || user.accountStatus === 'deleted') {
-      return res.status(401).json({ error: 'Account no longer active. Please sign in again.' });
-    }
-
-    if (Number(decoded.tv || 0) !== Number(user.tokenVersion || 0)) {
-      return res.status(401).json({ error: 'Session invalidated. Please sign in again.' });
-    }
-
-    req.user = user;
-    req.userId = user.userId || uid;
-    req.authTokenPayload = decoded;
+    req.user = result.user;
+    req.userId = result.userId;
+    req.firebaseUser = result.firebaseUser;
+    req.authTokenPayload = result.authTokenPayload;
     req.clientIp = getClientIp(req);
     req.clientDeviceKey = getDeviceKey(req);
     return next();
   } catch (err) {
-    if (err && (err.name === 'TokenExpiredError' || err.name === 'JsonWebTokenError' || err.message === 'Invalid token purpose.')) {
-      return res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
-    }
     return next(err);
   }
 }
@@ -220,9 +213,9 @@ module.exports = {
   signAuthToken,
   signChallengeToken,
   verifyChallengeToken,
-  verifyAuthToken,
   verifyAuthTokenFull,
   revokeJwtToken,
+  authenticateTokenString,
   verifyFirebaseToken,
   requireAuth,
   requireEmailVerified

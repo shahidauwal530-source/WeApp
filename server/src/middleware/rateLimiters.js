@@ -26,31 +26,27 @@ function createUserRateLimiter({ windowMs, max, action, message }) {
   });
 }
 
-// Max 10 posts / reels / stories per hour per user
 const postRateLimiter = createUserRateLimiter({
   windowMs: 60 * 60 * 1000,
-  max: 10,
+  max: 15,
   action: 'RATE_LIMIT_POSTS_EXCEEDED',
-  message: 'Post limit reached (max 10 posts per hour). Please wait before posting again.'
+  message: 'Post limit reached (max 15 posts per hour). Please wait before posting again.'
 });
 
-// Max 50 comments per hour per user
 const commentRateLimiter = createUserRateLimiter({
   windowMs: 60 * 60 * 1000,
-  max: 50,
+  max: 60,
   action: 'RATE_LIMIT_COMMENTS_EXCEEDED',
-  message: 'Comment limit reached (max 50 comments per hour). Please slow down.'
+  message: 'Comment limit reached (max 60 comments per hour). Please slow down.'
 });
 
-// Max 20 chat messages per minute per user
 const chatMessageRateLimiter = createUserRateLimiter({
   windowMs: 60 * 1000,
-  max: 20,
+  max: 30,
   action: 'RATE_LIMIT_MESSAGES_EXCEEDED',
-  message: 'Message rate limit reached (max 20 messages per minute). Please slow down.'
+  message: 'Message rate limit reached (max 30 messages per minute). Please slow down.'
 });
 
-// Max 5 withdrawal attempts per 15 minutes per user
 const withdrawRateLimiter = createUserRateLimiter({
   windowMs: 15 * 60 * 1000,
   max: 5,

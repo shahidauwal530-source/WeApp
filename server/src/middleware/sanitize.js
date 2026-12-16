@@ -34,9 +34,7 @@ function sanitizeValue(value) {
   if (value && typeof value === 'object') {
     const clean = {};
     for (const [k, v] of Object.entries(value)) {
-      if (hasUnsafeKey(k)) {
-        continue;
-      }
+      if (hasUnsafeKey(k)) continue;
       clean[k] = sanitizeValue(v);
     }
     return clean;
@@ -45,15 +43,9 @@ function sanitizeValue(value) {
 }
 
 function sanitizeInputs(req, _res, next) {
-  if (req.body && typeof req.body === 'object') {
-    req.body = sanitizeValue(req.body);
-  }
-  if (req.query && typeof req.query === 'object') {
-    req.query = sanitizeValue(req.query);
-  }
-  if (req.params && typeof req.params === 'object') {
-    req.params = sanitizeValue(req.params);
-  }
+  if (req.body && typeof req.body === 'object') req.body = sanitizeValue(req.body);
+  if (req.query && typeof req.query === 'object') req.query = sanitizeValue(req.query);
+  if (req.params && typeof req.params === 'object') req.params = sanitizeValue(req.params);
   next();
 }
 
@@ -82,15 +74,13 @@ function cleanString(value, maxLen = 200, fallback = '') {
 }
 
 function cleanBoolean(value, fallback = false) {
-  if (typeof value === 'boolean') return value;
-  return fallback;
+  return typeof value === 'boolean' ? value : fallback;
 }
 
 function cleanInt(value, min = 0, max = Number.MAX_SAFE_INTEGER, fallback = 0) {
   const num = Number(value);
   if (!Number.isFinite(num)) return fallback;
-  const rounded = Math.trunc(num);
-  return Math.min(max, Math.max(min, rounded));
+  return Math.min(max, Math.max(min, Math.trunc(num)));
 }
 
 function estimateBase64Bytes(b64) {

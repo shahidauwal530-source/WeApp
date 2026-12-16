@@ -43,8 +43,6 @@ const UserSchema = new Schema(
     following: { type: [String], default: [] },
     blockedUsers: { type: [String], default: [] },
     mutedUsers: { type: [String], default: [] },
-    savedPosts: { type: [{ type: Schema.Types.ObjectId, ref: 'Post' }], default: [] },
-    hiddenPosts: { type: [String], default: [] },
     followersCount: { type: Number, default: 0, min: 0 },
     followingCount: { type: Number, default: 0, min: 0 },
     postsCount: { type: Number, default: 0, min: 0 },
@@ -168,7 +166,6 @@ function toPrivateUser(doc) {
     following: Array.isArray(doc.following) ? doc.following : [],
     blockedUsers: Array.isArray(doc.blockedUsers) ? doc.blockedUsers : [],
     mutedUsers: Array.isArray(doc.mutedUsers) ? doc.mutedUsers : [],
-    savedPosts: Array.isArray(doc.savedPosts) ? doc.savedPosts.map((id) => String(id)) : [],
     followersCount: Number(doc.followersCount ?? (Array.isArray(doc.followers) ? doc.followers.length : 0)),
     followingCount: Number(doc.followingCount ?? (Array.isArray(doc.following) ? doc.following.length : 0)),
     postsCount: Number(doc.postsCount || 0),
@@ -186,10 +183,7 @@ function toPrivateUser(doc) {
     hasPassword: Boolean(doc.passwordHash),
     passwordUpdatedAt: toMillis(doc.passwordUpdatedAt),
     accountStatus: doc.accountStatus || 'active',
-    privacy: {
-      whoCanSeePosts,
-      whoCanMessage
-    },
+    privacy: { whoCanSeePosts, whoCanMessage },
     privacyPosts: whoCanSeePosts,
     privacyFollow: doc.privacyFollow || 'Everyone',
     privacyMessage: whoCanMessage,
@@ -216,10 +210,6 @@ function toPrivateUser(doc) {
   };
 }
 
-/**
- * Public projection returned to other authenticated users.
- * Strictly strips email, phone, password hashes, wallet coins, and blocked lists.
- */
 function toPublicUser(doc) {
   if (!doc) return null;
   const uid = doc.firebaseUid || doc.userId || '';

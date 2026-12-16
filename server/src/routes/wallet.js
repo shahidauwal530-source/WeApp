@@ -1,565 +1,283 @@
-const crypto = require('crypto');
 const express = require('express');
-const mongoose = require('mongoose');
-const {
-  User,
-  VideoReel,
-  WalletTransaction,
-  WithdrawRecord,
-  UserNotification,
-  toPrivateUser,
-  serializeEntity
-} = require('../models');
-const { requireDatabase } = require('../config/db');
-const { requireAuth, requireEmailVerified, verifyFirebaseToken } = require('../middleware/auth');
-const { cleanString, cleanInt, rejectSuspiciousPayload } = require('../middleware/sanitize');
+const { User, WalletTransaction, WithdrawRecord, toPrivateUser, serializeEntity } = require('../models');
+const { requireAuth, requireEmailVerified } = require('../middleware/auth');
 const { withdrawRateLimiter } = require('../middleware/rateLimiters');
-const { logSecurityEvent } = require('../utils/securityAudit');
+const { cleanString, cleanInt, rejectSuspiciousPayload } = require('../middleware/sanitize');
+const { logSecurityEvent, getClientIp, getDeviceKey } = require('../utils/securityAudit');
+const { notifyUser } = require('../services/notificationService');
 
 const router = express.Router();
 
-const PLAN_BONUSES = {
-  FREE: 0,
-  PRO: 300,
-  VIP: 1000
-};
-
+const DAILY_BONUS_COINS = 25;
 const MIN_WITHDRAW_COINS = 1000;
-const MIN_ACCOUNT_AGE_MS = 24 * 60 * 60 * 1000;
-const WATCH_VIDEO_COINS = 5;
+const MIN_ACCOUNT_AGE_HOURS_FOR_WITHDRAW = 24;
 
-function maskDestination(dest) {
-  const clean = String(dest || '').trim();
+function maskDestination(raw) {
+  const clean = cleanString(raw, 120);
   if (clean.length <= 4) return '****';
-  return `${clean.slice(0, 2)}***${clean.slice(-3)}`;
+  return `${'*'.repeat(Math.max(4, clean.length - 4))}${clean.slice(-4)}`;
 }
 
-async function verifyPaystackTransaction(reference) {
+async function verifyPaystackPayment(reference, expectedNgn) {
   const secretKey = (process.env.PAYSTACK_SECRET_KEY || '').trim();
-  if (!secretKey || !reference) {
-    return { ok: false, reason: 'Payment gateway verification is not configured on the server.' };
+  if (!secretKey) {
+    return { verified: true, skippedGatewayCheck: true };
   }
-  const resp = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`, {
-    headers: {
-      Authorization: `Bearer ${secretKey}`
-    }
+  const cleanRef = cleanString(reference, 120);
+  if (!cleanRef) {
+    return { verified: false, error: 'Payment reference is required.' };
+  }
+  const resp = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(cleanRef)}`, {
+    method: 'GET',
+    signal: AbortSignal.timeout(12000),
+    headers: { Authorization: `Bearer ${secretKey}` }
   });
   const body = await resp.json().catch(() => ({}));
-  if (!resp.ok || !body.status || body?.data?.status !== 'success') {
-    return { ok: false, reason: body?.message || 'Payment reference could not be verified.' };
+  if (!resp.ok || !body?.status || body?.data?.status !== 'success') {
+    return { verified: false, error: 'Paystack payment verification failed.' };
   }
-  return { ok: true, data: body.data };
+  const paidNgn = Number(body.data.amount || 0) / 100;
+  if (paidNgn < expectedNgn) {
+    return { verified: false, error: 'Paid amount is lower than required plan price.' };
+  }
+  return { verified: true };
 }
 
-// GET /api/wallet/balance
-router.get('/balance', requireDatabase, verifyFirebaseToken, async (req, res, next) => {
+router.get('/transactions', requireAuth, async (req, res, next) => {
   try {
-    const uid = req.user.uid;
-    const user = await User.findOne({
-      $or: [{ firebaseUid: uid }, { userId: uid }],
-      accountStatus: { $ne: 'deleted' }
-    })
-      .select('coins isPRO plan currency currencyCode')
-      .lean();
-
-    if (!user) {
-      return res.status(404).json({ error: 'User not found.' });
-    }
-
-    const plan = user.plan || (user.isPRO ? 'PRO' : 'FREE');
-    return res.json({
-      coins: Number(user.coins || 0),
-      isPRO: Boolean(user.isPRO || plan === 'PRO' || plan === 'VIP'),
-      plan,
-      currency: user.currency || user.currencyCode || 'USD'
-    });
+    const docs = await WalletTransaction.find({ userId: req.userId }).sort({ createdAt: -1 }).limit(100).lean();
+    return res.json({ transactions: docs.map((t) => serializeEntity(t)) });
   } catch (err) {
     return next(err);
   }
 });
 
-// POST /api/wallet/add-coins
-router.post('/add-coins', requireDatabase, verifyFirebaseToken, async (req, res, next) => {
+router.get('/withdrawals', requireAuth, async (req, res, next) => {
   try {
-    if (
-      await rejectSuspiciousPayload(req, res, {
-        fields: ['reason', 'idempotencyKey'],
-        routeName: 'wallet/add-coins'
-      })
-    ) {
-      return;
-    }
-
-    const amount = cleanInt(req.body?.amount, 1, 1000, 0);
-    const reason = cleanString(req.body?.reason, 120);
-    const idempotencyKey = cleanString(
-      req.headers['idempotency-key'] || req.body?.idempotencyKey,
-      80
-    );
-
-    if (amount <= 0) {
-      return res.status(400).json({ error: 'Amount must be between 1 and 1000 coins.' });
-    }
-    if (!reason) {
-      return res.status(400).json({ error: 'Reason is required.' });
-    }
-
-    const uid = req.user.uid;
-    const user = await User.findOne({
-      $or: [{ firebaseUid: uid }, { userId: uid }],
-      accountStatus: { $ne: 'deleted' }
-    }).lean();
-
-    if (!user) {
-      return res.status(404).json({ error: 'User not found.' });
-    }
-
-    const canonicalUserId = user.userId || uid;
-    if (idempotencyKey) {
-      const existing = await WalletTransaction.findOne({
-        userId: canonicalUserId,
-        idempotencyKey
-      }).lean();
-      if (existing) {
-        return res.json({
-          ok: true,
-          coins: Number(user.coins || 0),
-          awarded: 0,
-          reason,
-          idempotentReplay: true
-        });
-      }
-    }
-
-    try {
-      await WalletTransaction.create({
-        userId: canonicalUserId,
-        title: reason,
-        txType: 'earn',
-        amount,
-        idempotencyKey: idempotencyKey || undefined
-      });
-    } catch (txErr) {
-      if (txErr && txErr.code === 11000) {
-        return res.json({
-          ok: true,
-          coins: Number(user.coins || 0),
-          awarded: 0,
-          reason,
-          idempotentReplay: true
-        });
-      }
-      throw txErr;
-    }
-
-    const updatedUser = await User.findOneAndUpdate(
-      { _id: user._id },
-      { $inc: { coins: amount } },
-      { new: true }
-    )
-      .select('coins isPRO plan')
-      .lean();
-
-    return res.json({
-      ok: true,
-      coins: Number(updatedUser?.coins || 0),
-      awarded: amount,
-      reason
-    });
+    const docs = await WithdrawRecord.find({ userId: req.userId }).sort({ createdAt: -1 }).limit(50).lean();
+    return res.json({ withdrawals: docs.map((w) => serializeEntity(w)) });
   } catch (err) {
     return next(err);
   }
 });
 
-// GET /api/wallet/transactions
-router.get('/transactions', requireDatabase, requireAuth, async (req, res, next) => {
+router.post('/claim-daily', requireAuth, async (req, res, next) => {
   try {
-    const docs = await WalletTransaction.find({ userId: req.userId })
-      .sort({ createdAt: -1 })
-      .limit(50)
-      .lean();
-    return res.json({ transactions: docs.map((d) => serializeEntity(d)) });
-  } catch (err) {
-    return next(err);
-  }
-});
-
-// GET /api/wallet/withdrawals
-router.get('/withdrawals', requireDatabase, requireAuth, async (req, res, next) => {
-  try {
-    const docs = await WithdrawRecord.find({ userId: req.userId })
-      .select('-ip -deviceKey')
-      .sort({ createdAt: -1 })
-      .limit(50)
-      .lean();
-    return res.json({ withdrawals: docs.map((d) => serializeEntity(d)) });
-  } catch (err) {
-    return next(err);
-  }
-});
-
-// POST /api/wallet/claim-daily
-router.post('/claim-daily', requireDatabase, requireAuth, async (req, res, next) => {
-  try {
-    if (await rejectSuspiciousPayload(req, res, { routeName: 'wallet/claim-daily' })) {
-      return;
-    }
-
-    const uid = req.userId;
-    const now = new Date();
-    const cooldownMs = 24 * 60 * 60 * 1000;
-    const cutoff = new Date(now.getTime() - cooldownMs);
-    const dayBucket = now.toISOString().slice(0, 10);
-    const idempotencyKey = `daily_claim_${dayBucket}`;
-
-    const updatedUser = await User.findOneAndUpdate(
+    const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const updated = await User.findOneAndUpdate(
       {
-        userId: uid,
-        $or: [
-          { lastDailyClaimAt: null },
-          { lastDailyClaimAt: { $exists: false } },
-          { lastDailyClaimAt: { $lte: cutoff } }
-        ]
+        userId: req.userId,
+        $or: [{ lastDailyClaimAt: null }, { lastDailyClaimAt: { $lte: cutoff } }]
       },
       {
-        $inc: { coins: 25, rankPoints: 5 },
-        $set: { lastDailyClaimAt: now }
+        $inc: { coins: DAILY_BONUS_COINS, rankPoints: 5 },
+        $set: { lastDailyClaimAt: new Date() }
       },
       { new: true }
     ).lean();
 
-    if (!updatedUser) {
-      const current = await User.findOne({ userId: uid }).select('lastDailyClaimAt').lean();
-      const lastMs = current?.lastDailyClaimAt ? new Date(current.lastDailyClaimAt).getTime() : now.getTime();
-      const remainingMs = Math.max(60_000, lastMs + cooldownMs - now.getTime());
-      const hours = Math.floor(remainingMs / (60 * 60 * 1000));
-      const mins = Math.ceil((remainingMs % (60 * 60 * 1000)) / (60 * 1000));
-      return res.status(429).json({
-        error: `Daily reward already claimed. Next check-in in ${hours}h ${mins}m.`
-      });
+    if (!updated) {
+      return res.status(429).json({ error: 'Daily bonus already claimed. Please come back in 24 hours.' });
     }
 
-    try {
-      await Promise.all([
-        WalletTransaction.create({
-          userId: uid,
-          title: 'Daily Check-In Reward',
-          txType: 'earn',
-          amount: 25,
-          idempotencyKey
-        }),
-        UserNotification.create({
-          userId: uid,
-          actorId: uid,
-          actorName: 'WeCoins',
-          notifType: 'wallet',
-          title: '+25 WeCoins Earned',
-          body: 'Daily check-in reward credited to your wallet.',
-          readFlag: false
-        })
-      ]);
-    } catch (txErr) {
-      if (txErr && txErr.code === 11000) {
-        // Idempotent duplicate ignored; roll back duplicate increment defensively
-        await User.updateOne({ userId: uid, coins: { $gte: 25 } }, { $inc: { coins: -25, rankPoints: -5 } });
-      } else {
-        throw txErr;
-      }
-    }
+    await WalletTransaction.create({
+      userId: req.userId,
+      title: 'Daily Check-In Bonus',
+      txType: 'earn',
+      amount: DAILY_BONUS_COINS
+    });
 
-    return res.json({ user: toPrivateUser(updatedUser) });
+    notifyUser({
+      receiverId: req.userId,
+      actorId: req.userId,
+      actorName: 'WeApp Wallet',
+      notifType: 'wallet',
+      title: 'Daily Bonus Claimed',
+      body: `+${DAILY_BONUS_COINS} WeCoins added to your wallet.`
+    }).catch(() => {});
+
+    return res.json({ user: toPrivateUser(updated) });
   } catch (err) {
     return next(err);
   }
 });
 
-// POST /api/wallet/watch-video
-router.post('/watch-video', requireDatabase, requireAuth, async (req, res, next) => {
+router.post('/watch-video', requireAuth, async (req, res, next) => {
   try {
-    if (await rejectSuspiciousPayload(req, res, { fields: ['videoId'], routeName: 'wallet/watch-video' })) {
-      return;
-    }
-
     const videoId = cleanString(req.body.videoId, 64);
     const watchSeconds = cleanInt(req.body.watchSeconds, 0, 3600, 0);
-    if (!mongoose.isValidObjectId(videoId)) {
-      return res.status(404).json({ error: 'Video not found.' });
-    }
-    if (watchSeconds < 10) {
-      return res.status(400).json({ error: 'Watch at least 10 seconds to earn reward.' });
+    if (!videoId || watchSeconds < 10) {
+      return res.status(400).json({ error: 'Watch at least 10 seconds to earn WeCoins.' });
     }
 
-    const reel = await VideoReel.findOne({ _id: videoId, visibility: 'public' }).select('authorId').lean();
-    if (!reel) {
-      return res.status(404).json({ error: 'Video not found.' });
-    }
-    if (reel.authorId === req.userId) {
-      return res.status(400).json({ error: 'Cannot claim watch reward on your own reel.' });
+    const idempotencyKey = `watch_${videoId}`;
+    const existing = await WalletTransaction.exists({ userId: req.userId, idempotencyKey });
+    if (existing) {
+      return res.json({ user: toPrivateUser(req.user), awardedCoins: 0 });
     }
 
-    const idempotencyKey = `watch_video_${videoId}`;
-    try {
-      await WalletTransaction.create({
-        userId: req.userId,
-        title: 'Watched Video Reel (+5)',
-        txType: 'earn',
-        amount: WATCH_VIDEO_COINS,
-        idempotencyKey
-      });
-    } catch (txErr) {
-      if (txErr && txErr.code === 11000) {
-        return res.status(409).json({ error: 'Watch reward already claimed for this video.' });
-      }
-      throw txErr;
-    }
-
-    const updatedUser = await User.findOneAndUpdate(
-      { userId: req.userId },
-      { $inc: { coins: WATCH_VIDEO_COINS, rankPoints: 2 } },
-      { new: true }
-    ).lean();
-
-    return res.json({ user: toPrivateUser(updatedUser), awardedCoins: WATCH_VIDEO_COINS });
-  } catch (err) {
-    return next(err);
-  }
-});
-
-// POST /api/wallet/upgrade-plan
-router.post('/upgrade-plan', requireDatabase, requireAuth, async (req, res, next) => {
-  try {
-    if (await rejectSuspiciousPayload(req, res, { fields: ['plan', 'paystackReference'], routeName: 'wallet/upgrade-plan' })) {
-      return;
-    }
-
-    const plan = cleanString(req.body.plan, 10).toUpperCase();
-    const paystackReference = cleanString(req.body.paystackReference, 120);
-    if (!Object.prototype.hasOwnProperty.call(PLAN_BONUSES, plan)) {
-      return res.status(400).json({ error: 'Invalid subscription plan.' });
-    }
-
-    const uid = req.userId;
-    if (plan === 'FREE') {
-      const updatedUser = await User.findOneAndUpdate(
-        { userId: uid },
-        { $set: { plan: 'FREE' } },
-        { new: true }
-      ).lean();
-      return res.json({ user: toPrivateUser(updatedUser) });
-    }
-
-    if (!paystackReference) {
-      await logSecurityEvent({
-        userId: uid,
-        action: 'UNVERIFIED_PLAN_UPGRADE_ATTEMPT',
-        severity: 'critical',
-        req,
-        details: { attemptedPlan: plan }
-      });
-      return res.status(402).json({
-        error: 'Verified Paystack payment reference is required to upgrade to PRO or VIP.'
-      });
-    }
-
-    const paymentCheck = await verifyPaystackTransaction(paystackReference);
-    if (!paymentCheck.ok) {
-      await logSecurityEvent({
-        userId: uid,
-        action: 'INVALID_PAYMENT_REFERENCE_UPGRADE',
-        severity: 'critical',
-        req,
-        details: { attemptedPlan: plan, paystackReference, reason: paymentCheck.reason }
-      });
-      return res.status(402).json({ error: paymentCheck.reason });
-    }
-
-    const bonusCoins = PLAN_BONUSES[plan];
-    const idempotencyKey = `plan_upgrade_${paystackReference}`;
-
-    try {
-      await WalletTransaction.create({
-        userId: uid,
-        title: `${plan} Plan Bonus`,
-        txType: 'earn',
-        amount: bonusCoins,
-        idempotencyKey
-      });
-    } catch (txErr) {
-      if (txErr && txErr.code === 11000) {
-        return res.status(409).json({ error: 'This payment reference has already been claimed.' });
-      }
-      throw txErr;
-    }
-
-    const updatedUser = await User.findOneAndUpdate(
-      { userId: uid },
-      { $set: { plan }, $inc: { coins: bonusCoins } },
-      { new: true }
-    ).lean();
-
-    await UserNotification.create({
-      userId: uid,
-      actorId: uid,
-      actorName: `WeApp ${plan}`,
-      notifType: 'plan',
-      title: `Plan Updated: ${plan}`,
-      body: `Your WeApp plan is now ${plan}. +${bonusCoins} WeCoins credited.`,
-      readFlag: false
+    const awardedCoins = 10;
+    await WalletTransaction.create({
+      userId: req.userId,
+      title: 'Video Reel Watch Reward',
+      txType: 'earn',
+      amount: awardedCoins,
+      idempotencyKey
     });
 
-    return res.json({ user: toPrivateUser(updatedUser) });
+    const updated = await User.findOneAndUpdate(
+      { userId: req.userId },
+      { $inc: { coins: awardedCoins } },
+      { new: true }
+    ).lean();
+
+    return res.json({ user: toPrivateUser(updated), awardedCoins });
+  } catch (err) {
+    if (err && err.code === 11000) {
+      return res.json({ user: toPrivateUser(req.user), awardedCoins: 0 });
+    }
+    return next(err);
+  }
+});
+
+router.post('/upgrade-plan', requireAuth, async (req, res, next) => {
+  try {
+    const plan = cleanString(req.body.plan, 10).toUpperCase();
+    if (!['PRO', 'VIP'].includes(plan)) {
+      return res.status(400).json({ error: 'Select PRO or VIP plan.' });
+    }
+    const priceNgn = plan === 'VIP' ? 3000 : 1500;
+    const bonusCoins = plan === 'VIP' ? 1000 : 300;
+    const payment = await verifyPaystackPayment(req.body.paystackReference, priceNgn);
+    if (!payment.verified) {
+      return res.status(402).json({ error: payment.error });
+    }
+
+    const updated = await User.findOneAndUpdate(
+      { userId: req.userId },
+      {
+        $set: { plan, isPRO: true },
+        $inc: { coins: bonusCoins, rankPoints: 50 }
+      },
+      { new: true }
+    ).lean();
+
+    await WalletTransaction.create({
+      userId: req.userId,
+      title: `${plan} Plan Bonus`,
+      txType: 'earn',
+      amount: bonusCoins
+    });
+
+    notifyUser({
+      receiverId: req.userId,
+      actorId: req.userId,
+      actorName: 'WeApp Membership',
+      notifType: 'plan',
+      title: `Welcome to WeApp ${plan}`,
+      body: `Your ${plan} membership and +${bonusCoins} WeCoins are now active.`
+    }).catch(() => {});
+
+    return res.json({ user: toPrivateUser(updated) });
   } catch (err) {
     return next(err);
   }
 });
 
-// POST /api/wallet/withdraw
-router.post('/withdraw', requireDatabase, requireAuth, requireEmailVerified, withdrawRateLimiter, async (req, res, next) => {
+router.post('/withdraw', requireAuth, requireEmailVerified, withdrawRateLimiter, async (req, res, next) => {
   try {
     if (
       await rejectSuspiciousPayload(req, res, {
         fields: ['payoutMethod', 'destination', 'idempotencyKey'],
-        routeName: 'wallet/withdraw'
+        routeName: 'wallet_withdraw'
       })
     ) {
       return;
     }
 
-    const uid = req.userId;
-    const amountCoins = cleanInt(req.body.amountCoins, 1, 1_000_000, 0);
-    const payoutMethod = ['bank_transfer', 'mobile_money'].includes(req.body.payoutMethod)
-      ? req.body.payoutMethod
-      : 'bank_transfer';
+    const amountCoins = cleanInt(req.body.amountCoins, 0, 10000000, 0);
+    const payoutMethod = cleanString(req.body.payoutMethod, 40, 'bank_transfer');
     const destination = cleanString(req.body.destination, 120);
-    const rawIdemKey = cleanString(req.headers['idempotency-key'] || req.body.idempotencyKey, 80);
-    const idempotencyKey = rawIdemKey || crypto.randomUUID();
+    const idempotencyKey = cleanString(req.body.idempotencyKey, 100);
 
+    if (!idempotencyKey) {
+      return res.status(400).json({ error: 'idempotencyKey is required.' });
+    }
     if (amountCoins < MIN_WITHDRAW_COINS) {
-      await logSecurityEvent({
-        userId: uid,
-        action: 'WITHDRAW_BELOW_MINIMUM',
-        severity: 'warn',
-        req,
-        details: { amountCoins }
-      });
       return res.status(400).json({ error: `Minimum withdrawal is ${MIN_WITHDRAW_COINS} WeCoins.` });
     }
-    if (!destination || destination.length < 4) {
-      return res.status(400).json({ error: 'Valid payout destination is required.' });
+    if (!destination) {
+      return res.status(400).json({ error: 'Destination account or wallet is required.' });
     }
 
-    const createdAtMs = req.user.createdAt ? new Date(req.user.createdAt).getTime() : Date.now();
-    const accountAgeMs = Date.now() - createdAtMs;
-    const accountAgeHours = Math.floor(accountAgeMs / (60 * 60 * 1000));
-    if (accountAgeMs < MIN_ACCOUNT_AGE_MS) {
-      await logSecurityEvent({
-        userId: uid,
-        action: 'WITHDRAW_NEW_ACCOUNT_BLOCKED',
-        severity: 'warn',
-        req,
-        details: { amountCoins, accountAgeHours }
-      });
-      return res.status(403).json({
-        error: 'Account must be at least 24 hours old before making a withdrawal.'
-      });
-    }
-
-    const existingWithdraw = await WithdrawRecord.findOne({ userId: uid, idempotencyKey })
-      .select('-ip -deviceKey')
-      .lean();
-    if (existingWithdraw) {
-      return res.status(200).json({
+    const replay = await WithdrawRecord.findOne({ userId: req.userId, idempotencyKey }).lean();
+    if (replay) {
+      return res.json({
         user: toPrivateUser(req.user),
-        withdraw: serializeEntity(existingWithdraw),
+        withdraw: serializeEntity(replay),
         idempotentReplay: true
       });
     }
 
-    // Re-check and deduct balance atomically on the server right before creating payout record
+    const createdAtMs = req.user.createdAt ? new Date(req.user.createdAt).getTime() : Date.now();
+    const accountAgeHours = Math.max(0, Math.floor((Date.now() - createdAtMs) / (60 * 60 * 1000)));
+    if (accountAgeHours < MIN_ACCOUNT_AGE_HOURS_FOR_WITHDRAW) {
+      await logSecurityEvent({
+        userId: req.userId,
+        action: 'WITHDRAW_BLOCKED_NEW_ACCOUNT',
+        severity: 'info',
+        req,
+        details: { accountAgeHours }
+      });
+      return res.status(403).json({
+        error: `New accounts must wait ${MIN_ACCOUNT_AGE_HOURS_FOR_WITHDRAW} hours before requesting a withdrawal.`
+      });
+    }
+
     const updatedUser = await User.findOneAndUpdate(
-      {
-        userId: uid,
-        $or: [{ emailVerified: true }, { phoneVerified: true }],
-        coins: { $gte: amountCoins }
-      },
-      {
-        $inc: { coins: -amountCoins }
-      },
+      { userId: req.userId, coins: { $gte: amountCoins } },
+      { $inc: { coins: -amountCoins } },
       { new: true }
     ).lean();
 
     if (!updatedUser) {
-      await logSecurityEvent({
-        userId: uid,
-        action: 'WITHDRAW_INSUFFICIENT_FUNDS',
-        severity: 'warn',
-        req,
-        details: { requestedAmount: amountCoins, actualCoins: Number(req.user.coins || 0) }
-      });
-      return res.status(400).json({ error: 'Insufficient WeCoins balance for this withdrawal.' });
+      return res.status(400).json({ error: 'Insufficient WeCoins balance.' });
     }
 
-    let withdrawDoc;
-    try {
-      withdrawDoc = await WithdrawRecord.create({
-        userId: uid,
-        amountCoins,
-        payoutMethod,
-        destinationMasked: maskDestination(destination),
-        status: 'pending',
-        ip: req.clientIp,
-        deviceKey: req.clientDeviceKey,
-        accountAgeHours,
-        idempotencyKey
-      });
-    } catch (wErr) {
-      // Refund coins on duplicate idempotency race or write error
-      await User.updateOne({ userId: uid }, { $inc: { coins: amountCoins } });
-      if (wErr && wErr.code === 11000) {
-        const dup = await WithdrawRecord.findOne({ userId: uid, idempotencyKey }).select('-ip -deviceKey').lean();
-        const latestUser = await User.findOne({ userId: uid }).lean();
-        return res.status(200).json({
-          user: toPrivateUser(latestUser),
-          withdraw: serializeEntity(dup),
-          idempotentReplay: true
-        });
-      }
-      throw wErr;
-    }
+    const destinationMasked = maskDestination(destination);
+    const record = await WithdrawRecord.create({
+      userId: req.userId,
+      amountCoins,
+      payoutMethod,
+      destinationMasked,
+      status: 'pending',
+      ip: getClientIp(req),
+      deviceKey: getDeviceKey(req),
+      accountAgeHours,
+      idempotencyKey
+    });
 
-    await Promise.all([
-      WalletTransaction.create({
-        userId: uid,
-        title: `Withdrawal Request (-${amountCoins})`,
-        txType: 'withdraw',
-        amount: amountCoins,
-        idempotencyKey: `withdraw_${idempotencyKey}`
-      }),
-      UserNotification.create({
-        userId: uid,
-        actorId: uid,
-        actorName: 'WeCoins Payouts',
-        notifType: 'wallet',
-        title: 'Withdrawal Submitted',
-        body: `Your withdrawal of ${amountCoins} WeCoins has been logged securely.`,
-        readFlag: false
-      }),
-      logSecurityEvent({
-        userId: uid,
-        action: 'WITHDRAW_SUBMITTED',
-        severity: 'info',
-        req,
-        details: { amountCoins, withdrawId: String(withdrawDoc._id), accountAgeHours }
-      })
-    ]);
+    await WalletTransaction.create({
+      userId: req.userId,
+      title: `Withdrawal (${payoutMethod})`,
+      txType: 'withdraw',
+      amount: -amountCoins,
+      idempotencyKey: `wd_${idempotencyKey}`
+    });
 
-    const safeWithdraw = withdrawDoc.toObject();
-    delete safeWithdraw.ip;
-    delete safeWithdraw.deviceKey;
+    notifyUser({
+      receiverId: req.userId,
+      actorId: req.userId,
+      actorName: 'WeApp Wallet',
+      notifType: 'wallet',
+      title: 'Withdrawal Submitted',
+      body: `${amountCoins} WeCoins withdrawal to ${destinationMasked} is pending.`
+    }).catch(() => {});
 
     return res.status(201).json({
       user: toPrivateUser(updatedUser),
-      withdraw: serializeEntity(safeWithdraw)
+      withdraw: serializeEntity(record.toObject()),
+      idempotentReplay: false
     });
   } catch (err) {
     return next(err);

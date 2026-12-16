@@ -1,238 +1,182 @@
-const crypto = require('crypto');
 const express = require('express');
-const mongoose = require('mongoose');
-const { User, VideoReel, Comment, UserLike, WalletTransaction, serializeEntity } = require('../models');
-const { requireDatabase } = require('../config/db');
+const { VideoReel, Comment, UserLike, serializeEntity } = require('../models');
 const { requireAuth, requireEmailVerified } = require('../middleware/auth');
-const {
-  cleanString,
-  sanitizeHttpsMediaUrl,
-  rejectSuspiciousPayload
-} = require('../middleware/sanitize');
 const { postRateLimiter, commentRateLimiter } = require('../middleware/rateLimiters');
-const { getBlockedUserIdsFor, areUsersBlocked } = require('../utils/blocks');
-const { sendFCM } = require('../utils/fcm');
+const { cleanString, sanitizeHttpsMediaUrl, rejectSuspiciousPayload } = require('../middleware/sanitize');
+const { getBlockedAndMutedUserIdsFor, areUsersBlocked } = require('../utils/blocks');
+const { notifyUser } = require('../services/notificationService');
 
 const router = express.Router();
 
-// GET /api/videos
-router.get('/', requireDatabase, requireAuth, async (req, res, next) => {
+router.get('/', requireAuth, async (req, res, next) => {
   try {
-    const blockedIds = Array.from(await getBlockedUserIdsFor(req.userId));
-    const query = { visibility: 'public' };
-    if (blockedIds.length > 0) query.authorId = { $nin: blockedIds };
-
-    const docs = await VideoReel.find(query).sort({ createdAt: -1 }).limit(50).lean();
-    const authorIds = [...new Set(docs.map((d) => d.authorId).filter(Boolean))];
-    const authors = authorIds.length
-      ? await User.find({ userId: { $in: authorIds } }).select('userId photoUrl').lean()
-      : [];
-    const photoMap = new Map(authors.map((u) => [u.userId, u.photoUrl || '']));
-    return res.json({
-      videos: docs.map((d) => {
-        const serialized = serializeEntity(d);
-        if (!serialized.authorPhotoUrl) {
-          serialized.authorPhotoUrl = photoMap.get(serialized.authorId) || '';
-        }
-        return serialized;
-      })
-    });
+    const blockedOrMuted = await getBlockedAndMutedUserIdsFor(req.userId);
+    const docs = await VideoReel.find({ visibility: 'public' }).sort({ createdAt: -1 }).limit(100).lean();
+    const videos = docs.filter((v) => !blockedOrMuted.has(v.authorId)).map((v) => serializeEntity(v));
+    return res.json({ videos });
   } catch (err) {
     return next(err);
   }
 });
 
-// POST /api/videos
-router.post('/', requireDatabase, requireAuth, requireEmailVerified, postRateLimiter, async (req, res, next) => {
+router.post('/', requireAuth, requireEmailVerified, postRateLimiter, async (req, res, next) => {
   try {
     if (
       await rejectSuspiciousPayload(req, res, {
-        fields: ['caption', 'title', 'category', 'musicName', 'videoUrl', 'sourceVideoUrl'],
-        routeName: 'videos/create'
+        fields: ['title', 'caption', 'category', 'musicName', 'sourceAuthorName'],
+        routeName: 'create_video'
       })
     ) {
       return;
     }
 
-    const caption = cleanString(req.body.caption, 5000);
-    const rawTitle = cleanString(req.body.title, 120);
-    const videoUrl = sanitizeHttpsMediaUrl(req.body.videoUrl, { allowDataImage: false, maxLen: 1500 });
+    const title = cleanString(req.body.title, 120);
+    if (!title) return res.status(400).json({ error: 'Reel title is required.' });
+
+    const videoUrl = sanitizeHttpsMediaUrl(req.body.videoUrl, { allowDataImage: false, maxLen: 2000 });
+    const sourceVideoUrl = sanitizeHttpsMediaUrl(req.body.sourceVideoUrl, { allowDataImage: false, maxLen: 2000 });
+
     if (req.body.videoUrl && !videoUrl) {
-      return res.status(400).json({ error: 'Video URL must use HTTPS and an allowed media format.' });
+      return res.status(400).json({ error: 'Video must be uploaded via Cloudinary (valid HTTPS URL required).' });
     }
-    const sourceVideoUrl = sanitizeHttpsMediaUrl(req.body.sourceVideoUrl, { allowDataImage: false, maxLen: 1500 });
-    const title = rawTitle || (caption ? caption.slice(0, 80) : videoUrl ? 'WeApp Reel' : '');
-    if (!title) return res.status(400).json({ error: 'Reel caption or title is required.' });
 
-    const allowedFilters = new Set(['normal', 'beauty', 'bw', 'vintage', 'funny']);
-    const rawFilter = cleanString(req.body.filterType, 24, 'normal').toLowerCase();
-    const filterType = allowedFilters.has(rawFilter) ? rawFilter : 'normal';
+    const reelMode = ['normal', 'duet', 'stitch'].includes(req.body.reelMode) ? req.body.reelMode : 'normal';
 
-    const allowedModes = new Set(['normal', 'duet', 'stitch']);
-    const rawMode = cleanString(req.body.reelMode, 20, 'normal').toLowerCase();
-    const reelMode = allowedModes.has(rawMode) ? rawMode : 'normal';
-
-    const doc = await VideoReel.create({
+    await VideoReel.create({
+      authorUid: req.user.firebaseUid || req.userId,
       authorId: req.userId,
-      authorName: req.user.displayName || req.user.username,
-      authorPhotoUrl: req.user.photoUrl || '',
+      authorName: req.user.displayName,
+      authorPhotoUrl: req.user.photoUrl || req.user.photoURL || '',
       authorCity: req.user.city || 'Global',
       authorCountryCode: req.user.countryCode || 'US',
       authorCountryFlag: req.user.countryFlag || '🇺🇸',
       title,
-      caption,
-      category: cleanString(req.body.category, 40, 'Trending') || 'Trending',
-      durationLabel: cleanString(req.body.durationLabel, 15, '0:30') || '0:30',
+      caption: cleanString(req.body.caption, 5000, ''),
+      category: cleanString(req.body.category, 40, 'Trending'),
+      durationLabel: cleanString(req.body.durationLabel, 16, '0:30'),
+      accentTheme: cleanString(req.body.accentTheme, 40, 'purple_blue'),
       videoUrl: videoUrl || null,
-      musicId: cleanString(req.body.musicId, 64, ''),
-      musicName: cleanString(req.body.musicName, 120, ''),
-      filterType,
+      musicId: cleanString(req.body.musicId, 80, ''),
+      musicName: cleanString(req.body.musicName, 100, ''),
+      filterType: cleanString(req.body.filterType, 40, 'normal'),
       reelMode,
       sourceVideoId: cleanString(req.body.sourceVideoId, 64, ''),
       sourceVideoUrl,
-      sourceAuthorName: cleanString(req.body.sourceAuthorName, 80, ''),
-      accentTheme: cleanString(req.body.accentTheme, 30, 'purple_blue') || 'purple_blue',
+      sourceAuthorName: cleanString(req.body.sourceAuthorName, 60, ''),
       visibility: 'public'
     });
 
-    const rawIdemKey = cleanString(req.headers['idempotency-key'] || req.body.idempotencyKey, 80);
-    const idempotencyKey = rawIdemKey ? `video_create_${rawIdemKey}` : `video_create_${String(doc._id)}_${crypto.randomUUID()}`;
-
-    try {
-      await WalletTransaction.create({
-        userId: req.userId,
-        title: 'Uploaded Video Reel (+15)',
-        txType: 'earn',
-        amount: 15,
-        idempotencyKey
-      });
-      await User.updateOne({ userId: req.userId }, { $inc: { coins: 15, rankPoints: 10 } });
-    } catch (txErr) {
-      if (!txErr || txErr.code !== 11000) throw txErr;
-    }
-
-    return res.status(201).json({ video: serializeEntity(doc.toObject()) });
+    return res.status(201).json({ ok: true });
   } catch (err) {
     return next(err);
   }
 });
 
-// POST /api/videos/:videoId/like
-router.post('/:videoId/like', requireDatabase, requireAuth, async (req, res, next) => {
+router.post('/:videoId/like', requireAuth, async (req, res, next) => {
   try {
     const videoId = cleanString(req.params.videoId, 64);
-    if (!mongoose.isValidObjectId(videoId)) return res.status(404).json({ error: 'Video not found.' });
-    const reel = await VideoReel.findOne({ _id: videoId, visibility: 'public' }).select('authorId').lean();
-    if (!reel) return res.status(404).json({ error: 'Video not found.' });
-    if (await areUsersBlocked(req.userId, reel.authorId)) {
-      return res.status(403).json({ error: 'Action not allowed.' });
+    const video = await VideoReel.findById(videoId).lean();
+    if (!video) return res.status(404).json({ error: 'Video reel not found.' });
+    if (await areUsersBlocked(req.userId, video.authorId)) {
+      return res.status(403).json({ error: 'Cannot interact with blocked user content.' });
     }
-    const existing = await UserLike.findOne({ userId: req.userId, targetType: 'video', targetId: videoId });
-    if (!existing) {
-      await UserLike.create({ userId: req.userId, targetType: 'video', targetId: videoId });
+
+    const inserted = await UserLike.updateOne(
+      { userId: req.userId, targetType: 'video', targetId: videoId },
+      { $setOnInsert: { userId: req.userId, targetType: 'video', targetId: videoId } },
+      { upsert: true }
+    );
+    if (inserted.upsertedCount > 0) {
       await VideoReel.updateOne({ _id: videoId }, { $inc: { likesCount: 1 } });
-      const callerName = req.user.displayName || req.user.name || req.user.username || 'Someone';
-      await sendFCM(reel.authorId, 'New Reel Like', `${callerName} liked your reel`, {
-        type: 'reel_like',
-        postId: videoId,
-        senderUid: req.userId,
-        senderName: callerName
+      await notifyUser({
+        receiverId: video.authorId,
+        actorId: req.userId,
+        actorName: req.user.displayName,
+        notifType: 'reel_like',
+        title: `${req.user.displayName} liked your reel`,
+        body: video.title,
+        targetId: videoId
       });
     }
-    return res.json({ liked: true });
+    return res.json({ ok: true });
   } catch (err) {
     return next(err);
   }
 });
 
-// DELETE /api/videos/:videoId/like
-router.delete('/:videoId/like', requireDatabase, requireAuth, async (req, res, next) => {
+router.delete('/:videoId/like', requireAuth, async (req, res, next) => {
   try {
     const videoId = cleanString(req.params.videoId, 64);
-    if (!mongoose.isValidObjectId(videoId)) return res.status(404).json({ error: 'Video not found.' });
     const deleted = await UserLike.findOneAndDelete({ userId: req.userId, targetType: 'video', targetId: videoId });
     if (deleted) {
       await VideoReel.updateOne({ _id: videoId, likesCount: { $gt: 0 } }, { $inc: { likesCount: -1 } });
     }
-    return res.json({ liked: false });
+    return res.json({ ok: true });
   } catch (err) {
     return next(err);
   }
 });
 
-// GET /api/videos/:videoId/comments
-router.get('/:videoId/comments', requireDatabase, requireAuth, async (req, res, next) => {
+router.get('/:videoId/comments', requireAuth, async (req, res, next) => {
   try {
     const videoId = cleanString(req.params.videoId, 64);
-    if (!mongoose.isValidObjectId(videoId)) return res.status(404).json({ error: 'Video not found.' });
-    const reel = await VideoReel.findOne({ _id: videoId, visibility: 'public' }).select('authorId').lean();
-    if (!reel) return res.status(404).json({ error: 'Video not found.' });
-    if (await areUsersBlocked(req.userId, reel.authorId)) {
-      return res.status(403).json({ error: 'Not authorized to view this video.' });
-    }
-    const blockedIds = Array.from(await getBlockedUserIdsFor(req.userId));
-    const query = { parentType: 'video', parentId: videoId, visibility: 'public' };
-    if (blockedIds.length > 0) query.authorId = { $nin: blockedIds };
-
-    const docs = await Comment.find(query)
+    const blockedOrMuted = await getBlockedAndMutedUserIdsFor(req.userId);
+    const docs = await Comment.find({ parentType: { $in: ['video', 'reel'] }, parentId: videoId })
       .sort({ createdAt: 1 })
-      .limit(100)
+      .limit(200)
       .lean();
-    return res.json({ comments: docs.map((d) => serializeEntity(d)) });
+    const comments = docs.filter((c) => !blockedOrMuted.has(c.authorId)).map((c) => serializeEntity(c));
+    return res.json({ comments });
   } catch (err) {
     return next(err);
   }
 });
 
-// POST /api/videos/:videoId/comments
-router.post('/:videoId/comments', requireDatabase, requireAuth, commentRateLimiter, async (req, res, next) => {
+router.post('/:videoId/comments', requireAuth, commentRateLimiter, async (req, res, next) => {
   try {
-    if (await rejectSuspiciousPayload(req, res, { fields: ['text'], routeName: 'videos/comments' })) {
+    if (await rejectSuspiciousPayload(req, res, { fields: ['text'], routeName: 'video_comment' })) {
       return;
     }
     const videoId = cleanString(req.params.videoId, 64);
-    if (!mongoose.isValidObjectId(videoId)) return res.status(404).json({ error: 'Video not found.' });
-    const reel = await VideoReel.findOne({ _id: videoId, visibility: 'public' }).select('authorId').lean();
-    if (!reel) return res.status(404).json({ error: 'Video not found.' });
-    if (await areUsersBlocked(req.userId, reel.authorId)) {
-      return res.status(403).json({ error: 'You cannot comment on this video.' });
+    const text = cleanString(req.body.text, 1000);
+    if (!text) return res.status(400).json({ error: 'Comment text is required.' });
+
+    const video = await VideoReel.findById(videoId).lean();
+    if (!video) return res.status(404).json({ error: 'Video reel not found.' });
+    if (await areUsersBlocked(req.userId, video.authorId)) {
+      return res.status(403).json({ error: 'Cannot comment on blocked user reel.' });
     }
 
-    const text = cleanString(req.body.text, 1000);
-    if (!text) return res.status(400).json({ error: 'Comment cannot be empty.' });
-    const callerName = req.user.displayName || req.user.name || req.user.username || 'Someone';
-    const doc = await Comment.create({
+    await Comment.create({
       parentType: 'video',
       parentId: videoId,
       authorId: req.userId,
-      authorName: callerName,
-      text,
-      visibility: 'public'
+      authorName: req.user.displayName,
+      text
     });
     await VideoReel.updateOne({ _id: videoId }, { $inc: { commentsCount: 1 } });
-    await sendFCM(reel.authorId, 'New Reel Comment', `${callerName}: ${text.slice(0, 100)}`, {
-      type: 'reel_comment',
-      postId: videoId,
-      senderUid: req.userId,
-      senderName: callerName
+
+    await notifyUser({
+      receiverId: video.authorId,
+      actorId: req.userId,
+      actorName: req.user.displayName,
+      notifType: 'reel_comment',
+      title: `${req.user.displayName} commented on your reel`,
+      body: text.slice(0, 90),
+      targetId: videoId
     });
-    return res.status(201).json({ comment: serializeEntity(doc.toObject()) });
+
+    return res.status(201).json({ ok: true });
   } catch (err) {
     return next(err);
   }
 });
 
-// POST /api/videos/:videoId/share
-router.post('/:videoId/share', requireDatabase, requireAuth, async (req, res, next) => {
+router.post('/:videoId/share', requireAuth, async (req, res, next) => {
   try {
     const videoId = cleanString(req.params.videoId, 64);
-    if (!mongoose.isValidObjectId(videoId)) return res.status(404).json({ error: 'Video not found.' });
-    const reel = await VideoReel.findOne({ _id: videoId, visibility: 'public' }).select('authorId').lean();
-    if (!reel) return res.status(404).json({ error: 'Video not found.' });
-    if (await areUsersBlocked(req.userId, reel.authorId)) {
-      return res.status(403).json({ error: 'Action not allowed.' });
-    }
-    await VideoReel.updateOne({ _id: videoId }, { $inc: { sharesCount: 1 } });
+    const updated = await VideoReel.findByIdAndUpdate(videoId, { $inc: { sharesCount: 1 } }, { new: true }).lean();
+    if (!updated) return res.status(404).json({ error: 'Video reel not found.' });
     return res.json({ ok: true });
   } catch (err) {
     return next(err);

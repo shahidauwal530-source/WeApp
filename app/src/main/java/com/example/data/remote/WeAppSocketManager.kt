@@ -1,0 +1,332 @@
+package com.example.data.remote
+
+import android.content.Context
+import com.example.data.AppEfficiencyState
+import com.example.data.PushSyncBus
+import com.example.data.normalizeApiBaseUrl
+import com.example.notifications.WeAppFirebaseMessagingService
+import com.squareup.moshi.Types
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import java.util.concurrent.TimeUnit
+
+/**
+ * Lightweight Engine.IO v4 / Socket.IO v4 WebSocket manager powered by OkHttp + Moshi.
+ * Handles real-time chat messages, live room chat, typing indicators, and Socket.IO push notifications.
+ */
+object WeAppSocketManager {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val mapAdapter = ApiClient.moshi.adapter<Map<String, Any?>>(
+        Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
+    )
+    private val listAdapter = ApiClient.moshi.adapter<List<Any?>>(
+        Types.newParameterizedType(List::class.java, Any::class.java)
+    )
+
+    private val wsClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .pingInterval(25, TimeUnit.SECONDS)
+            .build()
+    }
+
+    @Volatile
+    private var appContext: Context? = null
+
+    @Volatile
+    private var currentUserId: String = ""
+
+    @Volatile
+    private var currentBaseUrl: String = ""
+
+    @Volatile
+    private var currentToken: String = ""
+
+    @Volatile
+    private var shouldStayConnected: Boolean = false
+
+    @Volatile
+    private var socketConnected: Boolean = false
+
+    @Volatile
+    private var activeWebSocket: WebSocket? = null
+
+    @Volatile
+    private var activeChatRoom: String? = null
+
+    @Volatile
+    private var activeLiveRoom: String? = null
+
+    private var reconnectJob: Job? = null
+    private var reconnectAttempt: Int = 0
+
+    private val _typingByChatId = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
+    val typingByChatId: StateFlow<Map<String, Set<String>>> = _typingByChatId.asStateFlow()
+
+    private val _isConnected = MutableStateFlow(false)
+    val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
+
+    fun buildSocketWsUrl(baseUrl: String): String {
+        val normalized = normalizeApiBaseUrl(baseUrl).trimEnd('/')
+        val wsBase = when {
+            normalized.startsWith("https://") -> "wss://" + normalized.removePrefix("https://")
+            normalized.startsWith("http://") -> "ws://" + normalized.removePrefix("http://")
+            else -> "wss://$normalized"
+        }
+        return "$wsBase/socket.io/?EIO=4&transport=websocket"
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun parseSocketIoEventFrame(rawFrame: String): Pair<String, Map<String, Any?>?>? {
+        if (!rawFrame.startsWith("42")) return null
+        val bracketIdx = rawFrame.indexOf('[')
+        if (bracketIdx < 2) return null
+        val arrayText = rawFrame.substring(bracketIdx)
+        return runCatching {
+            val arr = listAdapter.fromJson(arrayText) ?: return null
+            if (arr.isEmpty()) return null
+            val eventName = (arr[0] as? String)?.trim().orEmpty()
+            if (eventName.isEmpty()) return null
+            val payload = arr.getOrNull(1) as? Map<String, Any?>
+            eventName to payload
+        }.getOrNull()
+    }
+
+    @Synchronized
+    fun connect(
+        context: Context,
+        baseUrl: String,
+        authToken: String,
+        userId: String = ""
+    ) {
+        val cleanToken = authToken.trim()
+        if (cleanToken.isBlank()) {
+            disconnect()
+            return
+        }
+        appContext = context.applicationContext
+        currentUserId = userId.trim()
+        val sameTarget = shouldStayConnected &&
+            currentBaseUrl == normalizeApiBaseUrl(baseUrl) &&
+            currentToken == cleanToken &&
+            activeWebSocket != null
+        currentBaseUrl = normalizeApiBaseUrl(baseUrl)
+        currentToken = cleanToken
+        shouldStayConnected = true
+
+        if (sameTarget) return
+
+        reconnectJob?.cancel()
+        reconnectAttempt = 0
+        openWebSocketInternal()
+    }
+
+    @Synchronized
+    fun disconnect() {
+        shouldStayConnected = false
+        socketConnected = false
+        _isConnected.value = false
+        reconnectJob?.cancel()
+        reconnectJob = null
+        activeChatRoom = null
+        activeLiveRoom = null
+        _typingByChatId.value = emptyMap()
+        runCatching { activeWebSocket?.close(1000, "User signed out") }
+        activeWebSocket = null
+    }
+
+    fun joinChat(chatId: String?) {
+        val prev = activeChatRoom
+        if (prev != null && prev != chatId) {
+            emitEvent("chat:leave", mapOf("chatId" to prev))
+        }
+        activeChatRoom = chatId
+        if (!chatId.isNullOrBlank()) {
+            emitEvent("chat:join", mapOf("chatId" to chatId))
+        }
+    }
+
+    fun joinLiveRoom(roomId: String?) {
+        val prev = activeLiveRoom
+        if (prev != null && prev != roomId) {
+            emitEvent("live:leave", mapOf("roomId" to prev))
+        }
+        activeLiveRoom = roomId
+        if (!roomId.isNullOrBlank()) {
+            emitEvent("live:join", mapOf("roomId" to roomId))
+        }
+    }
+
+    fun sendTyping(chatId: String, typing: Boolean) {
+        if (chatId.isBlank() || !socketConnected) return
+        emitEvent("chat:typing", mapOf("chatId" to chatId, "typing" to typing))
+    }
+
+    private fun emitEvent(eventName: String, payload: Map<String, Any?>) {
+        val ws = activeWebSocket ?: return
+        if (!socketConnected) return
+        val frame = listAdapter.toJson(listOf(eventName, payload))
+        runCatching { ws.send("42$frame") }
+    }
+
+    @Synchronized
+    private fun openWebSocketInternal() {
+        runCatching { activeWebSocket?.close(1000, "Reconnecting") }
+        activeWebSocket = null
+        socketConnected = false
+        _isConnected.value = false
+
+        val wsUrl = buildSocketWsUrl(currentBaseUrl)
+        val tokenSnapshot = currentToken
+        val request = Request.Builder()
+            .url(wsUrl)
+            .header("Authorization", "Bearer $tokenSnapshot")
+            .build()
+
+        activeWebSocket = wsClient.newWebSocket(
+            request,
+            object : WebSocketListener() {
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    if (webSocket !== activeWebSocket) return
+                    handleEngineMessage(webSocket, text, tokenSnapshot)
+                }
+
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    if (webSocket !== activeWebSocket) return
+                    webSocket.close(code, reason)
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    if (webSocket !== activeWebSocket) return
+                    socketConnected = false
+                    _isConnected.value = false
+                    scheduleReconnect()
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    if (webSocket !== activeWebSocket) return
+                    socketConnected = false
+                    _isConnected.value = false
+                    scheduleReconnect()
+                }
+            }
+        )
+    }
+
+    private fun handleEngineMessage(ws: WebSocket, raw: String, tokenSnapshot: String) {
+        when {
+            raw.startsWith("0") -> {
+                val authPayload = mapAdapter.toJson(mapOf("token" to tokenSnapshot))
+                ws.send("40$authPayload")
+            }
+            raw == "2" -> {
+                ws.send("3")
+            }
+            raw.startsWith("40") -> {
+                socketConnected = true
+                reconnectAttempt = 0
+                _isConnected.value = true
+                activeChatRoom?.takeIf { it.isNotBlank() }?.let { cid ->
+                    emitEvent("chat:join", mapOf("chatId" to cid))
+                }
+                activeLiveRoom?.takeIf { it.isNotBlank() }?.let { rid ->
+                    emitEvent("live:join", mapOf("roomId" to rid))
+                }
+            }
+            raw.startsWith("41") -> {
+                socketConnected = false
+                _isConnected.value = false
+                scheduleReconnect()
+            }
+            raw.startsWith("44") -> {
+                socketConnected = false
+                _isConnected.value = false
+            }
+            raw.startsWith("42") -> {
+                val parsed = parseSocketIoEventFrame(raw) ?: return
+                handleSocketIoEvent(parsed.first, parsed.second)
+            }
+        }
+    }
+
+    private fun handleSocketIoEvent(eventName: String, payload: Map<String, Any?>?) {
+        when (eventName) {
+            "chat:typing" -> {
+                val chatId = (payload?.get("chatId") as? String).orEmpty()
+                val userId = (payload?.get("userId") as? String).orEmpty()
+                val typing = (payload?.get("typing") as? Boolean) ?: false
+                if (chatId.isNotBlank() && userId.isNotBlank() && userId != currentUserId) {
+                    val currentMap = _typingByChatId.value.toMutableMap()
+                    val set = currentMap[chatId].orEmpty().toMutableSet()
+                    if (typing) set.add(userId) else set.remove(userId)
+                    if (set.isEmpty()) currentMap.remove(chatId) else currentMap[chatId] = set
+                    _typingByChatId.value = currentMap
+                }
+                PushSyncBus.emitPushEvent(eventName)
+            }
+            "chat:message" -> {
+                PushSyncBus.emitPushEvent(eventName)
+                val senderId = (payload?.get("senderId") as? String).orEmpty()
+                val senderName = (payload?.get("senderName") as? String).orEmpty().ifBlank { "New Message" }
+                val text = (payload?.get("text") as? String).orEmpty()
+                val ctx = appContext
+                if (ctx != null &&
+                    senderId.isNotBlank() &&
+                    senderId != currentUserId &&
+                    text.isNotBlank() &&
+                    !AppEfficiencyState.isAppInForeground.value
+                ) {
+                    WeAppFirebaseMessagingService.showPushNotification(ctx, senderName, text)
+                }
+            }
+            "notification:push" -> {
+                PushSyncBus.emitPushEvent(eventName)
+                val title = (payload?.get("title") as? String).orEmpty().ifBlank { "WeApp" }
+                val body = (payload?.get("body") as? String).orEmpty()
+                val ctx = appContext
+                if (ctx != null && body.isNotBlank()) {
+                    WeAppFirebaseMessagingService.showPushNotification(ctx, title, body)
+                }
+            }
+            "chat:message:deleted",
+            "chat:thread_updated",
+            "live:message",
+            "live:ended" -> {
+                PushSyncBus.emitPushEvent(eventName)
+            }
+        }
+    }
+
+    private fun scheduleReconnect() {
+        if (!shouldStayConnected || currentToken.isBlank()) return
+        if (reconnectJob?.isActive == true) return
+        reconnectJob = scope.launch {
+            val backoffMs = when (reconnectAttempt) {
+                0 -> 2_000L
+                1 -> 4_000L
+                2 -> 8_000L
+                else -> 15_000L
+            }
+            reconnectAttempt += 1
+            delay(backoffMs)
+            if (shouldStayConnected && currentToken.isNotBlank()) {
+                openWebSocketInternal()
+            }
+        }
+    }
+}

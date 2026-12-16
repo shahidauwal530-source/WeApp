@@ -37,6 +37,7 @@ import coil.Coil
 import com.example.data.*
 import com.example.data.remote.ApiClient
 import com.example.data.remote.LogoutRequest
+import com.example.data.remote.WeAppSocketManager
 import com.example.localization.stringsFor
 import com.example.notifications.FcmTokenRegistrar
 import com.example.permissions.WeAppPermissions
@@ -148,6 +149,21 @@ fun WeAppRoot() {
 
     var showSplash by remember { mutableStateOf(true) }
     var activeSession by remember { mutableStateOf<ActiveSession?>(null) }
+
+    LaunchedEffect(localPrefs.authToken, activeSession?.userId) {
+        val token = localPrefs.authToken.trim()
+        val uid = activeSession?.userId.orEmpty()
+        if (token.isNotBlank() && uid.isNotBlank()) {
+            WeAppSocketManager.connect(
+                context = context,
+                baseUrl = BuildConfig.WEAPP_API_BASE_URL,
+                authToken = token,
+                userId = uid
+            )
+        } else if (token.isBlank() || uid.isBlank()) {
+            WeAppSocketManager.disconnect()
+        }
+    }
     var sessionUnlocked by remember { mutableStateOf(true) }
     var requireLockCheckOnLoad by remember { mutableStateOf(false) }
     var signInErrorMessage by remember { mutableStateOf<String?>(null) }
@@ -204,6 +220,7 @@ fun WeAppRoot() {
 
     fun handleSignOut(errorMessage: String? = null, infoMessage: String? = null) {
         val hadSession = activeSession != null
+        WeAppSocketManager.disconnect()
         activeSession = null
         requireLockCheckOnLoad = false
         sessionUnlocked = true

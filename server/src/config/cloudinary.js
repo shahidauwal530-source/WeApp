@@ -1,27 +1,39 @@
 const { v2: cloudinary } = require('cloudinary');
 
-const CLOUDINARY_CLOUD_NAME = (process.env.CLOUDINARY_CLOUD_NAME || 'tocubx11').trim() || 'tocubx11';
-const CLOUDINARY_UPLOAD_PRESET = (process.env.CLOUDINARY_UPLOAD_PRESET || 'weapp_preset').trim() || 'weapp_preset';
-
-function configureCloudinary() {
+function getCloudinaryConfig() {
+  const cloudName = (process.env.CLOUDINARY_CLOUD_NAME || '').trim();
+  const uploadPreset = (process.env.CLOUDINARY_UPLOAD_PRESET || '').trim();
   const apiKey = (process.env.CLOUDINARY_API_KEY || '').trim();
   const apiSecret = (process.env.CLOUDINARY_API_SECRET || '').trim();
-  cloudinary.config({
-    cloud_name: CLOUDINARY_CLOUD_NAME,
-    api_key: apiKey || undefined,
-    api_secret: apiSecret || undefined,
-    secure: true
-  });
+  return { cloudName, uploadPreset, apiKey, apiSecret };
+}
+
+function configureCloudinary() {
+  const { cloudName, apiKey, apiSecret } = getCloudinaryConfig();
+  if (cloudName) {
+    cloudinary.config({
+      cloud_name: cloudName,
+      api_key: apiKey || undefined,
+      api_secret: apiSecret || undefined,
+      secure: true
+    });
+  }
 }
 
 configureCloudinary();
 
 function hasCloudinarySigningCredentials() {
-  return Boolean(
-    CLOUDINARY_CLOUD_NAME &&
-      (process.env.CLOUDINARY_API_KEY || '').trim() &&
-      (process.env.CLOUDINARY_API_SECRET || '').trim()
-  );
+  const { cloudName, apiKey, apiSecret } = getCloudinaryConfig();
+  return Boolean(cloudName && apiKey && apiSecret);
+}
+
+function hasCloudinaryUnsignedPreset() {
+  const { cloudName, uploadPreset } = getCloudinaryConfig();
+  return Boolean(cloudName && uploadPreset);
+}
+
+function isCloudinaryConfigured() {
+  return hasCloudinarySigningCredentials() || hasCloudinaryUnsignedPreset();
 }
 
 function extractCloudinaryPublicId(mediaUrl) {
@@ -62,10 +74,11 @@ async function destroyCloudinaryMedia(publicIdOrUrl, resourceType = 'image') {
 
 module.exports = {
   cloudinary,
-  CLOUDINARY_CLOUD_NAME,
-  CLOUDINARY_UPLOAD_PRESET,
+  getCloudinaryConfig,
   configureCloudinary,
   hasCloudinarySigningCredentials,
+  hasCloudinaryUnsignedPreset,
+  isCloudinaryConfigured,
   extractCloudinaryPublicId,
   destroyCloudinaryMedia
 };

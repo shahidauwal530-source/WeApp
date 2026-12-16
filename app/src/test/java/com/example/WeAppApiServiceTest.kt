@@ -26,6 +26,7 @@ import com.example.data.remote.VerifyPhoneOtpRequest
 import com.example.data.remote.VerifyTwoFactorRequest
 import com.example.data.remote.WatchVideoRewardRequest
 import com.example.data.remote.WeAppApiService
+import com.example.data.remote.WeAppSocketManager
 import com.example.data.remote.WithdrawRequest
 import kotlinx.coroutines.test.runTest
 import okhttp3.Interceptor
@@ -785,5 +786,36 @@ class WeAppApiServiceTest {
         )
         assertEquals("fb_custom_tok_abc", loginRes.firebaseCustomToken)
         assertTrue(recorded[1].body.contains("\"firebaseIdToken\":\"firebase_optional_id_tok\""))
+    }
+
+    @Test
+    fun `socket manager builds wss socket io url and parses chat and push event frames`() {
+        assertEquals(
+            "wss://weapp-ynwd.onrender.com/socket.io/?EIO=4&transport=websocket",
+            WeAppSocketManager.buildSocketWsUrl("https://weapp-ynwd.onrender.com/")
+        )
+        assertEquals(
+            "wss://api.weapp.example/socket.io/?EIO=4&transport=websocket",
+            WeAppSocketManager.buildSocketWsUrl("http://api.weapp.example")
+        )
+
+        val chatEvent = WeAppSocketManager.parseSocketIoEventFrame(
+            """42["chat:message",{"chatId":"dm_1","senderId":"u_2","senderName":"Zainab","text":"Sannu"}]"""
+        )
+        assertNotNull(chatEvent)
+        assertEquals("chat:message", chatEvent?.first)
+        assertEquals("dm_1", chatEvent?.second?.get("chatId"))
+        assertEquals("Sannu", chatEvent?.second?.get("text"))
+
+        val pushEvent = WeAppSocketManager.parseSocketIoEventFrame(
+            """42["notification:push",{"title":"New Like","body":"Musa liked your post"}]"""
+        )
+        assertNotNull(pushEvent)
+        assertEquals("notification:push", pushEvent?.first)
+        assertEquals("New Like", pushEvent?.second?.get("title"))
+        assertEquals("Musa liked your post", pushEvent?.second?.get("body"))
+
+        assertEquals(null, WeAppSocketManager.parseSocketIoEventFrame("2"))
+        assertEquals(null, WeAppSocketManager.parseSocketIoEventFrame("40{\"sid\":\"abc\"}"))
     }
 }

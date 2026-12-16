@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.*
+import com.example.data.remote.WeAppSocketManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
@@ -150,7 +151,21 @@ class MainViewModel(
         repository.observeGameChallenges().toUiStateFlow("challenges")
 
     val chatsState: StateFlow<UiState<List<ChatThread>>> =
-        repository.observeChats(currentUserId).toUiStateFlow("chats")
+        combine(
+            repository.observeChats(currentUserId).toUiStateFlow("chats"),
+            WeAppSocketManager.typingByChatId
+        ) { state, socketTyping ->
+            if (state is UiState.Success) {
+                val enriched = state.data.map { thread ->
+                    val liveTyping = socketTyping[thread.id].orEmpty()
+                    if (liveTyping.isEmpty()) thread
+                    else thread.copy(typingUserIds = (thread.typingUserIds + liveTyping).distinct())
+                }
+                UiState.Success(enriched)
+            } else {
+                state
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
 
     val marketplaceState: StateFlow<UiState<List<MarketplaceListing>>> =
         repository.observeMarketplace().toUiStateFlow("marketplace")
@@ -234,6 +249,7 @@ class MainViewModel(
 
     fun openChat(chatId: String?) {
         _activeChatId.value = chatId
+        WeAppSocketManager.joinChat(chatId)
     }
 
     fun openLiveRoom(roomId: String?) {
@@ -242,6 +258,7 @@ class MainViewModel(
             viewModelScope.launch { repository.adjustLiveViewerCount(previous, -1L) }
         }
         _activeLiveRoomId.value = roomId
+        WeAppSocketManager.joinLiveRoom(roomId)
         if (roomId != null && roomId != previous) {
             viewModelScope.launch { repository.adjustLiveViewerCount(roomId, 1L) }
         }
@@ -865,6 +882,7 @@ class MainViewModel(
     }
 
     fun setTyping(chatId: String, typing: Boolean) {
+        WeAppSocketManager.sendTyping(chatId, typing)
         viewModelScope.launch { repository.setTypingStatus(chatId, typing) }
     }
 

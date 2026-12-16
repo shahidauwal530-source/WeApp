@@ -50,7 +50,7 @@ async function logSecurityEvent({
       });
     }
   } catch (_) {
-    // Never crash business request if audit write fails
+    // Audit logging must not disrupt request flow
   }
 }
 

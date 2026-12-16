@@ -23,8 +23,7 @@ function loadServiceAccountCredential() {
   const candidatePaths = [
     process.env.GOOGLE_APPLICATION_CREDENTIALS,
     path.resolve(process.cwd(), 'serviceAccountKey.json'),
-    path.resolve(__dirname, '../../serviceAccountKey.json'),
-    path.resolve(__dirname, '../../../serviceAccountKey.json')
+    path.resolve(__dirname, '../../serviceAccountKey.json')
   ].filter(Boolean);
 
   for (const candidate of candidatePaths) {
@@ -51,10 +50,10 @@ if (!admin.apps.length) {
       projectId: serviceAccount.project_id || FIREBASE_PROJECT_ID
     });
     hasServiceAccount = true;
-    console.log(`[FIREBASE] Admin SDK initialized with service account for ${serviceAccount.project_id || FIREBASE_PROJECT_ID}`);
+    console.log(`[FIREBASE] Admin SDK initialized (${serviceAccount.project_id || FIREBASE_PROJECT_ID})`);
   } else {
     admin.initializeApp({ projectId: FIREBASE_PROJECT_ID });
-    console.warn(`[FIREBASE] Admin SDK initialized without serviceAccountKey.json (projectId=${FIREBASE_PROJECT_ID}). Using public cert fallback for ID token verification.`);
+    console.log(`[FIREBASE] Admin SDK initialized in public-cert verification mode (${FIREBASE_PROJECT_ID})`);
   }
 } else {
   hasServiceAccount = true;

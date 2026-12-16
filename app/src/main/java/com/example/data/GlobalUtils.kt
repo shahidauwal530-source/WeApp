@@ -882,16 +882,16 @@ object CloudinaryUploader {
                     base64Data = base64
                 )
             )
-            if (res.secureUrl.isNotBlank()) {
-                return@withContext Result.success(res.secureUrl)
+            if (res.secureUrl.startsWith("https://")) {
+                Result.success(CloudinaryUrlOptimizer.optimizeImageUrl(res.secureUrl, ImageQualityMode.HIGH))
+            } else {
+                Result.failure(IllegalStateException("Cloudinary upload did not return a secure HTTPS URL."))
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            // Fall through to inline WebP data URI accepted by posts & profile endpoints
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e, "Image upload to Cloudinary failed."), e))
         }
-
-        Result.success("data:image/webp;base64,$base64")
     }
 
     suspend fun uploadVideoWithBackendFallback(

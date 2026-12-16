@@ -1,7 +1,6 @@
 const mongoose = require('mongoose');
 
 let isConnected = false;
-
 let indexHealPromise = null;
 let indexHealCompleted = false;
 
@@ -44,17 +43,17 @@ async function ensureCleanIndexes({ force = false } = {}) {
           const isLegacyUnknown = !allowedUniqueUserFields.has(field);
           const isNonSparseOptional = sparseUserFields.has(field) && !idx.sparse;
           if (isLegacyUnknown || isNonSparseOptional) {
-            console.warn(`[DB_INDEX_HEAL] Dropping stale users index ${idx.name} (${JSON.stringify(idx.key)})`);
+            console.warn(`[DB_INDEX_HEAL] Dropping stale users index ${idx.name}`);
             await usersCol.dropIndex(idx.name).catch(() => {});
           }
         }
       }
 
       await User.syncIndexes().catch((err) => {
-        console.warn('[DB_INDEX_HEAL] User.syncIndexes warning:', err && err.message ? err.message : err);
+        console.warn('[DB_INDEX_HEAL] User.syncIndexes warning:', err?.message || err);
       });
     } catch (err) {
-      console.warn('[DB_INDEX_HEAL] users cleanup warning:', err && err.message ? err.message : err);
+      console.warn('[DB_INDEX_HEAL] users cleanup warning:', err?.message || err);
     }
 
     try {
@@ -77,10 +76,10 @@ async function ensureCleanIndexes({ force = false } = {}) {
       }
 
       await WalletTransaction.syncIndexes().catch((err) => {
-        console.warn('[DB_INDEX_HEAL] WalletTransaction.syncIndexes warning:', err && err.message ? err.message : err);
+        console.warn('[DB_INDEX_HEAL] WalletTransaction.syncIndexes warning:', err?.message || err);
       });
     } catch (err) {
-      console.warn('[DB_INDEX_HEAL] wallettransactions cleanup warning:', err && err.message ? err.message : err);
+      console.warn('[DB_INDEX_HEAL] wallettransactions cleanup warning:', err?.message || err);
     }
 
     indexHealCompleted = true;
@@ -95,7 +94,7 @@ async function ensureCleanIndexes({ force = false } = {}) {
 async function connectDatabase() {
   const uri = (process.env.MONGODB_URI || '').trim();
   if (!uri) {
-    console.warn('[DB] MONGODB_URI is not set. Waiting for environment configuration before DB operations.');
+    console.warn('[DB] MONGODB_URI is not set. Waiting for environment configuration.');
     return false;
   }
 
@@ -106,13 +105,13 @@ async function connectDatabase() {
   mongoose.set('strictQuery', true);
   await mongoose.connect(uri, {
     serverSelectionTimeoutMS: 10000,
-    maxPoolSize: 15
+    maxPoolSize: 20
   });
 
   isConnected = true;
-  console.log('[DB] Connected to MongoDB Atlas successfully.');
+  console.log('[DB] Connected to MongoDB successfully.');
   await ensureCleanIndexes().catch((err) => {
-    console.warn('[DB_INDEX_HEAL] Initial index check warning:', err && err.message ? err.message : err);
+    console.warn('[DB_INDEX_HEAL] Initial check warning:', err?.message || err);
   });
   return true;
 }
@@ -130,7 +129,7 @@ function getDbStatus() {
 function requireDatabase(_req, res, next) {
   if (mongoose.connection.readyState !== 1) {
     return res.status(503).json({
-      error: 'MongoDB Atlas is not connected. Set MONGODB_URI in the server environment.'
+      error: 'MongoDB database is not connected. Set MONGODB_URI in the server environment.'
     });
   }
   return next();

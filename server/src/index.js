@@ -1,53 +1,55 @@
 require('dotenv').config();
-const express = require('express');
-const cors = require('cors');
-const helmet = require('helmet');
-const rateLimit = require('express-rate-limit');
-const { connectDatabase, getDbStatus } = require('./config/db');
-require('./config/firebase');
-require('./config/cloudinary');
-const { sanitizeInputs } = require('./middleware/sanitize');
 
+const http = require('http');
+const express = require('express');
+const helmet = require('helmet');
+const cors = require('cors');
+const rateLimit = require('express-rate-limit');
+
+const { connectDatabase, requireDatabase } = require('./config/db');
+const { sanitizeInputs } = require('./middleware/sanitize');
+const { attachSocketServer } = require('./realtime/socketServer');
+const { logSecurityEvent } = require('./utils/securityAudit');
+
+const healthRoutes = require('./routes/health');
 const authRoutes = require('./routes/auth');
-const userProfileRoutes = require('./routes/userProfile');
 const userRoutes = require('./routes/users');
-const postsRoutes = require('./routes/posts');
+const friendRoutes = require('./routes/friends');
 const feedRoutes = require('./routes/feed');
-const reelsRoutes = require('./routes/reels');
 const videoRoutes = require('./routes/videos');
-const mediaRoutes = require('./routes/media');
-const notificationRoutes = require('./routes/notifications');
-const gameRoutes = require('./routes/games');
 const chatRoutes = require('./routes/chats');
+const gameRoutes = require('./routes/games');
 const marketplaceRoutes = require('./routes/marketplace');
 const liveRoutes = require('./routes/live');
 const walletRoutes = require('./routes/wallet');
 const safetyRoutes = require('./routes/safety');
-const friendRoutes = require('./routes/friends');
 const uploadRoutes = require('./routes/uploads');
 
 const app = express();
+const server = http.createServer(app);
+const io = attachSocketServer(server);
+
 const PORT = Number(process.env.PORT) || 5000;
+const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 
 app.set('trust proxy', 1);
+app.disable('x-powered-by');
+
 app.use(
   helmet({
-    hsts: { maxAge: 31536000, includeSubDomains: true, preload: true },
-    referrerPolicy: { policy: 'no-referrer' }
+    crossOriginResourcePolicy: false
   })
 );
 
-// Enforce HTTPS in production environments (or when ENFORCE_HTTPS=true)
-const enforceHttps = process.env.NODE_ENV === 'production' || process.env.ENFORCE_HTTPS === 'true';
-app.use((req, res, next) => {
-  if (!enforceHttps) return next();
-  const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
-  const isSecure = req.secure || forwardedProto === 'https';
-  if (!isSecure) {
-    return res.status(403).json({ error: 'HTTPS is required for all WeApp API requests.' });
-  }
-  return next();
-});
+if (IS_PRODUCTION && process.env.ENFORCE_HTTPS !== 'false') {
+  app.use((req, res, next) => {
+    const proto = req.headers['x-forwarded-proto'];
+    if (proto && proto !== 'https') {
+      return res.redirect(301, `https://${req.headers.host}${req.originalUrl}`);
+    }
+    return next();
+  });
+}
 
 const allowedOrigins = (process.env.CORS_ORIGIN || '')
   .split(',')
@@ -57,90 +59,89 @@ const allowedOrigins = (process.env.CORS_ORIGIN || '')
 app.use(
   cors({
     origin(origin, callback) {
-      // Allow native mobile clients without an Origin header, or explicitly configured WeApp origins
-      if (!origin) {
-        return callback(null, true);
-      }
-      if (allowedOrigins.includes(origin)) {
-        return callback(null, true);
-      }
+      if (!origin) return callback(null, true);
+      if (allowedOrigins.includes(origin)) return callback(null, true);
       return callback(new Error('Origin not allowed by CORS policy'));
     },
-    methods: ['GET', 'POST', 'PUT', 'DELETE'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key', 'X-Device-Key'],
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Device-Key'],
     credentials: false
   })
 );
 
-const globalLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  max: 120,
+const globalApiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 450,
   standardHeaders: true,
   legacyHeaders: false,
-  message: { error: 'Too many requests. Please slow down.' }
+  message: { error: 'Too many requests from this IP. Please slow down.' }
 });
-app.use('/api/', globalLimiter);
+app.use('/api/', globalApiLimiter);
 
 app.use(express.json({ limit: '6mb' }));
+app.use(express.urlencoded({ extended: true, limit: '6mb' }));
 app.use(sanitizeInputs);
 
-const handleHealthCheck = (_req, res) => {
-  res.json({
-    status: 'ok',
-    ok: true,
-    server: 'WeApp API',
-    database: getDbStatus(),
-    httpsEnforced: enforceHttps,
-    timestampMillis: Date.now()
-  });
-};
+app.use('/health', healthRoutes);
+app.use('/api/health', healthRoutes);
 
-app.get('/health', handleHealthCheck);
-app.get('/api/health', handleHealthCheck);
-
+app.use('/api', requireDatabase);
 app.use('/api/auth', authRoutes);
-app.use('/api/user', userProfileRoutes);
 app.use('/api/users', userRoutes);
-app.use('/api/posts', postsRoutes);
-app.use('/api/comments', postsRoutes.commentsRouter);
+app.use('/api/friends', friendRoutes);
 app.use('/api/feed', feedRoutes);
-app.use('/api/reels', reelsRoutes);
 app.use('/api/videos', videoRoutes);
-app.use('/api/media', mediaRoutes);
-app.use('/api/notifications', notificationRoutes);
-app.use('/api/games', gameRoutes);
 app.use('/api/chats', chatRoutes);
+app.use('/api/games', gameRoutes);
 app.use('/api/marketplace', marketplaceRoutes);
 app.use('/api/live', liveRoutes);
 app.use('/api/wallet', walletRoutes);
 app.use('/api/safety', safetyRoutes);
-app.use('/api/friends', friendRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/uploads', uploadRoutes);
 
-app.use((_req, res) => {
-  res.status(404).json({ error: 'Endpoint not found.' });
+app.get('/', (_req, res) => {
+  res.json({
+    ok: true,
+    service: 'WeApp API v2',
+    database: 'MongoDB',
+    media: 'Cloudinary',
+    realtime: 'Socket.IO',
+    auth: 'Google OAuth + Email/Phone + JWT'
+  });
 });
 
-app.use((err, _req, res, _next) => {
-  console.error('[SERVER_ERROR]', err && err.message ? err.message : err);
-  if (err && err.message === 'Origin not allowed by CORS policy') {
-    return res.status(403).json({ error: 'CORS origin forbidden.' });
+app.use((_req, res) => {
+  res.status(404).json({ error: 'API endpoint not found.' });
+});
+
+app.use(async (err, req, res, _next) => {
+  if (err && /CORS policy/i.test(err.message || '')) {
+    return res.status(403).json({ error: 'CORS origin not permitted.' });
   }
-  const status = err && typeof err.status === 'number' ? err.status : 500;
+  const status = err && err.status ? err.status : 500;
+  if (status >= 500) {
+    console.error('[SERVER_ERROR]', err);
+    await logSecurityEvent({
+      userId: req?.userId || 'anonymous',
+      action: 'UNHANDLED_SERVER_ERROR',
+      severity: 'critical',
+      req,
+      details: { message: err?.message || 'Internal error', path: req?.originalUrl }
+    }).catch(() => {});
+  }
   return res.status(status).json({
-    error: status >= 500 ? 'Internal server error. Please try again.' : err.message
+    error: status >= 500 ? 'Internal server error. Please try again.' : err.message || 'Request failed.'
   });
 });
 
 async function start() {
-  try {
-    await connectDatabase();
-  } catch (err) {
-    console.error('[DB] Initial MongoDB Atlas connection failed:', err.message);
-  }
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`[SERVER] WeApp API listening on port ${PORT}`);
+  await connectDatabase().catch((err) => {
+    console.error('[DB] Initial MongoDB connection failed:', err?.message || err);
+  });
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`[WeApp API v2] Listening on port ${PORT} (MongoDB + Cloudinary + Socket.IO)`);
   });
 }
 
@@ -148,4 +149,4 @@ if (require.main === module) {
   start();
 }
 
-module.exports = { app, start };
+module.exports = { app, server, io, start };
