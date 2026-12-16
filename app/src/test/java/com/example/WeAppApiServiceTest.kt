@@ -870,4 +870,69 @@ class WeAppApiServiceTest {
         assertFalse(regJson.contains("\"emailVerified\""))
         assertFalse(regJson.contains("\"plan\""))
     }
+
+    @Test
+    fun `2fa resend challengeToken, extended privacy options, and reel safety reports serialize cleanly`() = runTest {
+        val (service, recorded) = createMockService(tokenProvider = { "jwt_align_1" }) { req ->
+            when {
+                req.method == "POST" && req.path == "/api/auth/send-email-otp" -> 200 to """
+                    {"sent":true,"cooldownSeconds":60,"expiresMinutes":10}
+                """.trimIndent()
+                req.method == "PUT" && req.path == "/api/users/me/privacy" -> 200 to """
+                    {
+                      "user": {
+                        "id": "u_01",
+                        "userId": "u_01",
+                        "privacyPosts": "Friends of Friends",
+                        "privacyFollow": "Friends of Friends",
+                        "privacyMessage": "No One",
+                        "privacyTag": "No One"
+                      }
+                    }
+                """.trimIndent()
+                req.method == "POST" && req.path == "/api/safety/reports" -> 201 to """{"ok":true}"""
+                else -> 404 to """{"error":"Not found"}"""
+            }
+        }
+
+        val resend2fa = service.sendEmailOtp(
+            com.example.data.remote.SendEmailOtpRequest(
+                email = "",
+                purpose = "2fa_login",
+                language = "ha",
+                challengeToken = "chk_2fa_tok"
+            )
+        )
+        assertTrue(resend2fa.sent)
+        assertTrue(recorded[0].body.contains("\"purpose\":\"2fa_login\""))
+        assertTrue(recorded[0].body.contains("\"challengeToken\":\"chk_2fa_tok\""))
+
+        val privacyRes = service.updatePrivacy(
+            com.example.data.remote.UpdatePrivacyRequest(
+                privacyPosts = "Friends of Friends",
+                privacyFollow = "Friends of Friends",
+                privacyMessage = "No One",
+                privacyFriends = "Friends",
+                privacyTag = "No One",
+                privacyContact = "Only Me",
+                privacyBirthday = "Friends",
+                searchableByEmail = true,
+                searchableByPhone = false,
+                searchableByUsername = true
+            )
+        )
+        assertEquals("Friends of Friends", privacyRes.user?.privacyPosts)
+        assertEquals("No One", privacyRes.user?.privacyMessage)
+
+        val reportRes = service.submitReport(
+            com.example.data.remote.ContentReportRequest(
+                targetType = "reel",
+                targetId = "reel_99",
+                reason = "Spam",
+                details = "Misleading clip"
+            )
+        )
+        assertTrue(reportRes.ok)
+        assertTrue(recorded[2].body.contains("\"targetType\":\"reel\""))
+    }
 }

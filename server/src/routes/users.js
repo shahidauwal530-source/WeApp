@@ -194,10 +194,17 @@ router.put('/me/email-verified', requireAuth, async (req, res, next) => {
 
 router.put('/me/privacy', requireAuth, async (req, res, next) => {
   try {
-    const allowed = ['Everyone', 'Friends', 'Only Me'];
-    const pick = (v, fallback) => (allowed.includes(v) ? v : fallback);
-    const privacyPosts = pick(req.body.privacyPosts, req.user.privacyPosts || 'Everyone');
-    const privacyMessage = pick(req.body.privacyMessage, req.user.privacyMessage || 'Everyone');
+    const pick = (v, allowedList, fallback) => (allowedList.includes(v) ? v : fallback);
+    const privacyPosts = pick(
+      req.body.privacyPosts,
+      ['Everyone', 'Friends', 'Friends of Friends', 'Only Me'],
+      req.user.privacyPosts || 'Everyone'
+    );
+    const privacyMessage = pick(
+      req.body.privacyMessage,
+      ['Everyone', 'Friends', 'No One'],
+      req.user.privacyMessage || 'Everyone'
+    );
 
     const updated = await User.findOneAndUpdate(
       { userId: req.userId },
@@ -205,12 +212,32 @@ router.put('/me/privacy', requireAuth, async (req, res, next) => {
         $set: {
           privacy: { whoCanSeePosts: privacyPosts, whoCanMessage: privacyMessage },
           privacyPosts,
-          privacyFollow: pick(req.body.privacyFollow, req.user.privacyFollow || 'Everyone'),
+          privacyFollow: pick(
+            req.body.privacyFollow,
+            ['Everyone', 'Friends of Friends'],
+            req.user.privacyFollow || 'Everyone'
+          ),
           privacyMessage,
-          privacyFriends: pick(req.body.privacyFriends, req.user.privacyFriends || 'Everyone'),
-          privacyTag: pick(req.body.privacyTag, req.user.privacyTag || 'Everyone'),
-          privacyContact: pick(req.body.privacyContact, req.user.privacyContact || 'Only Me'),
-          privacyBirthday: pick(req.body.privacyBirthday, req.user.privacyBirthday || 'Friends'),
+          privacyFriends: pick(
+            req.body.privacyFriends,
+            ['Everyone', 'Friends', 'Only Me'],
+            req.user.privacyFriends || 'Everyone'
+          ),
+          privacyTag: pick(
+            req.body.privacyTag,
+            ['Everyone', 'Friends', 'No One'],
+            req.user.privacyTag || 'Everyone'
+          ),
+          privacyContact: pick(
+            req.body.privacyContact,
+            ['Only Me', 'Friends'],
+            req.user.privacyContact || 'Only Me'
+          ),
+          privacyBirthday: pick(
+            req.body.privacyBirthday,
+            ['Everyone', 'Friends', 'Only Me'],
+            req.user.privacyBirthday || 'Friends'
+          ),
           searchableByEmail: cleanBoolean(req.body.searchableByEmail, req.user.searchableByEmail !== false),
           searchableByPhone: cleanBoolean(req.body.searchableByPhone, req.user.searchableByPhone !== false),
           searchableByUsername: cleanBoolean(req.body.searchableByUsername, req.user.searchableByUsername !== false)

@@ -645,7 +645,7 @@ class WeAppRepository(
         reason: String,
         details: String
     ): Result<Unit> = runApiMutation {
-        val safeType = if (targetType in listOf("post", "user", "comment")) targetType else "post"
+        val safeType = if (targetType in listOf("post", "user", "comment", "reel")) targetType else "post"
         val safeReason = if (reason in ReportReasons.all) reason else "Spam"
         api().submitReport(
             ContentReportRequest(

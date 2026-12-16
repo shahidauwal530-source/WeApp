@@ -394,4 +394,9 @@ test('critical security regression guards remain enforced across auth, wallet, g
   const usersSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/users.js'), 'utf8');
   assert.match(usersSrc, /sanitizeHttpsMediaUrl\(req\.body\.photoUrl, \{ allowDataImage: false/);
   assert.match(usersSrc, /sanitizeHttpsMediaUrl\(req\.body\.coverPhotoUrl, \{ allowDataImage: false/);
+  assert.match(usersSrc, /'Friends of Friends'/);
+  assert.match(usersSrc, /'No One'/);
+
+  assert.match(authSrc, /purpose === '2fa_login' && !email && challengeToken/);
+  assert.match(authSrc, /verifyChallengeToken\(challengeToken, '2fa_login'\)/);
 });

@@ -893,11 +893,22 @@ router.put('/password', requireAuth, async (req, res, next) => {
 
 router.post('/send-email-otp', otpLimiter, async (req, res, next) => {
   try {
-    const email = normalizeEmail(req.body.email);
+    let email = normalizeEmail(req.body.email);
     const purpose = ['verify_email', 'reset_password', '2fa_login'].includes(req.body.purpose)
       ? req.body.purpose
       : 'verify_email';
     const language = ['en', 'ha'].includes(req.body.language) ? req.body.language : 'en';
+    const challengeToken = cleanString(req.body.challengeToken, 2048);
+
+    if (purpose === '2fa_login' && !email && challengeToken) {
+      let decoded;
+      try {
+        decoded = verifyChallengeToken(challengeToken, '2fa_login');
+      } catch (_) {
+        return res.status(401).json({ error: 'Two-factor challenge expired. Please sign in again.' });
+      }
+      email = normalizeEmail(decoded?.email);
+    }
 
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return res.status(400).json({ error: 'Valid email address is required.' });
