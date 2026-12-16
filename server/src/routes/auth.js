@@ -145,8 +145,13 @@ async function verifyGoogleIdToken(idToken) {
   if (!info || !info.sub || !info.email) {
     throw new Error('Google account email is missing.');
   }
-  if (info.aud && !allowedAudiences.has(info.aud) && info.azp && !allowedAudiences.has(info.azp)) {
+  const audOk = typeof info.aud === 'string' && allowedAudiences.has(info.aud);
+  const azpOk = typeof info.azp === 'string' && allowedAudiences.has(info.azp);
+  if (!audOk && !azpOk) {
     throw new Error('Google token audience does not match WeApp.');
+  }
+  if (!(info.email_verified === true || info.email_verified === 'true')) {
+    throw new Error('Google account email must be verified.');
   }
   return info;
 }
@@ -222,7 +227,7 @@ router.post('/register', authLimiter, async (req, res, next) => {
     const userId = firebaseUid || `u_${crypto.randomUUID()}`;
     const countryName = cleanString(req.body.countryName, 60, 'United States');
     const currencyCode = cleanString(req.body.currencyCode, 10, 'USD');
-    const photoUrl = sanitizeHttpsMediaUrl(req.body.photoUrl, { allowDataImage: true, maxLen: 2000 }) || '';
+    const photoUrl = sanitizeHttpsMediaUrl(req.body.photoUrl, { allowDataImage: false, maxLen: 2000 }) || '';
 
     const created = await User.create({
       userId,
@@ -322,7 +327,10 @@ router.post('/login', authLimiter, async (req, res, next) => {
         if (
           fbDecoded.uid &&
           ((user.firebaseUid && user.firebaseUid === fbDecoded.uid) ||
-            (user.email && fbDecoded.email && user.email === fbDecoded.email.toLowerCase()))
+            (user.email &&
+              fbDecoded.email &&
+              fbDecoded.email_verified &&
+              user.email === fbDecoded.email.toLowerCase()))
         ) {
           passwordMatched = true;
           if (!user.firebaseUid) user.firebaseUid = fbDecoded.uid;
@@ -496,10 +504,14 @@ router.post('/google', authLimiter, async (req, res, next) => {
     const rawPicture = cleanString(tokenInfo?.picture || fbDecoded?.picture || '', 1500);
     const photoUrl = sanitizeHttpsMediaUrl(rawPicture, { maxLen: 1500 });
 
+    if (!emailVerified) {
+      return res.status(401).json({ error: 'Verified Google email is required to continue.' });
+    }
+
     const orQueries = [];
     if (googleSub) orQueries.push({ googleId: googleSub });
     if (firebaseUid) orQueries.push({ firebaseUid }, { userId: firebaseUid });
-    if (email) orQueries.push({ email });
+    if (email && emailVerified) orQueries.push({ email });
 
     let user = await User.findOne({ $or: orQueries });
     let isNewUser = false;
@@ -633,7 +645,8 @@ router.post('/verify-phone-otp', authLimiter, async (req, res, next) => {
 
     if (firebaseIdToken) {
       const decoded = await verifyFirebaseIdTokenStrict(firebaseIdToken).catch(() => null);
-      if (decoded && decoded.uid) {
+      const tokenPhone = normalizePhone(decoded?.phone_number || '');
+      if (decoded && decoded.uid && tokenPhone && tokenPhone === phone) {
         firebaseUid = decoded.uid;
         verified = true;
       }
@@ -698,6 +711,12 @@ router.post('/verify-phone-otp', authLimiter, async (req, res, next) => {
         rankPoints: 10
       });
     } else {
+      if (user.accountStatus === 'deleted') {
+        return res.status(403).json({ error: 'This account has been permanently deleted.' });
+      }
+      if (user.accountStatus === 'deactivated') {
+        user.accountStatus = 'active';
+      }
       user.phoneVerified = true;
       if (firebaseUid && !user.firebaseUid) user.firebaseUid = firebaseUid;
       user.lastIp = getClientIp(req);
@@ -1015,6 +1034,7 @@ router.post('/forgot-password/reset', authLimiter, async (req, res, next) => {
       { new: true }
     );
     if (!user) return res.status(404).json({ error: 'Account not found.' });
+    await LoginSession.updateMany({ userId: user.userId }, { $set: { activeFlag: false } });
 
     return res.json({ ok: true });
   } catch (err) {

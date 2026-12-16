@@ -94,8 +94,8 @@ router.put('/me', requireAuth, async (req, res, next) => {
 
     const countryName = cleanString(req.body.countryName, 60, user.countryName);
     const currencyCode = cleanString(req.body.currencyCode, 10, user.currencyCode);
-    const nextPhoto = sanitizeHttpsMediaUrl(req.body.photoUrl, { allowDataImage: true, maxLen: 2000 });
-    const nextCover = sanitizeHttpsMediaUrl(req.body.coverPhotoUrl, { allowDataImage: true, maxLen: 2000 });
+    const nextPhoto = sanitizeHttpsMediaUrl(req.body.photoUrl, { allowDataImage: false, maxLen: 2000 });
+    const nextCover = sanitizeHttpsMediaUrl(req.body.coverPhotoUrl, { allowDataImage: false, maxLen: 2000 });
 
     if (req.body.photoUrl !== undefined && nextPhoto && user.photoUrl && user.photoUrl !== nextPhoto) {
       destroyCloudinaryMedia(user.photoUrl, 'image').catch(() => {});

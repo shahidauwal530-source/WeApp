@@ -818,4 +818,56 @@ class WeAppApiServiceTest {
         assertEquals(null, WeAppSocketManager.parseSocketIoEventFrame("2"))
         assertEquals(null, WeAppSocketManager.parseSocketIoEventFrame("40{\"sid\":\"abc\"}"))
     }
+
+    @Test
+    fun `security guards enforce wss transport, block local or cleartext hosts, reject unsafe uploads, and omit privilege DTO fields`() {
+        // 1. Cleartext HTTP / localhost / emulator hosts are upgraded or redirected to HTTPS production host
+        val fromHttp = normalizeApiBaseUrl("http://api.weapp.example")
+        assertTrue(fromHttp.startsWith("https://"))
+        assertFalse(normalizeApiBaseUrl("http://10.0.2.2:5000").contains("10.0.2.2"))
+        assertFalse(normalizeApiBaseUrl("http://localhost:5000").contains("localhost"))
+        assertFalse(normalizeApiBaseUrl("http://127.0.0.1:5000").contains("127.0.0.1"))
+
+        // 2. Socket manager always uses wss:// even if passed an http:// URL, and ignores corrupt Socket.IO frames safely
+        assertTrue(WeAppSocketManager.buildSocketWsUrl("http://weapp-ynwd.onrender.com").startsWith("wss://"))
+        assertEquals(null, WeAppSocketManager.parseSocketIoEventFrame("42not-json"))
+        assertEquals(null, WeAppSocketManager.parseSocketIoEventFrame("42[]"))
+        assertEquals(null, WeAppSocketManager.parseSocketIoEventFrame("42[123,{}]"))
+
+        // 3. Upload extension + MIME guard blocks double extensions, SVG scripts, HTML, and cross-type spoofing
+        assertFalse(CloudinaryUploader.isSafeUploadExtensionAndMime("photo.jpg.html", "text/html", isVideo = false))
+        assertFalse(CloudinaryUploader.isSafeUploadExtensionAndMime("vector.svg", "image/svg+xml", isVideo = false))
+        assertFalse(CloudinaryUploader.isSafeUploadExtensionAndMime("app.apk", "application/vnd.android.package-archive", isVideo = false))
+        assertFalse(CloudinaryUploader.isSafeUploadExtensionAndMime("video.mp4", "video/mp4", isVideo = false))
+        assertFalse(CloudinaryUploader.isSafeUploadExtensionAndMime("photo.jpg", "image/jpeg", isVideo = true))
+
+        // 4. Client account DTOs never serialize server-managed fields (coins, emailVerified, plan)
+        val regJson = ApiClient.moshi.adapter(RegisterRequest::class.java).toJson(
+            RegisterRequest(
+                username = "aminu",
+                displayName = "Aminu",
+                email = "aminu@example.com",
+                phone = "+2348012345678",
+                password = "Password123",
+                countryCode = "NG",
+                countryName = "Nigeria",
+                countryFlag = "🇳🇬",
+                state = "Kano",
+                city = "Kano",
+                currencyCode = "NGN",
+                bio = "",
+                dateOfBirth = "",
+                gender = "",
+                photoUrl = "",
+                themeMode = "light",
+                language = "en",
+                passwordLockEnabled = false,
+                deviceName = "Pixel",
+                deviceKey = "dev_1"
+            )
+        )
+        assertFalse(regJson.contains("\"coins\""))
+        assertFalse(regJson.contains("\"emailVerified\""))
+        assertFalse(regJson.contains("\"plan\""))
+    }
 }

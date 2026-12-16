@@ -97,13 +97,12 @@ const UserSchema = new Schema(
   { timestamps: true }
 );
 
-UserSchema.pre('validate', function normalizeSparseUniqueFields(next) {
+UserSchema.pre('validate', function normalizeSparseUniqueFields() {
   for (const field of ['firebaseUid', 'googleId', 'email', 'phone']) {
     if (this[field] === null || this[field] === '') {
       this[field] = undefined;
     }
   }
-  next();
 });
 
 function toMillis(val) {

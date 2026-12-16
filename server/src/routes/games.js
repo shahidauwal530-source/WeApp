@@ -76,6 +76,10 @@ router.post('/challenges/:challengeId/accept', requireAuth, async (req, res, nex
     if (await areUsersBlocked(req.userId, challenge.creatorId)) {
       return res.status(403).json({ error: 'Cannot accept challenge from blocked user.' });
     }
+    const oppDeviceKey = getDeviceKey(req);
+    if (challenge.creatorDeviceKey && oppDeviceKey && challenge.creatorDeviceKey === oppDeviceKey) {
+      return res.status(403).json({ error: 'Challenges cannot be accepted from the same device.' });
+    }
 
     const stake = Number(challenge.stakeCoins || 0);
     if (stake > 0) {

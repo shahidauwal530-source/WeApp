@@ -21,11 +21,15 @@ function maskDestination(raw) {
 async function verifyPaystackPayment(reference, expectedNgn) {
   const secretKey = (process.env.PAYSTACK_SECRET_KEY || '').trim();
   if (!secretKey) {
-    return { verified: true, skippedGatewayCheck: true };
+    return {
+      verified: false,
+      statusCode: 503,
+      error: 'Payment gateway verification is not configured on the server.'
+    };
   }
   const cleanRef = cleanString(reference, 120);
   if (!cleanRef) {
-    return { verified: false, error: 'Payment reference is required.' };
+    return { verified: false, statusCode: 400, error: 'Payment reference is required.' };
   }
   const resp = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(cleanRef)}`, {
     method: 'GET',
@@ -34,13 +38,13 @@ async function verifyPaystackPayment(reference, expectedNgn) {
   });
   const body = await resp.json().catch(() => ({}));
   if (!resp.ok || !body?.status || body?.data?.status !== 'success') {
-    return { verified: false, error: 'Paystack payment verification failed.' };
+    return { verified: false, statusCode: 402, error: 'Paystack payment verification failed.' };
   }
   const paidNgn = Number(body.data.amount || 0) / 100;
   if (paidNgn < expectedNgn) {
-    return { verified: false, error: 'Paid amount is lower than required plan price.' };
+    return { verified: false, statusCode: 402, error: 'Paid amount is lower than required plan price.' };
   }
-  return { verified: true };
+  return { verified: true, cleanRef };
 }
 
 router.get('/transactions', requireAuth, async (req, res, next) => {
@@ -148,10 +152,29 @@ router.post('/upgrade-plan', requireAuth, async (req, res, next) => {
     }
     const priceNgn = plan === 'VIP' ? 3000 : 1500;
     const bonusCoins = plan === 'VIP' ? 1000 : 300;
-    const payment = await verifyPaystackPayment(req.body.paystackReference, priceNgn);
-    if (!payment.verified) {
-      return res.status(402).json({ error: payment.error });
+    const cleanRef = cleanString(req.body.paystackReference, 120);
+    if (!cleanRef) {
+      return res.status(400).json({ error: 'Payment reference is required.' });
     }
+
+    const paystackIdempotencyKey = `paystack_${cleanRef}`;
+    const alreadyUsed = await WalletTransaction.exists({ idempotencyKey: paystackIdempotencyKey });
+    if (alreadyUsed) {
+      return res.status(409).json({ error: 'This payment reference has already been redeemed.' });
+    }
+
+    const payment = await verifyPaystackPayment(cleanRef, priceNgn);
+    if (!payment.verified) {
+      return res.status(payment.statusCode || 402).json({ error: payment.error });
+    }
+
+    await WalletTransaction.create({
+      userId: req.userId,
+      title: `${plan} Plan Bonus`,
+      txType: 'earn',
+      amount: bonusCoins,
+      idempotencyKey: paystackIdempotencyKey
+    });
 
     const updated = await User.findOneAndUpdate(
       { userId: req.userId },
@@ -161,13 +184,6 @@ router.post('/upgrade-plan', requireAuth, async (req, res, next) => {
       },
       { new: true }
     ).lean();
-
-    await WalletTransaction.create({
-      userId: req.userId,
-      title: `${plan} Plan Bonus`,
-      txType: 'earn',
-      amount: bonusCoins
-    });
 
     notifyUser({
       receiverId: req.userId,

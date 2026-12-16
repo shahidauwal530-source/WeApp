@@ -2,8 +2,71 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const Module = require('node:module');
 
 const serverRoot = path.resolve(__dirname, '..');
+
+/**
+ * Loads pure server modules offline even when server/node_modules is not installed
+ * in CI syntax/unit environments, while capturing security audit log calls.
+ */
+function loadBackendSecurityModules() {
+  const auditEvents = [];
+  const originalLoad = Module._load;
+
+  function FakeSchema(def) {
+    this.def = def;
+    this.indexes = [];
+  }
+  FakeSchema.Types = { Mixed: Object };
+  FakeSchema.prototype.index = function index(spec, opts) {
+    this.indexes.push({ spec, opts });
+  };
+  FakeSchema.prototype.pre = function pre() {};
+
+  const fakeModels = {};
+  const mongooseStub = {
+    Schema: FakeSchema,
+    models: fakeModels,
+    model(name) {
+      if (!fakeModels[name]) {
+        fakeModels[name] = {
+          modelName: name,
+          db: { readyState: 1 },
+          async create(doc) {
+            if (name === 'SecurityAuditLog') auditEvents.push(doc);
+            return doc;
+          }
+        };
+      }
+      return fakeModels[name];
+    }
+  };
+
+  Module._load = function patchedLoad(request, parent, isMain) {
+    if (request === 'mongoose') return mongooseStub;
+    if (request === 'cloudinary') {
+      return { v2: { config() {}, uploader: { async destroy() { return { result: 'ok' }; } } } };
+    }
+    return originalLoad.call(this, request, parent, isMain);
+  };
+
+  try {
+    const srcRoot = path.join(serverRoot, 'src');
+    for (const cachedKey of Object.keys(require.cache)) {
+      if (cachedKey.startsWith(srcRoot)) {
+        delete require.cache[cachedKey];
+      }
+    }
+
+    const sanitize = require(path.join(srcRoot, 'middleware/sanitize.js'));
+    const cloudinarySvc = require(path.join(srcRoot, 'services/cloudinaryService.js'));
+    const models = require(path.join(srcRoot, 'models/index.js'));
+    return { sanitize, cloudinarySvc, models, auditEvents };
+  } finally {
+    Module._load = originalLoad;
+  }
+}
 
 test('legacy backend files are wiped and all clean v2 backend files exist', () => {
   const expectedFiles = [
@@ -104,4 +167,231 @@ test('Socket.IO server, Cloudinary uploads, MongoDB config, and Google auth endp
 
   const uploadSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/uploads.js'), 'utf8');
   assert.match(uploadSrc, /uploadBufferToCloudinary/);
+});
+
+test('sanitizeInputs removes NoSQL operator keys, prototype pollution keys, and dotted paths', () => {
+  const { sanitize } = loadBackendSecurityModules();
+  const payload = JSON.parse(
+    '{"username":"aminu","$ne":"","nested":{"$where":"1==1","safe":"ok","a.b":1},"__proto__":{"isAdmin":true},"constructor":{"prototype":{"pwned":true}}}'
+  );
+  const req = {
+    body: payload,
+    query: { '$gt': '0', page: '2', 'user.email': 'x' },
+    params: { id: '123', '$regex': '.*' }
+  };
+
+  let nextCalled = false;
+  sanitize.sanitizeInputs(req, {}, () => {
+    nextCalled = true;
+  });
+
+  assert.equal(nextCalled, true);
+  assert.equal(req.body.username, 'aminu');
+  assert.equal(Object.hasOwn(req.body, '$ne'), false);
+  assert.equal(Object.hasOwn(req.body, '__proto__'), false);
+  assert.equal(Object.hasOwn(req.body, 'constructor'), false);
+  assert.deepEqual(req.body.nested, { safe: 'ok' });
+  assert.deepEqual(req.query, { page: '2' });
+  assert.deepEqual(req.params, { id: '123' });
+});
+
+test('cleanString, hasAttackSignature, and rejectSuspiciousPayload block XSS, SQLi, and coin tampering', async () => {
+  const { sanitize, auditEvents } = loadBackendSecurityModules();
+
+  assert.equal(sanitize.hasAttackSignature('<script>alert(1)</script>'), true);
+  assert.equal(sanitize.hasAttackSignature('<img src=x onerror=alert(1)>'), true);
+  assert.equal(sanitize.hasAttackSignature('javascript:alert(document.cookie)'), true);
+  assert.equal(sanitize.hasAttackSignature("admin' OR '1'='1"), true);
+  assert.equal(sanitize.hasAttackSignature('UNION SELECT password FROM users'), true);
+  assert.equal(sanitize.hasAttackSignature('Hello Kano friends!'), false);
+
+  const cleaned = sanitize.cleanString('<b>Hi</b> <script>evil()</script> onload=bad()', 100);
+  assert.equal(cleaned.includes('<b>'), false);
+  assert.equal(cleaned.includes('<script>'), false);
+  assert.equal(cleaned.includes('onload='), false);
+  assert.equal(cleaned.startsWith('Hi'), true);
+
+  const makeMockRes = () => {
+    const out = { statusCode: 200, jsonBody: null };
+    out.status = (code) => {
+      out.statusCode = code;
+      return out;
+    };
+    out.json = (body) => {
+      out.jsonBody = body;
+      return out;
+    };
+    return out;
+  };
+
+  const tamperRes = makeMockRes();
+  const tamperBlocked = await sanitize.rejectSuspiciousPayload(
+    {
+      userId: 'u_attacker',
+      headers: { 'x-device-key': 'dev_x' },
+      ip: '203.0.113.9',
+      body: { content: 'Normal post', addCoins: 5000 }
+    },
+    tamperRes,
+    { fields: ['content'], routeName: 'create_post' }
+  );
+  assert.equal(tamperBlocked, true);
+  assert.equal(tamperRes.statusCode, 400);
+  assert.match(tamperRes.jsonBody.error, /server-managed/i);
+  assert.equal(auditEvents.some((e) => e.action === 'CLIENT_TAMPERING_REJECTED'), true);
+
+  const xssRes = makeMockRes();
+  const xssBlocked = await sanitize.rejectSuspiciousPayload(
+    {
+      userId: 'u_attacker',
+      headers: {},
+      ip: '203.0.113.9',
+      body: { content: '<img src=x onerror=alert(1)>' }
+    },
+    xssRes,
+    { fields: ['content'], routeName: 'create_post' }
+  );
+  assert.equal(xssBlocked, true);
+  assert.equal(xssRes.statusCode, 400);
+  assert.equal(auditEvents.some((e) => e.action === 'XSS_OR_INJECTION_BLOCKED'), true);
+});
+
+test('upload magic-byte validation, extension allowlist, size limits, and HTTPS URL checks enforce strict policy', () => {
+  const { sanitize, cloudinarySvc } = loadBackendSecurityModules();
+
+  const validJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  const validPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+  const validWebp = Buffer.concat([Buffer.from('RIFF'), Buffer.from([0, 0, 0, 0]), Buffer.from('WEBP')]);
+  const validMp4 = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from('ftypmp42'), Buffer.from([0, 0, 0, 0])]);
+  const htmlSpoof = Buffer.from('<html><script>alert(1)</script></html>');
+
+  const okJpg = cloudinarySvc.validateMediaUploadBuffer({
+    fileName: '../../evil_name.jpg',
+    mimeType: 'image/jpeg',
+    buffer: validJpeg
+  });
+  assert.equal(okJpg.ok, true);
+  assert.match(okJpg.randomFileName, /^weapp_[0-9a-f-]{36}\.jpg$/);
+
+  assert.equal(
+    cloudinarySvc.validateMediaUploadBuffer({ fileName: 'avatar.png', mimeType: 'image/png', buffer: validPng }).ok,
+    true
+  );
+  assert.equal(
+    cloudinarySvc.validateMediaUploadBuffer({ fileName: 'pic.webp', mimeType: 'image/webp', buffer: validWebp }).ok,
+    true
+  );
+  assert.equal(
+    cloudinarySvc.validateMediaUploadBuffer({ fileName: 'reel.mp4', mimeType: 'video/mp4', buffer: validMp4 }).ok,
+    true
+  );
+
+  // Reject dangerous extensions & spoofed magic bytes & MIME mismatches & oversized images
+  assert.equal(
+    cloudinarySvc.validateMediaUploadBuffer({ fileName: 'payload.exe', mimeType: 'image/jpeg', buffer: validJpeg }).ok,
+    false
+  );
+  assert.equal(
+    cloudinarySvc.validateMediaUploadBuffer({ fileName: 'xss.svg', mimeType: 'image/svg+xml', buffer: validPng }).ok,
+    false
+  );
+  assert.equal(
+    cloudinarySvc.validateMediaUploadBuffer({ fileName: 'fake.jpg', mimeType: 'image/jpeg', buffer: htmlSpoof }).ok,
+    false
+  );
+  assert.equal(
+    cloudinarySvc.validateMediaUploadBuffer({ fileName: 'mismatch.png', mimeType: 'image/png', buffer: validJpeg }).ok,
+    false
+  );
+  const oversizedJpeg = Buffer.alloc(5 * 1024 * 1024 + 10);
+  validJpeg.copy(oversizedJpeg);
+  assert.equal(
+    cloudinarySvc.validateMediaUploadBuffer({ fileName: 'huge.jpg', mimeType: 'image/jpeg', buffer: oversizedJpeg }).ok,
+    false
+  );
+
+  assert.equal(sanitize.sanitizeHttpsMediaUrl('http://insecure.example/a.jpg'), '');
+  assert.equal(sanitize.sanitizeHttpsMediaUrl('javascript:alert(1)'), '');
+  assert.equal(sanitize.sanitizeHttpsMediaUrl('https://evil.example/xss.svg'), '');
+  assert.equal(sanitize.sanitizeHttpsMediaUrl('https://evil.example/shell.html'), '');
+  assert.equal(
+    sanitize.sanitizeHttpsMediaUrl('https://res.cloudinary.com/demo/image/upload/v1/a.webp'),
+    'https://res.cloudinary.com/demo/image/upload/v1/a.webp'
+  );
+});
+
+test('public serializers strip PII and internal IP/device metadata', () => {
+  const { models } = loadBackendSecurityModules();
+  const publicUser = models.toPublicUser({
+    userId: 'u_1',
+    username: 'aminu',
+    displayName: 'Aminu',
+    email: 'secret@example.com',
+    phone: '+2348000000000',
+    coins: 9999,
+    passwordHash: '$2a$12$hash',
+    twoFactorEnabled: true,
+    blockedUsers: ['u_bad'],
+    registrationIp: '203.0.113.1',
+    lastIp: '203.0.113.2',
+    lastDeviceKey: 'dev_secret'
+  });
+
+  for (const sensitive of [
+    'email',
+    'phone',
+    'coins',
+    'passwordHash',
+    'twoFactorEnabled',
+    'blockedUsers',
+    'registrationIp',
+    'lastIp',
+    'lastDeviceKey'
+  ]) {
+    assert.equal(Object.hasOwn(publicUser, sensitive), false, `Leaked ${sensitive} in toPublicUser`);
+  }
+
+  const serializedChallenge = models.serializeEntity({
+    _id: 'ch_1',
+    gameName: 'Ludo',
+    creatorId: 'u_1',
+    creatorIp: '198.51.100.1',
+    creatorDeviceKey: 'dev_1',
+    opponentIp: '198.51.100.2',
+    opponentDeviceKey: 'dev_2',
+    completionIdempotencyKey: 'cmp_1'
+  });
+  for (const hidden of [
+    '_id',
+    'creatorIp',
+    'creatorDeviceKey',
+    'opponentIp',
+    'opponentDeviceKey',
+    'completionIdempotencyKey'
+  ]) {
+    assert.equal(Object.hasOwn(serializedChallenge, hidden), false, `Leaked ${hidden} in serializeEntity`);
+  }
+});
+
+test('critical security regression guards remain enforced across auth, wallet, games, live, and users routes', () => {
+  const authSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/auth.js'), 'utf8');
+  assert.match(authSrc, /if \(!audOk && !azpOk\)/);
+  assert.match(authSrc, /Google account email must be verified/);
+  assert.match(authSrc, /tokenPhone && tokenPhone === phone/);
+  assert.match(authSrc, /LoginSession\.updateMany\(\{ userId: user\.userId \}, \{ \$set: \{ activeFlag: false \} \}\)/);
+
+  const walletSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/wallet.js'), 'utf8');
+  assert.equal(/skippedGatewayCheck/.test(walletSrc), false, 'Paystack bypass flag must not exist');
+  assert.match(walletSrc, /Payment gateway verification is not configured on the server/);
+  assert.match(walletSrc, /paystack_\$\{cleanRef\}/);
+
+  const gamesSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/games.js'), 'utf8');
+  assert.match(gamesSrc, /challenge\.creatorDeviceKey && oppDeviceKey && challenge\.creatorDeviceKey === oppDeviceKey/);
+
+  const liveSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/live.js'), 'utf8');
+  assert.match(liveSrc, /areUsersBlocked\(req\.userId, room\.hostId\)/);
+
+  const usersSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/users.js'), 'utf8');
+  assert.match(usersSrc, /sanitizeHttpsMediaUrl\(req\.body\.photoUrl, \{ allowDataImage: false/);
+  assert.match(usersSrc, /sanitizeHttpsMediaUrl\(req\.body\.coverPhotoUrl, \{ allowDataImage: false/);
 });

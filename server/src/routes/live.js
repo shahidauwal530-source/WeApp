@@ -52,6 +52,9 @@ router.post('/:roomId/viewer', requireAuth, async (req, res, next) => {
     if (!delta) return res.json({ ok: true });
     const room = await LiveRoom.findById(roomId);
     if (!room) return res.status(404).json({ error: 'Live room not found.' });
+    if (await areUsersBlocked(req.userId, room.hostId)) {
+      return res.status(403).json({ error: 'Action blocked by safety settings.' });
+    }
     room.viewerCount = Math.max(0, Number(room.viewerCount || 0) + delta);
     await room.save();
     return res.json({ ok: true });
