@@ -135,7 +135,33 @@ interface WeAppApiService {
     @POST("api/friends/requests/{requestId}/reject")
     suspend fun rejectFriendRequest(@Path("requestId") requestId: String): OkResponse
 
-    // --- Feed & Stories ---
+    @POST("api/friends/add")
+    suspend fun addFriend(@Body body: SendFriendRequestBody): FriendQuickActionResponse
+
+    @POST("api/friends/unfriend")
+    suspend fun unfriendUser(@Body body: SendFriendRequestBody): FriendQuickActionResponse
+
+    @GET("api/users/{userId}/profile")
+    suspend fun getUserProfile(@Path("userId") userId: String): FriendProfileResponse
+
+    @GET("api/users/{userId}/friends")
+    suspend fun getUserFriends(@Path("userId") userId: String): UserFriendsListResponse
+
+    // --- WhatsApp Status (24h Auto-Expire) ---
+
+    @GET("api/status/feed")
+    suspend fun getStatusFeed(): StatusFeedResponse
+
+    @POST("api/status")
+    suspend fun createStatus(@Body body: CreateStatusRequest): StatusSingleResponse
+
+    @POST("api/status/{id}/view")
+    suspend fun markStatusViewed(@Path("id") statusId: String): StatusSingleResponse
+
+    @DELETE("api/status/{id}")
+    suspend fun deleteStatus(@Path("id") statusId: String): OkResponse
+
+    // --- Feed & Legacy Stories ---
 
     @GET("api/feed/stories")
     suspend fun getStories(): StoriesResponse
@@ -342,8 +368,43 @@ interface WeAppApiService {
     @POST("api/wallet/upgrade-plan")
     suspend fun upgradePlan(@Body body: UpgradePlanRequest): UserResponse
 
+    @POST("api/payments/initialize")
+    suspend fun initializePaystackPayment(@Body body: PaystackInitRequest): PaystackInitResponse
+
+    @GET("api/payments/verify/{reference}")
+    suspend fun verifyPaystackPayment(@Path("reference") reference: String): PaystackVerifyResponse
+
     @POST("api/wallet/withdraw")
     suspend fun withdrawCoins(@Body body: WithdrawRequest): WithdrawResponse
+
+    // --- Sounds & Audius ---
+
+    @GET("api/sounds/trending")
+    suspend fun getTrendingSounds(): SoundsResponse
+
+    @GET("api/sounds/search")
+    suspend fun searchSounds(@Query("q") query: String): SoundsResponse
+
+    @GET("api/sounds/for-you")
+    suspend fun getForYouSounds(): SoundsResponse
+
+    @GET("api/sounds/saved")
+    suspend fun getSavedSounds(): SoundsResponse
+
+    @POST("api/sounds/upload")
+    suspend fun uploadCustomSound(@Body body: UploadSoundRequest): SoundActionResponse
+
+    @POST("api/sounds/{id}/use")
+    suspend fun useSound(
+        @Path("id") soundId: String,
+        @Body body: SoundActionRequest
+    ): SoundActionResponse
+
+    @POST("api/sounds/{id}/save")
+    suspend fun toggleSaveSound(
+        @Path("id") soundId: String,
+        @Body body: SoundActionRequest
+    ): SoundActionResponse
 
     // --- Safety & Notifications ---
 

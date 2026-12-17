@@ -47,6 +47,7 @@ fun SearchScreen(
     onSetSafety: (targetUserId: String, targetName: String, listType: String) -> Unit,
     onRemoveSafety: (targetUserId: String, targetName: String) -> Unit = { _, _ -> },
     onReportUser: (targetUserId: String, reason: String, details: String) -> Unit,
+    onOpenUserProfile: (String) -> Unit = {},
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -170,10 +171,14 @@ fun SearchScreen(
                         items(results, key = { it.userId }) { person ->
                             val isSelf = person.userId == currentUser.userId
                             val isFollowing = person.userId in followingIds
+                            val isBlocked = person.userId in blockedIds
                             Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { inspectedUser = person },
+                                    .clickable {
+                                        if (isBlocked) inspectedUser = person
+                                        else onOpenUserProfile(person.userId)
+                                    },
                                 shape = RoundedCornerShape(18.dp),
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)

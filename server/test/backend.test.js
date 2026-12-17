@@ -91,12 +91,16 @@ test('legacy backend files are wiped and all clean v2 backend files exist', () =
     'src/services/emailService.js',
     'src/services/notificationService.js',
     'src/utils/blocks.js',
+    'src/utils/moderation.js',
     'src/utils/securityAudit.js',
     'src/routes/health.js',
     'src/routes/auth.js',
     'src/routes/users.js',
     'src/routes/friends.js',
     'src/routes/feed.js',
+    'src/routes/status.js',
+    'src/routes/sounds.js',
+    'src/routes/payments.js',
     'src/routes/videos.js',
     'src/routes/chats.js',
     'src/routes/games.js',
@@ -399,4 +403,37 @@ test('critical security regression guards remain enforced across auth, wallet, g
 
   assert.match(authSrc, /purpose === '2fa_login' && !email && challengeToken/);
   assert.match(authSrc, /verifyChallengeToken\(challengeToken, '2fa_login'\)/);
+
+  const indexSrc = fs.readFileSync(path.join(serverRoot, 'src/index.js'), 'utf8');
+  assert.match(indexSrc, /req\.rawBody = buf/);
+  assert.match(indexSrc, /app\.use\('\/api\/status', statusRoutes\)/);
+  assert.match(indexSrc, /app\.use\('\/api\/payments', paymentRoutes\)/);
+  assert.match(indexSrc, /app\.use\('\/api\/sounds', soundRoutes\)/);
+
+  const paymentsSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/payments.js'), 'utf8');
+  assert.match(paymentsSrc, /x-paystack-signature/);
+  assert.match(paymentsSrc, /createHmac\('sha512'/);
+  assert.match(paymentsSrc, /router\.post\('\/initialize'/);
+  assert.match(paymentsSrc, /router\.post\('\/webhook'/);
+});
+
+test('Hausa+English bad-word filter, post privacy normalization, and MP3 audio validation work cleanly', () => {
+  const { cloudinarySvc } = loadBackendSecurityModules();
+  const moderation = require(path.join(serverRoot, 'src/utils/moderation.js'));
+
+  assert.equal(moderation.detectBadLanguage('Barka da safiya yan uwa').flagged, false);
+  assert.equal(moderation.detectBadLanguage('Kai shege ne').flagged, true);
+  assert.equal(moderation.detectBadLanguage('what the fuck').flagged, true);
+  assert.equal(moderation.normalizePostPrivacy('Friends Only'), 'Friends Only');
+  assert.equal(moderation.normalizePostPrivacy('Only Me'), 'Only Me');
+  assert.equal(moderation.normalizePostPrivacy('AnythingElse'), 'Public');
+
+  const validMp3 = Buffer.concat([Buffer.from('ID3'), Buffer.from([3, 0, 0, 0, 0, 0, 0, 0, 0])]);
+  const mp3Res = cloudinarySvc.validateMediaUploadBuffer({
+    fileName: 'voice_note.mp3',
+    mimeType: 'audio/mpeg',
+    buffer: validMp3
+  });
+  assert.equal(mp3Res.ok, true);
+  assert.equal(mp3Res.resourceType, 'video');
 });

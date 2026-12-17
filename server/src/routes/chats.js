@@ -3,7 +3,7 @@ const express = require('express');
 const { User, ChatThread, ChatMessage, serializeEntity } = require('../models');
 const { requireAuth } = require('../middleware/auth');
 const { chatMessageRateLimiter } = require('../middleware/rateLimiters');
-const { cleanString, cleanBoolean, rejectSuspiciousPayload } = require('../middleware/sanitize');
+const { cleanString, cleanInt, cleanBoolean, sanitizeHttpsMediaUrl, rejectSuspiciousPayload } = require('../middleware/sanitize');
 const { getBlockedUserIdsFor, areUsersBlocked } = require('../utils/blocks');
 const { emitToChat } = require('../realtime/socketServer');
 const { notifyUsers } = require('../services/notificationService');
@@ -141,6 +141,8 @@ router.get('/:chatId/messages', requireAuth, async (req, res, next) => {
       serializeEntity(m, (base, raw) => {
         if (raw.deletedForEveryone) {
           base.text = 'This message was deleted';
+          base.mediaUrl = '';
+          base.messageType = 'text';
         }
       })
     );
@@ -162,7 +164,31 @@ router.post('/:chatId/messages', requireAuth, chatMessageRateLimiter, async (req
     }
 
     const chatId = cleanString(req.params.chatId, 140);
-    const text = cleanString(req.body.text, 1000);
+    const messageType = ['text', 'audio', 'image', 'video'].includes(req.body.messageType)
+      ? req.body.messageType
+      : 'text';
+    const mediaUrl =
+      messageType === 'text'
+        ? ''
+        : sanitizeHttpsMediaUrl(req.body.mediaUrl, { allowDataImage: false, maxLen: 2000 });
+    const rawText = cleanString(req.body.text, 1000);
+    const audioDurationSec = cleanInt(req.body.audioDurationSec, 0, 600, 0);
+    const waveform = Array.isArray(req.body.waveform)
+      ? req.body.waveform.slice(0, 48).map((v) => cleanInt(v, 5, 100, 35))
+      : [];
+
+    if (messageType !== 'text' && !mediaUrl) {
+      return res.status(400).json({ error: 'Valid HTTPS Cloudinary URL is required for media or voice messages.' });
+    }
+    const text =
+      rawText ||
+      (messageType === 'audio'
+        ? '🎤 Voice message'
+        : messageType === 'image'
+          ? '📷 Photo'
+          : messageType === 'video'
+            ? '🎬 Video'
+            : '');
     if (!text) return res.status(400).json({ error: 'Message text cannot be empty.' });
 
     const thread = await ChatThread.findOne({ chatId, participantIds: req.userId });
@@ -181,6 +207,10 @@ router.post('/:chatId/messages', requireAuth, chatMessageRateLimiter, async (req
       senderId: req.userId,
       senderName: req.user.displayName,
       text,
+      messageType,
+      mediaUrl,
+      audioDurationSec,
+      waveform,
       replyToMessageId: cleanString(req.body.replyToMessageId, 64, ''),
       replyToSenderName: cleanString(req.body.replyToSenderName, 60, ''),
       replyToText: cleanString(req.body.replyToText, 300, '')

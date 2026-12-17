@@ -1,6 +1,7 @@
 const express = require('express');
 const {
   User,
+  Post,
   SafetyListEntry,
   ContentReport,
   UserNotification,
@@ -106,6 +107,24 @@ router.post('/reports', requireAuth, async (req, res, next) => {
       reason,
       details
     });
+
+    if (targetType === 'post') {
+      const updatedPost = await Post.findOneAndUpdate(
+        { _id: targetId, reportedBy: { $ne: req.userId } },
+        {
+          $addToSet: { reportedBy: req.userId },
+          $inc: { reportCount: 1 }
+        },
+        { new: true }
+      );
+      if (updatedPost && Number(updatedPost.reportCount || 0) >= 3) {
+        updatedPost.moderationStatus = 'hidden_reports';
+        updatedPost.visibility = 'hidden';
+        updatedPost.moderationReason = 'Auto-hidden after 3+ user reports';
+        await updatedPost.save();
+      }
+    }
+
     return res.status(201).json({ ok: true });
   } catch (err) {
     return next(err);

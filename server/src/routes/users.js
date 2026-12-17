@@ -12,6 +12,8 @@ const {
   SafetyListEntry,
   WalletTransaction,
   VerificationCode,
+  FriendRequest,
+  Friendship,
   toPrivateUser,
   toPublicUser,
   serializeEntity
@@ -19,6 +21,7 @@ const {
 const { requireAuth, verifyChallengeToken, signAuthToken } = require('../middleware/auth');
 const { cleanString, cleanBoolean, sanitizeHttpsMediaUrl, rejectSuspiciousPayload } = require('../middleware/sanitize');
 const { getBlockedUserIdsFor, areUsersBlocked } = require('../utils/blocks');
+const { normalizePostPrivacy } = require('../utils/moderation');
 const { destroyCloudinaryMedia } = require('../config/cloudinary');
 const { notifyUser } = require('../services/notificationService');
 
@@ -521,6 +524,142 @@ router.delete('/:targetId/follow', requireAuth, async (req, res, next) => {
       ]);
     }
     return res.json({ ok: true });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get('/:userId/profile', requireAuth, async (req, res, next) => {
+  try {
+    const rawTarget = cleanString(req.params.userId, 80);
+    if (!rawTarget) return res.status(400).json({ error: 'User ID is required.' });
+
+    const targetUser = await User.findOne({
+      $or: [{ userId: rawTarget }, { firebaseUid: rawTarget }],
+      accountStatus: { $nin: ['deleted', 'deactivated'] }
+    }).lean();
+
+    if (!targetUser) return res.status(404).json({ error: 'User not found.' });
+    const targetId = targetUser.userId;
+
+    if (targetId !== req.userId && (await areUsersBlocked(req.userId, targetId))) {
+      return res.status(403).json({ error: 'Profile unavailable due to privacy or block settings.' });
+    }
+
+    const pairKey = [req.userId, targetId].sort().join('::');
+    const [friendshipDoc, outgoingReq, incomingReq, targetFriendships, rawPosts] = await Promise.all([
+      targetId === req.userId ? Promise.resolve(null) : Friendship.findOne({ pairKey }).lean(),
+      targetId === req.userId ? Promise.resolve(null) : FriendRequest.findOne({ senderId: req.userId, receiverId: targetId, status: 'pending' }).lean(),
+      targetId === req.userId ? Promise.resolve(null) : FriendRequest.findOne({ senderId: targetId, receiverId: req.userId, status: 'pending' }).lean(),
+      Friendship.find({ userIds: targetId }).limit(500).lean(),
+      Post.find({
+        authorId: targetId,
+        visibility: 'public',
+        moderationStatus: { $in: ['active', undefined, null] }
+      })
+        .sort({ createdAt: -1 })
+        .limit(60)
+        .lean()
+    ]);
+
+    const friendIdList = [];
+    for (const fs of targetFriendships) {
+      for (const id of fs.userIds || []) {
+        if (id && id !== targetId) friendIdList.push(id);
+      }
+    }
+    const uniqueFriendIds = Array.from(new Set(friendIdList));
+    const previewUsers = uniqueFriendIds.length > 0
+      ? await User.find({ userId: { $in: uniqueFriendIds.slice(0, 3) }, accountStatus: { $nin: ['deleted', 'deactivated'] } })
+          .select('userId username displayName photoUrl photoURL city')
+          .lean()
+      : [];
+
+    const isSelf = targetId === req.userId;
+    const isFriend = Boolean(friendshipDoc);
+    const canSeeFriendsOnlyPosts = isSelf || isFriend;
+
+    let friendshipStatus = 'none';
+    if (isSelf) friendshipStatus = 'self';
+    else if (isFriend) friendshipStatus = 'friends';
+    else if (outgoingReq) friendshipStatus = 'pending_sent';
+    else if (incomingReq) friendshipStatus = 'pending_received';
+
+    let hiddenFriendsOnlyCount = 0;
+    const visiblePosts = [];
+    for (const p of rawPosts) {
+      const privacy = normalizePostPrivacy(p.privacy || p.postPrivacy || 'Public');
+      if (privacy === 'Only Me' && !isSelf) continue;
+      if (privacy === 'Friends Only' && !canSeeFriendsOnlyPosts) {
+        hiddenFriendsOnlyCount += 1;
+        continue;
+      }
+      visiblePosts.push(
+        serializeEntity(p, (base, raw) => {
+          base.content = raw.content || raw.text || '';
+          base.mediaUrl = raw.mediaUrl || (Array.isArray(raw.images) && raw.images[0]) || '';
+          base.mediaType = raw.mediaType || (base.mediaUrl ? 'image' : 'none');
+          base.postPrivacy = privacy;
+          base.privacy = privacy;
+        })
+      );
+    }
+
+    const photos = [];
+    for (const vp of visiblePosts) {
+      if (vp.mediaType === 'image' && vp.mediaUrl) {
+        photos.push(vp.mediaUrl);
+      }
+    }
+
+    return res.json({
+      user: toPublicUser(targetUser),
+      friendsCount: uniqueFriendIds.length,
+      previewFriends: previewUsers.map(toPublicUser),
+      friendshipStatus,
+      pendingRequestId: incomingReq ? String(incomingReq._id) : '',
+      canSeeFriendsOnlyPosts,
+      hiddenFriendsOnlyCount,
+      posts: visiblePosts,
+      photos
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get('/:userId/friends', requireAuth, async (req, res, next) => {
+  try {
+    const rawTarget = cleanString(req.params.userId, 80);
+    const targetUser = await User.findOne({
+      $or: [{ userId: rawTarget }, { firebaseUid: rawTarget }],
+      accountStatus: { $nin: ['deleted', 'deactivated'] }
+    }).select('userId').lean();
+
+    if (!targetUser) return res.status(404).json({ error: 'User not found.' });
+    const targetId = targetUser.userId;
+
+    if (targetId !== req.userId && (await areUsersBlocked(req.userId, targetId))) {
+      return res.status(403).json({ error: 'Friends list unavailable.' });
+    }
+
+    const friendships = await Friendship.find({ userIds: targetId }).limit(500).lean();
+    const blocked = await getBlockedUserIdsFor(req.userId);
+    const friendIds = Array.from(
+      new Set(
+        friendships
+          .flatMap((fs) => fs.userIds || [])
+          .filter((id) => id && id !== targetId && !blocked.has(id))
+      )
+    );
+
+    const docs = friendIds.length > 0
+      ? await User.find({ userId: { $in: friendIds }, accountStatus: { $nin: ['deleted', 'deactivated'] } })
+          .limit(200)
+          .lean()
+      : [];
+
+    return res.json({ friends: docs.map(toPublicUser) });
   } catch (err) {
     return next(err);
   }

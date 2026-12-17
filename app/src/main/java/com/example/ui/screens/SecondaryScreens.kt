@@ -17,6 +17,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.*
 import com.example.localization.AppStrings
 import com.example.ui.MainViewModel
@@ -716,11 +719,23 @@ fun SubscriptionScreen(
     countryCode: String,
     strings: AppStrings,
     loadingActions: Set<String> = emptySet(),
-    onSelectPlan: (SubscriptionPlan, paystackReference: String) -> Unit,
+    onSelectFreePlan: () -> Unit,
+    onStartPaystackCheckout: (SubscriptionPlan) -> Unit,
+    onCheckPendingPayment: () -> Unit = {},
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
-    var pendingPaidPlan by remember { mutableStateOf<SubscriptionPlan?>(null) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                onCheckPendingPayment()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val userCountry = remember(countryCode) { GlobalCountries.byCode(countryCode) }
     val perks = mapOf(
         SubscriptionPlan.FREE to listOf("Social feed, Reels & Chat", "Gaming Arena access", "Earn WeCoins daily"),
@@ -741,8 +756,41 @@ fun SubscriptionScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            if (!currentPlanCode.equals("FREE", ignoreCase = true)) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = WePurple.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, WePurple)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.Filled.Verified, contentDescription = "PRO Active", tint = WePurple)
+                            Column {
+                                Text(
+                                    text = "PRO Active (${currentPlanCode.uppercase()})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = WePurple,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Your creator perks and bonus WeCoins are unlocked.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             items(SubscriptionPlan.entries) { plan ->
-                val isActive = currentPlanCode == plan.code
+                val isActive = currentPlanCode.equals(plan.code, ignoreCase = true)
                 val accent = when (plan) {
                     SubscriptionPlan.VIP -> WeGold
                     SubscriptionPlan.PRO -> WePurpleLight
@@ -778,19 +826,20 @@ fun SubscriptionScreen(
                         }
                         if (isActive) {
                             OutlinedButton(onClick = {}, enabled = false, modifier = Modifier.fillMaxWidth()) {
-                                Text(strings.activeLabel)
+                                Text(if (plan == SubscriptionPlan.FREE) strings.activeLabel else "PRO Active")
                             }
                         } else {
+                            val isBusy = "upgrade_${plan.code}" in loadingActions || "paystack_init_${plan.code}" in loadingActions
                             WeAppGradientButton(
-                                text = strings.upgradeBtn,
-                                isLoading = "upgrade_${plan.code}" in loadingActions,
+                                text = if (plan == SubscriptionPlan.FREE) "Switch to FREE" else "Select Plan",
+                                isLoading = isBusy,
                                 modifier = Modifier.fillMaxWidth(),
                                 testTag = "select_plan_${plan.code}",
                                 onClick = {
                                     if (plan == SubscriptionPlan.FREE) {
-                                        onSelectPlan(plan, "")
+                                        onSelectFreePlan()
                                     } else {
-                                        pendingPaidPlan = plan
+                                        onStartPaystackCheckout(plan)
                                     }
                                 }
                             )
@@ -799,55 +848,5 @@ fun SubscriptionScreen(
                 }
             }
         }
-    }
-
-    pendingPaidPlan?.let { targetPlan ->
-        var referenceInput by remember { mutableStateOf("") }
-        var refError by remember { mutableStateOf<String?>(null) }
-        AlertDialog(
-            onDismissRequest = { pendingPaidPlan = null },
-            title = { Text("Verify ${targetPlan.code} Payment") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "Enter your Paystack payment reference so the server can verify your ${targetPlan.code} upgrade before crediting +${targetPlan.bonusCoins} WeCoins.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    OutlinedTextField(
-                        value = referenceInput,
-                        onValueChange = {
-                            referenceInput = it.take(120)
-                            refError = null
-                        },
-                        label = { Text("Paystack Reference") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (refError != null) {
-                        Text(refError ?: "", style = MaterialTheme.typography.bodySmall, color = WeRose)
-                    }
-                }
-            },
-            confirmButton = {
-                WeAppButton(
-                    onClick = {
-                        val ref = referenceInput.trim()
-                        if (ref.isEmpty()) {
-                            refError = "Paystack payment reference is required."
-                            return@WeAppButton
-                        }
-                        pendingPaidPlan = null
-                        onSelectPlan(targetPlan, ref)
-                    }
-                ) {
-                    Text("Verify & Upgrade")
-                }
-            },
-            dismissButton = {
-                WeAppTextButton(onClick = { pendingPaidPlan = null }) {
-                    Text("Cancel")
-                }
-            }
-        )
     }
 }

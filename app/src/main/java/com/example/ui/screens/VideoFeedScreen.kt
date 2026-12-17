@@ -98,9 +98,14 @@ fun VideoFeedScreen(
     likedCommentIds: Set<String> = emptySet(),
     strings: AppStrings,
     loadingActions: Set<String> = emptySet(),
-    cloudinaryCloudName: String = "",
-    cloudinaryUploadPreset: String = "",
-    onSaveCloudinaryConfig: (cloudName: String, uploadPreset: String) -> Unit = { _, _ -> },
+    onOpenUserProfile: (String) -> Unit = {},
+    onFetchTrendingSounds: suspend () -> Result<List<SoundTrack>> = { Result.success(emptyList()) },
+    onSearchSounds: suspend (String) -> Result<List<SoundTrack>> = { Result.success(emptyList()) },
+    onFetchForYouSounds: suspend () -> Result<List<SoundTrack>> = { Result.success(emptyList()) },
+    onFetchSavedSounds: suspend () -> Result<List<SoundTrack>> = { Result.success(emptyList()) },
+    onUseSound: suspend (SoundTrack) -> Result<SoundTrack?> = { Result.success(it) },
+    onToggleSaveSound: suspend (SoundTrack) -> Result<SoundTrack?> = { Result.success(it) },
+    onUploadCustomSound: suspend (title: String, artist: String, genre: String, streamUrl: String) -> Result<SoundTrack?> = { _, _, _, _ -> Result.success(null) },
     onCreateVideo: (
         title: String,
         caption: String,
@@ -157,7 +162,7 @@ fun VideoFeedScreen(
                 Lifecycle.Event.ON_RESUME -> isLifecycleResumed = true
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
                     isLifecycleResumed = false
-                    feedMusicPlayer.sync(null, shouldPlay = false)
+                    feedMusicPlayer.syncTrack(null, null, shouldPlay = false)
                 }
                 else -> Unit
             }
@@ -201,7 +206,7 @@ fun VideoFeedScreen(
                 val videos = videosState.data.filter { it.authorId !in blockedOrMutedIds }
                 if (videos.isEmpty()) {
                     LaunchedEffect(Unit) {
-                        feedMusicPlayer.sync(null, shouldPlay = false)
+                        feedMusicPlayer.syncTrack(null, null, shouldPlay = false)
                     }
                     Box(
                         modifier = Modifier
@@ -245,9 +250,10 @@ fun VideoFeedScreen(
                         mutableStateOf(emptySet<String>())
                     }
 
-                    LaunchedEffect(activeReel?.id, activeTrack?.rawResId, activeIsPlaying, isFeedMuted) {
-                        feedMusicPlayer.sync(
+                    LaunchedEffect(activeReel?.id, activeTrack?.rawResId, activeTrack?.streamUrl, activeIsPlaying, isFeedMuted) {
+                        feedMusicPlayer.syncTrack(
                             rawResId = activeTrack?.rawResId,
+                            streamUrl = activeTrack?.streamUrl,
                             shouldPlay = activeIsPlaying,
                             muted = isFeedMuted
                         )
@@ -566,19 +572,27 @@ fun VideoFeedScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    WeAppAvatar(
-                                        name = reel.authorName,
-                                        size = 30.dp,
-                                        photoUrl = reel.authorPhotoUrl
-                                    )
-                                    Text(
-                                        text = "@${reel.authorName}",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier
+                                            .weight(1f, fill = false)
+                                            .clickable { onOpenUserProfile(reel.authorId) }
+                                    ) {
+                                        WeAppAvatar(
+                                            name = reel.authorName,
+                                            size = 30.dp,
+                                            photoUrl = reel.authorPhotoUrl
+                                        )
+                                        Text(
+                                            text = "@${reel.authorName}",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                     if (reel.authorId != currentUser.userId) {
                                         WeAppOutlinedButton(
                                             onClick = { onToggleFollow(reel.authorId, reel.authorName) },
@@ -733,6 +747,13 @@ fun VideoFeedScreen(
                         ReelCameraStudioScreen(
                             reelMode = step.reelMode,
                             sourceReel = step.sourceReel,
+                            onFetchTrendingSounds = onFetchTrendingSounds,
+                            onSearchSounds = onSearchSounds,
+                            onFetchForYouSounds = onFetchForYouSounds,
+                            onFetchSavedSounds = onFetchSavedSounds,
+                            onUseSound = onUseSound,
+                            onToggleSaveSound = onToggleSaveSound,
+                            onUploadCustomSound = onUploadCustomSound,
                             onClose = { studioStep = null },
                             onVideoReady = { uri, filter, music, _ ->
                                 studioStep = ReelStudioStep.Editor(
@@ -753,11 +774,15 @@ fun VideoFeedScreen(
                             sourceReel = step.sourceReel,
                             initialFilter = step.filter,
                             initialMusic = step.music,
-                            cloudinaryCloudName = cloudinaryCloudName,
-                            cloudinaryUploadPreset = cloudinaryUploadPreset,
                             dataSaver = dataSaver,
                             batterySaver = batterySaver,
-                            onSaveCloudinaryConfig = onSaveCloudinaryConfig,
+                            onFetchTrendingSounds = onFetchTrendingSounds,
+                            onSearchSounds = onSearchSounds,
+                            onFetchForYouSounds = onFetchForYouSounds,
+                            onFetchSavedSounds = onFetchSavedSounds,
+                            onUseSound = onUseSound,
+                            onToggleSaveSound = onToggleSaveSound,
+                            onUploadCustomSound = onUploadCustomSound,
                             onBack = {
                                 studioStep = ReelStudioStep.Camera(
                                     reelMode = step.reelMode,

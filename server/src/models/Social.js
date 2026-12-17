@@ -14,11 +14,32 @@ const StorySchema = new Schema(
   { timestamps: true }
 );
 
+const StatusSchema = new Schema(
+  {
+    authorId: { type: String, required: true, index: true },
+    authorName: { type: String, required: true },
+    authorPhotoUrl: { type: String, default: '' },
+    mediaType: { type: String, enum: ['image', 'video', 'text'], default: 'text' },
+    mediaUrl: { type: String, default: '' },
+    text: { type: String, default: '', maxlength: 500 },
+    backgroundColor: { type: String, default: '#7C3AED' },
+    viewers: { type: [Schema.Types.Mixed], default: [] },
+    viewsCount: { type: Number, default: 0, min: 0 },
+    expiresAt: {
+      type: Date,
+      default: () => new Date(Date.now() + 24 * 60 * 60 * 1000)
+    }
+  },
+  { timestamps: true }
+);
+StatusSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+
 const PostSchema = new Schema(
   {
     authorUid: { type: String, default: '', index: true },
     authorId: { type: String, required: true, index: true },
     authorName: { type: String, required: true },
+    authorPhotoUrl: { type: String, default: '' },
     authorCity: { type: String, default: 'Global' },
     authorCountryCode: { type: String, default: 'US' },
     authorCountryFlag: { type: String, default: '🇺🇸' },
@@ -29,8 +50,13 @@ const PostSchema = new Schema(
     mediaUrl: { type: String, default: '' },
     mediaType: { type: String, enum: ['none', 'image', 'video'], default: 'none' },
     category: { type: String, default: 'Social' },
-    postPrivacy: { type: String, default: 'Everyone' },
+    postPrivacy: { type: String, default: 'Public' },
+    privacy: { type: String, enum: ['Public', 'Friends Only', 'Only Me'], default: 'Public', index: true },
     visibility: { type: String, default: 'public', index: true },
+    moderationStatus: { type: String, enum: ['active', 'hidden_moderation', 'hidden_reports'], default: 'active', index: true },
+    moderationReason: { type: String, default: '' },
+    reportCount: { type: Number, default: 0, min: 0 },
+    reportedBy: { type: [String], default: [] },
     likesCount: { type: Number, default: 0, min: 0 },
     commentsCount: { type: Number, default: 0, min: 0 },
     sharesCount: { type: Number, default: 0, min: 0 }
@@ -66,6 +92,37 @@ const VideoReelSchema = new Schema(
     commentsCount: { type: Number, default: 0, min: 0 },
     sharesCount: { type: Number, default: 0, min: 0 },
     views: { type: Number, default: 0, min: 0 }
+  },
+  { timestamps: true }
+);
+
+const SoundSchema = new Schema(
+  {
+    soundId: { type: String, required: true, unique: true, index: true },
+    source: { type: String, enum: ['audius', 'custom', 'builtin'], default: 'custom' },
+    title: { type: String, required: true },
+    artist: { type: String, required: true },
+    artworkUrl: { type: String, default: '' },
+    streamUrl: { type: String, default: '' },
+    durationSec: { type: Number, default: 30 },
+    genre: { type: String, default: 'Afrobeats' },
+    bpm: { type: Number, default: 112 },
+    usesCount: { type: Number, default: 0, min: 0 },
+    likesCount: { type: Number, default: 0, min: 0 },
+    viewsCount: { type: Number, default: 0, min: 0 },
+    trendingScore: { type: Number, default: 0, index: true },
+    uploadedByUserId: { type: String, default: '' },
+    savedBy: { type: [String], default: [] }
+  },
+  { timestamps: true }
+);
+
+const SoundUsageSchema = new Schema(
+  {
+    userId: { type: String, required: true, index: true },
+    soundId: { type: String, required: true },
+    artist: { type: String, default: '' },
+    genre: { type: String, default: '' }
   },
   { timestamps: true }
 );
@@ -147,8 +204,11 @@ const FriendshipSchema = new Schema(
 
 module.exports = {
   Story: mongoose.models.Story || mongoose.model('Story', StorySchema),
+  Status: mongoose.models.Status || mongoose.model('Status', StatusSchema),
   Post: mongoose.models.Post || mongoose.model('Post', PostSchema),
   VideoReel: mongoose.models.VideoReel || mongoose.model('VideoReel', VideoReelSchema),
+  Sound: mongoose.models.Sound || mongoose.model('Sound', SoundSchema),
+  SoundUsage: mongoose.models.SoundUsage || mongoose.model('SoundUsage', SoundUsageSchema),
   Comment: mongoose.models.Comment || mongoose.model('Comment', CommentSchema),
   UserLike: mongoose.models.UserLike || mongoose.model('UserLike', UserLikeSchema),
   UserFollow: mongoose.models.UserFollow || mongoose.model('UserFollow', UserFollowSchema),

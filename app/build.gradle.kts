@@ -22,6 +22,16 @@ android {
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     buildConfigField("String", "WEAPP_API_BASE_URL", "\"https://weapp-ynwd.onrender.com/\"")
+    buildConfigField(
+      "String",
+      "CLOUDINARY_CLOUD_NAME",
+      "\"${System.getenv("CLOUDINARY_CLOUD_NAME") ?: "tocubx11"}\""
+    )
+    buildConfigField(
+      "String",
+      "CLOUDINARY_UPLOAD_PRESET",
+      "\"${System.getenv("CLOUDINARY_UPLOAD_PRESET") ?: "weapp_preset"}\""
+    )
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,

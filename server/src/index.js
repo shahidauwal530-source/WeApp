@@ -24,6 +24,9 @@ const liveRoutes = require('./routes/live');
 const walletRoutes = require('./routes/wallet');
 const safetyRoutes = require('./routes/safety');
 const uploadRoutes = require('./routes/uploads');
+const statusRoutes = require('./routes/status');
+const paymentRoutes = require('./routes/payments');
+const soundRoutes = require('./routes/sounds');
 
 const app = express();
 const server = http.createServer(app);
@@ -78,7 +81,14 @@ const globalApiLimiter = rateLimit({
 });
 app.use('/api/', globalApiLimiter);
 
-app.use(express.json({ limit: '6mb' }));
+app.use(
+  express.json({
+    limit: '6mb',
+    verify: (req, _res, buf) => {
+      req.rawBody = buf;
+    }
+  })
+);
 app.use(express.urlencoded({ extended: true, limit: '6mb' }));
 app.use(sanitizeInputs);
 
@@ -90,12 +100,15 @@ app.use('/api/auth', authRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/friends', friendRoutes);
 app.use('/api/feed', feedRoutes);
+app.use('/api/status', statusRoutes);
+app.use('/api/sounds', soundRoutes);
 app.use('/api/videos', videoRoutes);
 app.use('/api/chats', chatRoutes);
 app.use('/api/games', gameRoutes);
 app.use('/api/marketplace', marketplaceRoutes);
 app.use('/api/live', liveRoutes);
 app.use('/api/wallet', walletRoutes);
+app.use('/api/payments', paymentRoutes);
 app.use('/api/safety', safetyRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/uploads', uploadRoutes);

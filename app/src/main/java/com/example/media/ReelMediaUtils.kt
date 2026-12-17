@@ -151,7 +151,8 @@ data class ReelMusicTrack(
     val title: String,
     val artist: String,
     val durationLabel: String,
-    @RawRes val rawResId: Int?
+    @RawRes val rawResId: Int?,
+    val streamUrl: String = ""
 )
 
 object ReelMusicCatalog {
@@ -160,7 +161,8 @@ object ReelMusicCatalog {
         title = "Original Sound",
         artist = "Camera / Video Audio",
         durationLabel = "Auto",
-        rawResId = null
+        rawResId = null,
+        streamUrl = ""
     )
 
     val tracks: List<ReelMusicTrack> = listOf(
@@ -211,10 +213,22 @@ object ReelMusicCatalog {
 class ReelAudioLoopPlayer(private val context: Context) {
     private var mediaPlayer: MediaPlayer? = null
     private var currentRawRes: Int? = null
+    private var currentStreamUrl: String? = null
+    private var isPreparedStream: Boolean = false
+    private var desiredPlay: Boolean = false
+    private var desiredMuted: Boolean = false
 
     fun sync(rawResId: Int?, shouldPlay: Boolean, muted: Boolean = false) {
-        if (rawResId == null || !shouldPlay) {
-            if (rawResId == null) {
+        syncTrack(rawResId = rawResId, streamUrl = null, shouldPlay = shouldPlay, muted = muted)
+    }
+
+    fun syncTrack(rawResId: Int?, streamUrl: String?, shouldPlay: Boolean, muted: Boolean = false) {
+        val cleanStream = streamUrl?.trim().orEmpty()
+        desiredPlay = shouldPlay
+        desiredMuted = muted
+
+        if ((rawResId == null && cleanStream.isEmpty()) || !shouldPlay) {
+            if (rawResId == null && cleanStream.isEmpty()) {
                 release()
             } else {
                 runCatching {
@@ -223,39 +237,85 @@ class ReelAudioLoopPlayer(private val context: Context) {
             }
             return
         }
-        if (currentRawRes != rawResId || mediaPlayer == null) {
-            release()
-            runCatching {
-                val mp = MediaPlayer.create(context, rawResId)
-                if (mp != null) {
-                    mp.isLooping = true
+
+        if (rawResId != null) {
+            if (currentRawRes != rawResId || mediaPlayer == null) {
+                release()
+                runCatching {
+                    val mp = MediaPlayer.create(context, rawResId)
+                    if (mp != null) {
+                        mp.isLooping = true
+                        val vol = if (muted) 0f else 0.85f
+                        mp.setVolume(vol, vol)
+                        mp.start()
+                        mediaPlayer = mp
+                        currentRawRes = rawResId
+                        currentStreamUrl = null
+                        isPreparedStream = true
+                    }
+                }
+            } else {
+                runCatching {
                     val vol = if (muted) 0f else 0.85f
-                    mp.setVolume(vol, vol)
-                    mp.start()
-                    mediaPlayer = mp
-                    currentRawRes = rawResId
+                    mediaPlayer?.setVolume(vol, vol)
+                    if (mediaPlayer?.isPlaying != true) mediaPlayer?.start()
                 }
             }
-        } else {
+            return
+        }
+
+        // Stream URL (Audius or custom uploaded MP3/M4A)
+        if (currentStreamUrl != cleanStream || mediaPlayer == null) {
+            release()
+            isPreparedStream = false
             runCatching {
-                val vol = if (muted) 0f else 0.85f
-                mediaPlayer?.setVolume(vol, vol)
-                if (mediaPlayer?.isPlaying != true) {
-                    mediaPlayer?.start()
+                val mp = MediaPlayer().apply {
+                    setAudioAttributes(
+                        android.media.AudioAttributes.Builder()
+                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                            .build()
+                    )
+                    setDataSource(cleanStream)
+                    isLooping = true
+                    setOnPreparedListener { readyMp ->
+                        isPreparedStream = true
+                        val vol = if (desiredMuted) 0f else 0.90f
+                        readyMp.setVolume(vol, vol)
+                        if (desiredPlay) {
+                            runCatching { readyMp.start() }
+                        }
+                    }
+                    setOnErrorListener { _, _, _ ->
+                        isPreparedStream = false
+                        true
+                    }
+                    prepareAsync()
                 }
+                mediaPlayer = mp
+                currentStreamUrl = cleanStream
+                currentRawRes = null
+            }
+        } else if (isPreparedStream) {
+            runCatching {
+                val vol = if (muted) 0f else 0.90f
+                mediaPlayer?.setVolume(vol, vol)
+                if (mediaPlayer?.isPlaying != true) mediaPlayer?.start()
             }
         }
     }
 
     fun release() {
         runCatching {
-            mediaPlayer?.stop()
+            if (isPreparedStream) mediaPlayer?.stop()
         }
         runCatching {
             mediaPlayer?.release()
         }
         mediaPlayer = null
         currentRawRes = null
+        currentStreamUrl = null
+        isPreparedStream = false
     }
 }
 

@@ -27,6 +27,9 @@ router.post('/challenges', requireAuth, async (req, res, next) => {
       return;
     }
 
+    const rawGame = cleanString(req.body.gameName, 40, 'Free Fire');
+    const gameName = rawGame.toUpperCase() === 'COD' || rawGame.toUpperCase() === 'CO' ? 'CODM' : rawGame;
+
     const stakeCoins = cleanInt(req.body.stakeCoins, 0, 50000, 0);
     if (stakeCoins > 0) {
       const debited = await User.findOneAndUpdate(
@@ -39,14 +42,14 @@ router.post('/challenges', requireAuth, async (req, res, next) => {
       }
       await WalletTransaction.create({
         userId: req.userId,
-        title: `Game Challenge Stake (${cleanString(req.body.gameName, 40, 'Game')})`,
+        title: `Game Challenge Stake (${gameName})`,
         txType: 'spend',
         amount: -stakeCoins
       });
     }
 
     await GameChallenge.create({
-      gameName: cleanString(req.body.gameName, 40, 'Free Fire'),
+      gameName,
       mode: cleanString(req.body.mode, 30, '1v1'),
       creatorId: req.userId,
       creatorName: req.user.displayName,
