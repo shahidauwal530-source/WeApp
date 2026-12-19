@@ -124,6 +124,51 @@ data class Story(
 )
 
 @Keep
+data class StatusViewer(
+    val userId: String = "",
+    val name: String = "",
+    val photoUrl: String = "",
+    val viewedAt: Long? = null
+)
+
+@Keep
+data class StatusItem(
+    val id: String = "",
+    val authorId: String = "",
+    val authorName: String = "",
+    val authorPhotoUrl: String = "",
+    val mediaType: String = "text", // image | video | text
+    val mediaUrl: String = "",
+    val text: String = "",
+    val backgroundColor: String = "#7C3AED",
+    val viewers: List<StatusViewer> = emptyList(),
+    val viewsCount: Int = 0,
+    val viewedByMe: Boolean = false,
+    val expiresAtMillis: Long = 0L,
+    val createdAt: Long? = null,
+    val updatedAt: Long? = null
+)
+
+@Keep
+data class SoundTrack(
+    val id: String = "",
+    val soundId: String = "",
+    val source: String = "audius",
+    val title: String = "",
+    val artist: String = "",
+    val artworkUrl: String = "",
+    val streamUrl: String = "",
+    val durationSec: Int = 30,
+    val genre: String = "Trending",
+    val bpm: Int = 112,
+    val usesCount: Long = 0L,
+    val likesCount: Long = 0L,
+    val viewsCount: Long = 0L,
+    val trendingScore: Long = 0L,
+    val isSaved: Boolean = false
+)
+
+@Keep
 data class Post(
     val id: String = "",
     val authorId: String = "",
@@ -136,13 +181,26 @@ data class Post(
     val mediaUrl: String = "",
     val mediaType: String = "none",
     val category: String = "Social",
-    val postPrivacy: String = "Everyone",
+    val postPrivacy: String = "Public",
     val visibility: String = "public",
     val likesCount: Long = 0L,
     val commentsCount: Long = 0L,
     val sharesCount: Long = 0L,
     val createdAt: Long? = null,
     val updatedAt: Long? = null
+)
+
+@Keep
+data class FriendProfileData(
+    val user: PublicUser = PublicUser(),
+    val friendsCount: Int = 0,
+    val previewFriends: List<PublicUser> = emptyList(),
+    val friendshipStatus: String = "none", // self | friends | pending_sent | pending_received | none
+    val pendingRequestId: String = "",
+    val canSeeFriendsOnlyPosts: Boolean = false,
+    val hiddenFriendsOnlyCount: Int = 0,
+    val posts: List<Post> = emptyList(),
+    val photos: List<String> = emptyList()
 )
 
 @Keep
@@ -232,6 +290,10 @@ data class ChatMessage(
     val senderId: String = "",
     val senderName: String = "",
     val text: String = "",
+    val messageType: String = "text", // text | audio | image | video
+    val mediaUrl: String = "",
+    val audioDurationSec: Int = 0,
+    val waveform: List<Int> = emptyList(),
     val replyToMessageId: String = "",
     val replyToSenderName: String = "",
     val replyToText: String = "",
@@ -381,7 +443,7 @@ enum class SubscriptionPlan(val code: String, val priceNgn: Long, val bonusCoins
 }
 
 object SupportedGames {
-    val all = listOf("Free Fire", "PUBG", "EA FC", "COD", "eFootball")
+    val all = listOf("Free Fire", "PUBG", "EA FC", "CODM", "eFootball")
 }
 
 object ReportReasons {

@@ -26,11 +26,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.data.CloudinaryUploader
+import com.example.data.SoundTrack
 import com.example.data.VideoReel
 import com.example.media.ReelAudioLoopPlayer
 import com.example.media.ReelFilter
-import com.example.media.ReelMusicCatalog
 import com.example.media.ReelMusicTrack
 import com.example.media.exportEditedReelVideo
 import com.example.media.formatDurationLabel
@@ -47,11 +48,15 @@ fun ReelEditorPublishScreen(
     sourceReel: VideoReel?,
     initialFilter: ReelFilter,
     initialMusic: ReelMusicTrack,
-    cloudinaryCloudName: String,
-    cloudinaryUploadPreset: String,
     dataSaver: Boolean = false,
     batterySaver: Boolean = false,
-    onSaveCloudinaryConfig: (cloudName: String, uploadPreset: String) -> Unit,
+    onFetchTrendingSounds: suspend () -> Result<List<SoundTrack>> = { Result.success(emptyList()) },
+    onSearchSounds: suspend (String) -> Result<List<SoundTrack>> = { Result.success(emptyList()) },
+    onFetchForYouSounds: suspend () -> Result<List<SoundTrack>> = { Result.success(emptyList()) },
+    onFetchSavedSounds: suspend () -> Result<List<SoundTrack>> = { Result.success(emptyList()) },
+    onUseSound: suspend (SoundTrack) -> Result<SoundTrack?> = { Result.success(it) },
+    onToggleSaveSound: suspend (SoundTrack) -> Result<SoundTrack?> = { Result.success(it) },
+    onUploadCustomSound: suspend (title: String, artist: String, genre: String, streamUrl: String) -> Result<SoundTrack?> = { _, _, _, _ -> Result.success(null) },
     onBack: () -> Unit,
     onPublishReel: (
         title: String,
@@ -91,7 +96,6 @@ fun ReelEditorPublishScreen(
     var uploadStatusText by remember { mutableStateOf("") }
     var uploadProgress by remember { mutableFloatStateOf(0f) }
     var uploadError by remember { mutableStateOf<String?>(null) }
-    var showCloudinarySetupDialog by remember { mutableStateOf(false) }
 
     val audioLoopPlayer = remember(context) { ReelAudioLoopPlayer(context) }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -102,7 +106,7 @@ fun ReelEditorPublishScreen(
                 event == androidx.lifecycle.Lifecycle.Event.ON_STOP
             ) {
                 isPreviewPlaying = false
-                audioLoopPlayer.sync(null, shouldPlay = false)
+                audioLoopPlayer.syncTrack(null, null, shouldPlay = false)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -120,14 +124,15 @@ fun ReelEditorPublishScreen(
     }
 
     LaunchedEffect(isPreviewPlaying, isPreviewMuted, selectedMusic, isUploading) {
-        audioLoopPlayer.sync(
+        audioLoopPlayer.syncTrack(
             rawResId = selectedMusic.rawResId,
+            streamUrl = selectedMusic.streamUrl,
             shouldPlay = isPreviewPlaying && !isUploading,
             muted = isPreviewMuted
         )
     }
 
-    fun startUploadAndPublish(cloudName: String, preset: String) {
+    fun startUploadAndPublish() {
         if (isUploading) return
         uploadError = null
         isUploading = true
@@ -158,8 +163,8 @@ fun ReelEditorPublishScreen(
             val cloudRes = CloudinaryUploader.uploadVideoWithBackendFallback(
                 context = context,
                 videoUri = uploadTargetUri,
-                cloudName = cloudName,
-                uploadPreset = preset,
+                cloudName = BuildConfig.CLOUDINARY_CLOUD_NAME,
+                uploadPreset = BuildConfig.CLOUDINARY_UPLOAD_PRESET,
                 onProgress = { p ->
                     uploadProgress = 0.35f + p * 0.55f
                     uploadStatusText = "Uploading video (${(p * 100).toInt()}%)..."
@@ -179,7 +184,7 @@ fun ReelEditorPublishScreen(
                             else -> "WeApp Reel"
                         }
                     }
-                    val musicName = if (selectedMusic.rawResId != null) {
+                    val musicName = if (selectedMusic.id.isNotBlank()) {
                         "${selectedMusic.title} • ${selectedMusic.artist}"
                     } else {
                         "Original Sound"
@@ -261,7 +266,7 @@ fun ReelEditorPublishScreen(
                 ) {
                     Icon(Icons.Filled.MusicNote, contentDescription = "Sound", tint = WeCyan, modifier = Modifier.size(16.dp))
                     Text(
-                        text = if (selectedMusic.rawResId == null) "Sound" else selectedMusic.title,
+                        text = if (selectedMusic.id.isBlank()) "Sound" else selectedMusic.title,
                         color = Color.White,
                         style = MaterialTheme.typography.labelSmall,
                         maxLines = 1,
@@ -481,11 +486,7 @@ fun ReelEditorPublishScreen(
             }
 
             Button(
-                onClick = {
-                    val effectiveCloud = cloudinaryCloudName.ifBlank { "tocubx11" }
-                    val effectivePreset = cloudinaryUploadPreset.ifBlank { "weapp_preset" }
-                    startUploadAndPublish(effectiveCloud, effectivePreset)
-                },
+                onClick = { startUploadAndPublish() },
                 enabled = !isUploading,
                 colors = ButtonDefaults.buttonColors(containerColor = WeRose),
                 shape = RoundedCornerShape(14.dp),
@@ -512,66 +513,17 @@ fun ReelEditorPublishScreen(
     }
 
     if (showMusicSheet) {
-        ReelMusicPickerSheet(
+        SoundPickerScreen(
             selectedTrack = selectedMusic,
+            onFetchTrendingSounds = onFetchTrendingSounds,
+            onSearchSounds = onSearchSounds,
+            onFetchForYouSounds = onFetchForYouSounds,
+            onFetchSavedSounds = onFetchSavedSounds,
+            onUseSound = onUseSound,
+            onToggleSaveSound = onToggleSaveSound,
+            onUploadCustomSound = onUploadCustomSound,
             onSelectTrack = { selectedMusic = it },
             onDismiss = { showMusicSheet = false }
-        )
-    }
-
-    if (showCloudinarySetupDialog) {
-        var cloudInput by remember { mutableStateOf(cloudinaryCloudName.ifBlank { "tocubx11" }) }
-        var presetInput by remember { mutableStateOf(cloudinaryUploadPreset.ifBlank { "weapp_preset" }) }
-        AlertDialog(
-            onDismissRequest = { showCloudinarySetupDialog = false },
-            title = { Text("Cloudinary Video Upload Setup") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Enter your Cloudinary Cloud Name and Unsigned Upload Preset to upload Reels videos.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    OutlinedTextField(
-                        value = cloudInput,
-                        onValueChange = { cloudInput = it },
-                        label = { Text("Cloudinary Cloud Name") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("cloudinary_cloud_input")
-                    )
-                    OutlinedTextField(
-                        value = presetInput,
-                        onValueChange = { presetInput = it },
-                        label = { Text("Unsigned Upload Preset") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("cloudinary_preset_input")
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val c = cloudInput.trim()
-                        val p = presetInput.trim()
-                        if (c.isNotEmpty() && p.isNotEmpty()) {
-                            onSaveCloudinaryConfig(c, p)
-                            showCloudinarySetupDialog = false
-                            startUploadAndPublish(c, p)
-                        }
-                    },
-                    enabled = cloudInput.isNotBlank() && presetInput.isNotBlank()
-                ) {
-                    Text("Save & Upload")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCloudinarySetupDialog = false }) {
-                    Text("Cancel")
-                }
-            }
         )
     }
 }

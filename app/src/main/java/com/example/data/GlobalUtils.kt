@@ -3,6 +3,7 @@ package com.example.data
 import android.content.Context
 import android.net.Uri
 import android.util.Base64
+import com.example.BuildConfig
 import com.example.data.remote.ApiClient
 import com.example.data.remote.UploadMediaRequest
 import kotlinx.coroutines.CancellationException
@@ -637,7 +638,16 @@ object GlobalFormatters {
 
 object CloudinaryUploader {
     private val ALLOWED_IMAGE_MIME_TYPES = setOf("image/jpeg", "image/jpg", "image/png", "image/webp")
-    private val ALLOWED_VIDEO_MIME_TYPES = setOf("video/mp4")
+    private val ALLOWED_VIDEO_MIME_TYPES = setOf("video/mp4", "video/quicktime", "video/webm")
+    private val ALLOWED_AUDIO_MIME_TYPES = setOf(
+        "audio/mpeg",
+        "audio/mp3",
+        "audio/mp4",
+        "audio/m4a",
+        "audio/aac",
+        "audio/ogg",
+        "audio/wav"
+    )
     private val FORBIDDEN_EXTENSION_REGEX = Regex(
         "\\.(exe|js|mjs|cjs|html|htm|svg|php|py|rb|sh|bat|cmd|ps1|dll|msi|apk)$",
         RegexOption.IGNORE_CASE
@@ -647,7 +657,8 @@ object CloudinaryUploader {
     fun isSafeUploadExtensionAndMime(
         fileName: String?,
         mimeType: String?,
-        isVideo: Boolean
+        isVideo: Boolean,
+        isAudio: Boolean = false
     ): Boolean {
         val cleanName = fileName?.trim().orEmpty()
         if (cleanName.isNotEmpty() && FORBIDDEN_EXTENSION_REGEX.containsMatchIn(cleanName)) {
@@ -655,10 +666,10 @@ object CloudinaryUploader {
         }
         val cleanMime = mimeType?.trim()?.lowercase(Locale.ROOT).orEmpty()
         if (cleanMime.isBlank()) return false
-        return if (isVideo) {
-            cleanMime in ALLOWED_VIDEO_MIME_TYPES
-        } else {
-            cleanMime in ALLOWED_IMAGE_MIME_TYPES
+        return when {
+            isAudio -> cleanMime in ALLOWED_AUDIO_MIME_TYPES
+            isVideo -> cleanMime in ALLOWED_VIDEO_MIME_TYPES
+            else -> cleanMime in ALLOWED_IMAGE_MIME_TYPES
         }
     }
 
@@ -681,14 +692,14 @@ object CloudinaryUploader {
     suspend fun uploadImage(
         context: Context,
         imageUri: Uri,
-        cloudName: String,
-        uploadPreset: String
+        cloudName: String = BuildConfig.CLOUDINARY_CLOUD_NAME,
+        uploadPreset: String = BuildConfig.CLOUDINARY_UPLOAD_PRESET
     ): Result<String> = withContext(Dispatchers.IO) {
-        val cleanCloud = cloudName.trim()
-        val cleanPreset = uploadPreset.trim()
+        val cleanCloud = cloudName.trim().ifBlank { BuildConfig.CLOUDINARY_CLOUD_NAME }
+        val cleanPreset = uploadPreset.trim().ifBlank { BuildConfig.CLOUDINARY_UPLOAD_PRESET }
         if (cleanCloud.isEmpty() || cleanPreset.isEmpty()) {
             return@withContext Result.failure(
-                IllegalStateException("Enter your Cloudinary Cloud Name and Unsigned Upload Preset in Account Settings to upload to Cloudinary.")
+                IllegalStateException("Media upload service is temporarily unavailable.")
             )
         }
         try {
@@ -761,15 +772,15 @@ object CloudinaryUploader {
     suspend fun uploadVideo(
         context: Context,
         videoUri: Uri,
-        cloudName: String,
-        uploadPreset: String,
+        cloudName: String = BuildConfig.CLOUDINARY_CLOUD_NAME,
+        uploadPreset: String = BuildConfig.CLOUDINARY_UPLOAD_PRESET,
         onProgress: (Float) -> Unit = {}
     ): Result<String> = withContext(Dispatchers.IO) {
-        val cleanCloud = cloudName.trim()
-        val cleanPreset = uploadPreset.trim()
+        val cleanCloud = cloudName.trim().ifBlank { BuildConfig.CLOUDINARY_CLOUD_NAME }
+        val cleanPreset = uploadPreset.trim().ifBlank { BuildConfig.CLOUDINARY_UPLOAD_PRESET }
         if (cleanCloud.isEmpty() || cleanPreset.isEmpty()) {
             return@withContext Result.failure(
-                IllegalStateException("Enter your Cloudinary Cloud Name and Unsigned Upload Preset to upload Reels.")
+                IllegalStateException("Video upload service is temporarily unavailable.")
             )
         }
         try {
@@ -940,5 +951,102 @@ object CloudinaryUploader {
             }
         }
         cloudRes
+    }
+
+    suspend fun uploadAudioWithBackendFallback(
+        context: Context,
+        audioUri: Uri,
+        fileNameHint: String = "weapp_audio.m4a",
+        cloudName: String = BuildConfig.CLOUDINARY_CLOUD_NAME,
+        uploadPreset: String = BuildConfig.CLOUDINARY_UPLOAD_PRESET
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val cleanCloud = cloudName.trim().ifBlank { BuildConfig.CLOUDINARY_CLOUD_NAME }
+        val cleanPreset = uploadPreset.trim().ifBlank { BuildConfig.CLOUDINARY_UPLOAD_PRESET }
+        val resolvedName = resolveUriDisplayName(context, audioUri).ifBlank { fileNameHint }
+        val rawMime = context.contentResolver.getType(audioUri)?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val inferredMime = when {
+            rawMime in ALLOWED_AUDIO_MIME_TYPES -> rawMime
+            resolvedName.endsWith(".mp3", ignoreCase = true) -> "audio/mpeg"
+            resolvedName.endsWith(".ogg", ignoreCase = true) -> "audio/ogg"
+            resolvedName.endsWith(".aac", ignoreCase = true) -> "audio/aac"
+            else -> "audio/mp4"
+        }
+        if (!isSafeUploadExtensionAndMime(resolvedName, inferredMime, isVideo = false, isAudio = true)) {
+            return@withContext Result.failure(IllegalStateException("Only MP3, M4A, AAC, or OGG audio files are allowed."))
+        }
+
+        val rawBytes = runCatching {
+            if (audioUri.scheme == "file") {
+                File(audioUri.path ?: "").readBytes()
+            } else {
+                context.contentResolver.openInputStream(audioUri)?.use { it.readBytes() }
+            }
+        }.getOrNull()
+
+        if (rawBytes == null || rawBytes.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("Unable to read audio file."))
+        }
+
+        val safeFileName = if (resolvedName.endsWith(".mp3", true) || resolvedName.endsWith(".m4a", true) ||
+            resolvedName.endsWith(".aac", true) || resolvedName.endsWith(".ogg", true)
+        ) resolvedName else "weapp_${java.util.UUID.randomUUID()}.m4a"
+
+        // Try unsigned Cloudinary video/upload endpoint first (Cloudinary stores audio under video resource_type)
+        val cloudUrl = runCatching {
+            val requestBody = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("upload_preset", cleanPreset)
+                .addFormDataPart("resource_type", "video")
+                .addFormDataPart(
+                    "file",
+                    safeFileName,
+                    RequestBody.create(inferredMime.toMediaTypeOrNull(), rawBytes)
+                )
+                .build()
+
+            val client = OkHttpClient.Builder()
+                .connectTimeout(25, TimeUnit.SECONDS)
+                .writeTimeout(60, TimeUnit.SECONDS)
+                .readTimeout(45, TimeUnit.SECONDS)
+                .build()
+
+            val req = Request.Builder()
+                .url("https://api.cloudinary.com/v1_1/$cleanCloud/video/upload")
+                .post(requestBody)
+                .build()
+
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use ""
+                val json = JSONObject(resp.body?.string().orEmpty())
+                json.optString("secure_url", "")
+            }
+        }.getOrDefault("")
+
+        if (cloudUrl.startsWith("https://")) {
+            return@withContext Result.success(cloudUrl)
+        }
+
+        // Backend signed Cloudinary fallback (within 4MB payload ceiling)
+        if (rawBytes.size <= 3_800_000) {
+            try {
+                val res = ApiClient.service().uploadMedia(
+                    UploadMediaRequest(
+                        fileName = safeFileName,
+                        mimeType = inferredMime,
+                        base64Data = Base64.encodeToString(rawBytes, Base64.NO_WRAP)
+                    )
+                )
+                if (res.secureUrl.startsWith("https://")) {
+                    return@withContext Result.success(res.secureUrl)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return@withContext Result.failure(
+                    IllegalStateException(ApiClient.parseErrorMessage(e, "Audio upload failed."), e)
+                )
+            }
+        }
+        Result.failure(IllegalStateException("Audio upload failed. Check your connection and try again."))
     }
 }

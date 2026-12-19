@@ -259,4 +259,101 @@ router.post('/requests/:requestId/reject', requireAuth, async (req, res, next) =
   }
 });
 
+router.post('/add', requireAuth, async (req, res, next) => {
+  try {
+    const rawTarget = cleanString(req.body.targetUserId, 80);
+    if (!rawTarget || rawTarget === req.userId) {
+      return res.status(400).json({ error: 'Invalid target user.' });
+    }
+    const targetUser = await User.findOne({
+      $or: [{ userId: rawTarget }, { firebaseUid: rawTarget }],
+      accountStatus: { $nin: ['deleted', 'deactivated'] }
+    }).lean();
+    if (!targetUser) return res.status(404).json({ error: 'User not found.' });
+
+    const targetId = targetUser.userId;
+    if (await areUsersBlocked(req.userId, targetId)) {
+      return res.status(403).json({ error: 'Action blocked by safety settings.' });
+    }
+
+    const pairKey = buildPairKey(req.userId, targetId);
+    const alreadyFriends = await Friendship.exists({ pairKey });
+    if (alreadyFriends) {
+      return res.json({ ok: true, alreadyFriends: true, status: 'friends' });
+    }
+
+    const reversePending = await FriendRequest.findOne({
+      senderId: targetId,
+      receiverId: req.userId,
+      status: 'pending'
+    });
+    if (reversePending) {
+      reversePending.status = 'accepted';
+      await reversePending.save();
+      const sorted = [req.userId, targetId].sort();
+      await Friendship.findOneAndUpdate(
+        { pairKey },
+        { $setOnInsert: { pairKey, userIds: sorted, user1Id: sorted[0], user2Id: sorted[1] } },
+        { upsert: true }
+      );
+      return res.json({ ok: true, alreadyFriends: true, status: 'friends' });
+    }
+
+    const doc = await FriendRequest.findOneAndUpdate(
+      { senderId: req.userId, receiverId: targetId },
+      {
+        $set: {
+          status: 'pending',
+          senderName: req.user.displayName,
+          senderPhotoUrl: req.user.photoUrl || req.user.photoURL || '',
+          receiverName: targetUser.displayName,
+          receiverPhotoUrl: targetUser.photoUrl || targetUser.photoURL || ''
+        }
+      },
+      { upsert: true, new: true }
+    );
+
+    await notifyUser({
+      receiverId: targetId,
+      actorId: req.userId,
+      actorName: req.user.displayName,
+      notifType: 'friend_request',
+      title: 'New Friend Request',
+      body: `${req.user.displayName} sent you a friend request.`,
+      targetId: String(doc._id)
+    });
+
+    return res.json({ ok: true, alreadyFriends: false, status: 'pending_sent' });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/unfriend', requireAuth, async (req, res, next) => {
+  try {
+    const rawTarget = cleanString(req.body.targetUserId, 80);
+    if (!rawTarget) return res.status(400).json({ error: 'targetUserId is required.' });
+
+    const targetUser = await User.findOne({
+      $or: [{ userId: rawTarget }, { firebaseUid: rawTarget }]
+    }).select('userId').lean();
+    const targetId = targetUser?.userId || rawTarget;
+    const pairKey = buildPairKey(req.userId, targetId);
+
+    await Promise.all([
+      Friendship.deleteOne({ pairKey }),
+      FriendRequest.deleteMany({
+        $or: [
+          { senderId: req.userId, receiverId: targetId },
+          { senderId: targetId, receiverId: req.userId }
+        ]
+      })
+    ]);
+
+    return res.json({ ok: true, status: 'none' });
+  } catch (err) {
+    return next(err);
+  }
+});
+
 module.exports = router;

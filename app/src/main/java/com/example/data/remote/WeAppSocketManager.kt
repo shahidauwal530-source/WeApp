@@ -11,8 +11,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -80,6 +83,9 @@ object WeAppSocketManager {
 
     private val _isConnected = MutableStateFlow(false)
     val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
+
+    private val _callSignalEvents = MutableSharedFlow<Map<String, Any?>>(extraBufferCapacity = 8)
+    val callSignalEvents: SharedFlow<Map<String, Any?>> = _callSignalEvents.asSharedFlow()
 
     fun buildSocketWsUrl(baseUrl: String): String {
         val normalized = normalizeApiBaseUrl(baseUrl).trimEnd('/')
@@ -175,6 +181,24 @@ object WeAppSocketManager {
     fun sendTyping(chatId: String, typing: Boolean) {
         if (chatId.isBlank() || !socketConnected) return
         emitEvent("chat:typing", mapOf("chatId" to chatId, "typing" to typing))
+    }
+
+    fun sendCallSignal(
+        targetUserId: String,
+        chatId: String,
+        callType: String,
+        action: String
+    ) {
+        if (!socketConnected || chatId.isBlank()) return
+        emitEvent(
+            "call:signal",
+            mapOf(
+                "targetUserId" to targetUserId,
+                "chatId" to chatId,
+                "callType" to callType,
+                "action" to action
+            )
+        )
     }
 
     private fun emitEvent(eventName: String, payload: Map<String, Any?>) {
@@ -301,6 +325,14 @@ object WeAppSocketManager {
                 val ctx = appContext
                 if (ctx != null && body.isNotBlank()) {
                     WeAppFirebaseMessagingService.showPushNotification(ctx, title, body)
+                }
+            }
+            "user:plan_updated" -> {
+                PushSyncBus.emitPushEvent(eventName)
+            }
+            "call:signal" -> {
+                if (payload != null) {
+                    _callSignalEvents.tryEmit(payload)
                 }
             }
             "chat:message:deleted",

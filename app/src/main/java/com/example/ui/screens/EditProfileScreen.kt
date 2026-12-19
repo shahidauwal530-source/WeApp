@@ -23,6 +23,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.BuildConfig
 import com.example.data.*
 import com.example.localization.AppStrings
 import com.example.ui.MainViewModel
@@ -37,12 +38,9 @@ import kotlinx.coroutines.launch
 @Composable
 fun EditProfileScreen(
     currentUser: PrivateUser,
-    cloudinaryCloudName: String,
-    cloudinaryUploadPreset: String,
     isSubmitting: Boolean,
     loadingActions: Set<String> = emptySet(),
     strings: AppStrings,
-    onSaveCloudinaryConfig: (cloudName: String, preset: String) -> Unit,
     onSaveAccount: (
         displayName: String,
         username: String,
@@ -79,51 +77,33 @@ fun EditProfileScreen(
             } else null
         )
     }
-    var phone by remember(currentUser.userId) { mutableStateOf(currentUser.phone) }
-    var dob by remember(currentUser.userId) { mutableStateOf(currentUser.dateOfBirth) }
-    var gender by remember(currentUser.userId) { mutableStateOf(currentUser.gender) }
-    var selectedCountry by remember(currentUser.userId) { mutableStateOf(GlobalCountries.byCode(currentUser.countryCode)) }
-    var selectedState by remember(currentUser.userId) {
-        mutableStateOf(currentUser.state.ifBlank { GlobalCountries.byCode(currentUser.countryCode).defaultState })
+    val preservedCountry = remember(currentUser.countryCode) { GlobalCountries.byCode(currentUser.countryCode) }
+    val preservedState = remember(currentUser.countryCode, currentUser.state) {
+        currentUser.state.ifBlank { preservedCountry.defaultState }
     }
-    var city by remember(currentUser.userId) { mutableStateOf(currentUser.city) }
     var bio by remember(currentUser.userId) { mutableStateOf(currentUser.bio) }
-    var website by remember(currentUser.userId) { mutableStateOf(currentUser.website) }
-    var work by remember(currentUser.userId) { mutableStateOf(currentUser.work) }
-    var education by remember(currentUser.userId) { mutableStateOf(currentUser.education) }
-    var relationshipStatus by remember(currentUser.userId) { mutableStateOf(currentUser.relationshipStatus) }
     var photoUrl by remember(currentUser.userId) { mutableStateOf(currentUser.photoUrl) }
     var coverPhotoUrl by remember(currentUser.userId) { mutableStateOf(currentUser.coverPhotoUrl) }
 
-    var cloudNameInput by remember(cloudinaryCloudName) { mutableStateOf(cloudinaryCloudName.ifBlank { "tocubx11" }) }
-    var uploadPresetInput by remember(cloudinaryUploadPreset) { mutableStateOf(cloudinaryUploadPreset.ifBlank { "weapp_preset" }) }
     var uploadingMedia by remember { mutableStateOf(false) }
-    var showCountryPicker by remember { mutableStateOf(false) }
-    var showStatePicker by remember { mutableStateOf(false) }
 
     val profilePhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            val effectiveCloud = cloudNameInput.trim().ifBlank { "tocubx11" }
-            val effectivePreset = uploadPresetInput.trim().ifBlank { "weapp_preset" }
-            onSaveCloudinaryConfig(effectiveCloud, effectivePreset)
             uploadingMedia = true
             scope.launch {
                 val result = CloudinaryUploader.uploadImageWithBackendFallback(
                     context = context,
                     imageUri = uri,
-                    cloudName = effectiveCloud,
-                    uploadPreset = effectivePreset
+                    cloudName = BuildConfig.CLOUDINARY_CLOUD_NAME,
+                    uploadPreset = BuildConfig.CLOUDINARY_UPLOAD_PRESET
                 )
                 uploadingMedia = false
                 result.fold(
                     onSuccess = { url ->
                         photoUrl = url
-                        onShowMessage(
-                            if (url.startsWith("https://")) "Profile photo uploaded!"
-                            else "Profile photo ready. Tap Save Changes."
-                        )
+                        onShowMessage("Profile photo uploaded! Tap Save Changes.")
                     },
                     onFailure = { e ->
                         onShowMessage(e.localizedMessage ?: "Unable to process selected image")
@@ -137,25 +117,19 @@ fun EditProfileScreen(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            val effectiveCloud = cloudNameInput.trim().ifBlank { "tocubx11" }
-            val effectivePreset = uploadPresetInput.trim().ifBlank { "weapp_preset" }
-            onSaveCloudinaryConfig(effectiveCloud, effectivePreset)
             uploadingMedia = true
             scope.launch {
                 val result = CloudinaryUploader.uploadImageWithBackendFallback(
                     context = context,
                     imageUri = uri,
-                    cloudName = effectiveCloud,
-                    uploadPreset = effectivePreset
+                    cloudName = BuildConfig.CLOUDINARY_CLOUD_NAME,
+                    uploadPreset = BuildConfig.CLOUDINARY_UPLOAD_PRESET
                 )
                 uploadingMedia = false
                 result.fold(
                     onSuccess = { url ->
                         coverPhotoUrl = url
-                        onShowMessage(
-                            if (url.startsWith("https://")) "Cover photo uploaded!"
-                            else "Cover photo ready. Tap Save Changes."
-                        )
+                        onShowMessage("Cover photo uploaded! Tap Save Changes.")
                     },
                     onFailure = { e ->
                         onShowMessage(e.localizedMessage ?: "Unable to process selected image")
@@ -180,7 +154,7 @@ fun EditProfileScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Photos Card (Profile + Cover + Photo Picker / Cloudinary)
+            // Profile Photo & Cover Photo
             Card(
                 shape = RoundedCornerShape(18.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -193,7 +167,10 @@ fun EditProfileScreen(
                         AsyncImage(
                             model = coverReq,
                             contentDescription = "Cover preview",
-                            modifier = Modifier.fillMaxWidth().height(110.dp).clip(RoundedCornerShape(12.dp)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(110.dp)
+                                .clip(RoundedCornerShape(12.dp)),
                             contentScale = ContentScale.Crop
                         )
                     }
@@ -210,7 +187,7 @@ fun EditProfileScreen(
                             ) {
                                 Icon(Icons.Filled.PhotoCamera, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Pick Profile Photo")
+                                Text("Profile Photo")
                             }
                             WeAppOutlinedButton(
                                 onClick = {
@@ -222,35 +199,37 @@ fun EditProfileScreen(
                             ) {
                                 Icon(Icons.Filled.Panorama, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Pick Cover Photo")
+                                Text("Cover Photo")
                             }
                         }
                     }
                     if (uploadingMedia) {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = WePurple)
                     }
-                    OutlinedTextField(
-                        value = cloudNameInput,
-                        onValueChange = { cloudNameInput = it },
-                        label = { Text("Cloudinary Cloud Name (optional)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = uploadPresetInput,
-                        onValueChange = { uploadPresetInput = it },
-                        label = { Text("Cloudinary Unsigned Upload Preset (optional)") },
-                        placeholder = { Text("e.g. weapp_preset") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
                 }
             }
 
-            // Identity & Contact
-            OutlinedTextField(value = displayName, onValueChange = { displayName = it.take(50) }, label = { Text(strings.displayNameLabel) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = username, onValueChange = { username = it.take(30) }, label = { Text(strings.usernameLabel) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = email, onValueChange = { email = it.take(120) }, label = { Text(strings.emailLabel) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("edit_email_input"))
+            OutlinedTextField(
+                value = displayName,
+                onValueChange = { displayName = it.take(50) },
+                label = { Text("Full Name") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("edit_fullname_input")
+            )
+            OutlinedTextField(
+                value = username,
+                onValueChange = { username = it.take(30) },
+                label = { Text(strings.usernameLabel) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("edit_username_input")
+            )
+            OutlinedTextField(
+                value = email,
+                onValueChange = { email = it.take(120) },
+                label = { Text(strings.emailLabel) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("edit_email_input")
+            )
             EmailVerificationCard(
                 email = email,
                 isVerified = verifiedEmailAddress?.equals(email.trim(), ignoreCase = true) == true,
@@ -262,57 +241,13 @@ fun EditProfileScreen(
                     onEmailVerified(verifiedEmail, proof)
                 }
             )
-            OutlinedTextField(value = phone, onValueChange = { phone = it.take(25) }, label = { Text(strings.phoneLabel) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = dob, onValueChange = { dob = it.take(30) }, label = { Text("Date of Birth (e.g. 1999-05-12)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = gender, onValueChange = { gender = it.take(30) }, label = { Text("Gender") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-
-            // Country, State & City
-            OutlinedCard(
-                onClick = { showCountryPicker = true },
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("${selectedCountry.flag} ${selectedCountry.name} (${selectedCountry.currencyCode})", style = MaterialTheme.typography.titleMedium)
-                    Icon(Icons.Filled.ArrowDropDown, contentDescription = strings.countryLabel)
-                }
-            }
-            OutlinedCard(
-                onClick = { showStatePicker = true },
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth().testTag("edit_state_picker")
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text(
-                            "${strings.stateLabel} • ${selectedCountry.name}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            selectedState.ifBlank { strings.selectStateTitle },
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                    }
-                    Icon(Icons.Filled.ArrowDropDown, contentDescription = strings.selectStateTitle)
-                }
-            }
-            OutlinedTextField(value = city, onValueChange = { city = it.take(60) }, label = { Text(strings.cityLabel) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-
-            // Facebook-style Bio & Life Details
-            OutlinedTextField(value = bio, onValueChange = { bio = it.take(200) }, label = { Text(strings.bioLabel) }, maxLines = 3, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = website, onValueChange = { website = it.take(150) }, label = { Text("Website") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = work, onValueChange = { work = it.take(100) }, label = { Text("Work") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = education, onValueChange = { education = it.take(100) }, label = { Text("Education") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = relationshipStatus, onValueChange = { relationshipStatus = it.take(40) }, label = { Text("Relationship Status") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(
+                value = bio,
+                onValueChange = { bio = it.take(200) },
+                label = { Text(strings.bioLabel) },
+                maxLines = 3,
+                modifier = Modifier.fillMaxWidth().testTag("edit_bio_input")
+            )
 
             Spacer(Modifier.height(6.dp))
 
@@ -325,45 +260,27 @@ fun EditProfileScreen(
                 modifier = Modifier.fillMaxWidth(),
                 testTag = "save_account_settings_button",
                 onClick = {
-                    onSaveCloudinaryConfig(
-                        cloudNameInput.trim().ifBlank { "tocubx11" },
-                        uploadPresetInput.trim().ifBlank { "weapp_preset" }
-                    )
                     onSaveAccount(
-                        displayName, username, email, phone, dob, gender,
-                        selectedCountry, selectedState, city, bio, website, work, education,
-                        relationshipStatus, photoUrl, coverPhotoUrl
+                        displayName,
+                        username,
+                        email,
+                        currentUser.phone,
+                        currentUser.dateOfBirth,
+                        currentUser.gender,
+                        preservedCountry,
+                        preservedState,
+                        currentUser.city,
+                        bio,
+                        currentUser.website,
+                        currentUser.work,
+                        currentUser.education,
+                        currentUser.relationshipStatus,
+                        photoUrl,
+                        coverPhotoUrl
                     )
                 }
             )
             Spacer(Modifier.height(16.dp))
         }
-    }
-
-    if (showCountryPicker) {
-        CountryPickerDialog(
-            title = strings.countryLabel,
-            selectedCode = selectedCountry.code,
-            onDismiss = { showCountryPicker = false },
-            onSelect = { info ->
-                selectedCountry = info
-                selectedState = info.defaultState
-                city = info.defaultCity
-                showCountryPicker = false
-            }
-        )
-    }
-
-    if (showStatePicker) {
-        StatePickerDialog(
-            title = strings.selectStateTitle,
-            country = selectedCountry,
-            selectedState = selectedState,
-            onDismiss = { showStatePicker = false },
-            onSelect = { st ->
-                selectedState = st
-                showStatePicker = false
-            }
-        )
     }
 }

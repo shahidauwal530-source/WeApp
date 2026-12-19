@@ -1,6 +1,8 @@
 package com.example
 
 import android.app.Activity
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -83,7 +85,8 @@ private enum class SecondaryRoute {
     NOTIFICATION_SETTINGS,
     SECURITY_SETTINGS,
     DATA_AND_BATTERY,
-    FIND_FRIENDS
+    FIND_FRIENDS,
+    FRIEND_PROFILE
 }
 
 private data class ActiveSession(
@@ -681,6 +684,31 @@ private fun MainWeAppScaffold(
     val strings = remember(localPrefs.language) { stringsFor(localPrefs.language) }
     var currentTab by remember { mutableStateOf(MainTab.HOME) }
     var secondaryRoute by remember { mutableStateOf(SecondaryRoute.NONE) }
+    var inspectedProfileUserId by remember { mutableStateOf("") }
+
+    fun openUserProfile(targetUid: String) {
+        val clean = targetUid.trim()
+        if (clean.isEmpty()) return
+        if (clean == profile.userId) {
+            secondaryRoute = SecondaryRoute.NONE
+            currentTab = MainTab.PROFILE
+        } else {
+            inspectedProfileUserId = clean
+            secondaryRoute = SecondaryRoute.FRIEND_PROFILE
+        }
+    }
+
+    val appLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(appLifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.checkPendingPaystackPayment()
+                viewModel.refreshProfileSilently()
+            }
+        }
+        appLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { appLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -712,7 +740,7 @@ private fun MainWeAppScaffold(
     }
 
     val publicUsersState by viewModel.publicUsersState.collectAsStateWithLifecycle()
-    val storiesState by viewModel.storiesState.collectAsStateWithLifecycle()
+    val statusesState by viewModel.statusesState.collectAsStateWithLifecycle()
     val postsState by viewModel.postsState.collectAsStateWithLifecycle()
     val hasMorePosts by viewModel.hasMorePosts.collectAsStateWithLifecycle()
     val isLoadingMorePosts by viewModel.isLoadingMorePosts.collectAsStateWithLifecycle()
@@ -836,7 +864,28 @@ private fun MainWeAppScaffold(
                     onReportUser = { targetId, reason, details ->
                         viewModel.submitReport("user", targetId, reason, details)
                     },
+                    onOpenUserProfile = { uid -> openUserProfile(uid) },
                     onBack = { secondaryRoute = SecondaryRoute.NONE }
+                )
+                SecondaryRoute.FRIEND_PROFILE -> FriendProfileScreen(
+                    targetUserId = inspectedProfileUserId,
+                    currentUserId = profile.userId,
+                    onBack = { secondaryRoute = SecondaryRoute.NONE },
+                    onEditOwnProfile = { secondaryRoute = SecondaryRoute.EDIT_PROFILE },
+                    onMessageUser = { peerId, peerName ->
+                        viewModel.startChatWith(
+                            peerId = peerId,
+                            peerName = peerName
+                        ) {
+                            secondaryRoute = SecondaryRoute.NONE
+                            currentTab = MainTab.CHAT
+                        }
+                    },
+                    onOpenUserProfile = { uid -> openUserProfile(uid) },
+                    onLoadProfile = { uid -> viewModel.getFriendProfile(uid) },
+                    onLoadFriends = { uid -> viewModel.getUserFriends(uid) },
+                    onAddFriend = { uid -> viewModel.addFriendQuick(uid) },
+                    onUnfriend = { uid -> viewModel.unfriendQuick(uid) }
                 )
                 SecondaryRoute.NOTIFICATIONS -> NotificationsScreen(
                     notificationsState = notificationsState,
@@ -847,14 +896,9 @@ private fun MainWeAppScaffold(
                 )
                 SecondaryRoute.EDIT_PROFILE -> EditProfileScreen(
                     currentUser = profile,
-                    cloudinaryCloudName = localPrefs.cloudinaryCloudName,
-                    cloudinaryUploadPreset = localPrefs.cloudinaryUploadPreset,
                     isSubmitting = isSubmitting,
                     loadingActions = loadingActions,
                     strings = strings,
-                    onSaveCloudinaryConfig = { cloud, preset ->
-                        scope.launch { prefsStore.setCloudinaryConfig(cloud, preset) }
-                    },
                     onSaveAccount = { displayName, username, email, phone, dob, gender, country, state, city, bio, website, work, education, relationshipStatus, photoUrl, coverPhotoUrl ->
                         viewModel.updateAccountDetails(
                             displayName = displayName,
@@ -1123,7 +1167,20 @@ private fun MainWeAppScaffold(
                     countryCode = profile.countryCode,
                     strings = strings,
                     loadingActions = loadingActions,
-                    onSelectPlan = { plan, ref -> viewModel.upgradePlan(plan, ref) },
+                    onSelectFreePlan = { viewModel.upgradePlan(SubscriptionPlan.FREE, "") },
+                    onStartPaystackCheckout = { plan ->
+                        viewModel.initializePaystackCheckout(plan) { checkoutUrl ->
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(checkoutUrl)))
+                            }.onFailure {
+                                viewModel.showMessage("Unable to open Paystack checkout in browser.")
+                            }
+                        }
+                    },
+                    onCheckPendingPayment = {
+                        viewModel.checkPendingPaystackPayment()
+                        viewModel.refreshProfileSilently()
+                    },
                     onBack = { secondaryRoute = SecondaryRoute.NONE }
                 )
                 SecondaryRoute.NONE -> {
@@ -1135,7 +1192,7 @@ private fun MainWeAppScaffold(
                     when (currentTab) {
                         MainTab.HOME -> HomeFeedScreen(
                             currentUser = profile,
-                            storiesState = storiesState,
+                            statusesState = statusesState,
                             postsState = postsState,
                             feedFilter = feedFilter,
                             likedPostIds = likedPostIds,
@@ -1155,12 +1212,17 @@ private fun MainWeAppScaffold(
                             hasMorePosts = hasMorePosts,
                             isLoadingMorePosts = isLoadingMorePosts,
                             onLoadMorePosts = { viewModel.loadMorePosts() },
-                            cloudinaryCloudName = localPrefs.cloudinaryCloudName,
-                            cloudinaryUploadPreset = localPrefs.cloudinaryUploadPreset,
                             onSelectFeedFilter = { viewModel.selectFeedFilter(it) },
-                            onCreateStory = { caption, style -> viewModel.createStory(caption, style) },
-                            onCreatePost = { content, category, mediaUrl, mediaType ->
-                                viewModel.createPost(content, category, mediaUrl, mediaType)
+                            onCreateStatus = { mediaType, mediaUrl, text, bgColor, onDone ->
+                                viewModel.createStatus(mediaType, mediaUrl, text, bgColor, onDone)
+                            },
+                            onMarkStatusViewed = { statusId -> viewModel.markStatusViewed(statusId) },
+                            onDeleteStatus = { statusId -> viewModel.deleteStatus(statusId) },
+                            onReplyToStatus = { authorId, authorName, replyText ->
+                                viewModel.replyToStatusAuthor(authorId, authorName, replyText)
+                            },
+                            onCreatePost = { content, category, mediaUrl, mediaType, privacy ->
+                                viewModel.createPost(content, category, mediaUrl, mediaType, privacy)
                             },
                             onToggleLike = { viewModel.toggleLikePost(it) },
                             onToggleSavePost = { viewModel.toggleSavePost(it) },
@@ -1187,6 +1249,7 @@ private fun MainWeAppScaffold(
                                     currentTab = MainTab.CHAT
                                 }
                             },
+                            onOpenUserProfile = { uid -> openUserProfile(uid) },
                             onHidePost = { viewModel.hidePost(it) },
                             onMuteUser = { id, name -> viewModel.setSafetyEntry(id, name, "muted") },
                             onUnmuteUser = { id, name -> viewModel.removeSafetyEntry(id, name) },
@@ -1224,10 +1287,15 @@ private fun MainWeAppScaffold(
                             likedCommentIds = likedCommentIds,
                             strings = strings,
                             loadingActions = loadingActions,
-                            cloudinaryCloudName = localPrefs.cloudinaryCloudName,
-                            cloudinaryUploadPreset = localPrefs.cloudinaryUploadPreset,
-                            onSaveCloudinaryConfig = { cloud, preset ->
-                                scope.launch { prefsStore.setCloudinaryConfig(cloud, preset) }
+                            onOpenUserProfile = { uid -> openUserProfile(uid) },
+                            onFetchTrendingSounds = { viewModel.getTrendingSounds() },
+                            onSearchSounds = { q -> viewModel.searchSounds(q) },
+                            onFetchForYouSounds = { viewModel.getForYouSounds() },
+                            onFetchSavedSounds = { viewModel.getSavedSounds() },
+                            onUseSound = { sound -> viewModel.useSound(sound) },
+                            onToggleSaveSound = { sound -> viewModel.toggleSaveSound(sound) },
+                            onUploadCustomSound = { title, artist, genre, streamUrl ->
+                                viewModel.uploadCustomSound(title, artist, genre, streamUrl)
                             },
                             onCreateVideo = { title, caption, cat, dur, theme, videoUrl, musicId, musicName, filterType, reelMode, srcId, srcUrl, srcAuthor, onDone ->
                                 viewModel.createVideoReel(
@@ -1298,10 +1366,14 @@ private fun MainWeAppScaffold(
                             onCreateGroupChat = { groupName, participantIds ->
                                 viewModel.createGroupChat(groupName, participantIds) {}
                             },
-                            onSendMessage = { chatId, _, text, replyId, replySender, replyText ->
+                            onSendMessage = { chatId, _, text, messageType, mediaUrl, audioDurationSec, waveform, replyId, replySender, replyText ->
                                 viewModel.sendChatMessage(
                                     chatId = chatId,
                                     text = text,
+                                    messageType = messageType,
+                                    mediaUrl = mediaUrl,
+                                    audioDurationSec = audioDurationSec,
+                                    waveform = waveform,
                                     replyToMessageId = replyId,
                                     replyToSenderName = replySender,
                                     replyToText = replyText
@@ -1320,6 +1392,10 @@ private fun MainWeAppScaffold(
                             onRemoveSafety = { id, name -> viewModel.removeSafetyEntry(id, name) },
                             onReportUser = { id, reason, details ->
                                 viewModel.submitReport("user", id, reason, details)
+                            },
+                            onOpenUserProfile = { uid -> openUserProfile(uid) },
+                            onSendCallSignal = { targetUserId, chatId, callType, action ->
+                                WeAppSocketManager.sendCallSignal(targetUserId, chatId, callType, action)
                             },
                             onShowMessage = { viewModel.showMessage(it) },
                             onSetTyping = { chatId, typing -> viewModel.setTyping(chatId, typing) }

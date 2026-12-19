@@ -13,6 +13,8 @@ import com.example.data.Post
 import com.example.data.PrivateUser
 import com.example.data.PublicUser
 import com.example.data.SafetyListEntry
+import com.example.data.SoundTrack
+import com.example.data.StatusItem
 import com.example.data.Story
 import com.example.data.UserNotification
 import com.example.data.VideoReel
@@ -94,6 +96,65 @@ data class StoriesResponse(val stories: List<Story> = emptyList())
 
 @Keep
 data class StoryResponse(val story: Story? = null)
+
+@Keep
+data class StatusFeedResponse(val statuses: List<StatusItem> = emptyList())
+
+@Keep
+data class StatusSingleResponse(
+    val ok: Boolean = false,
+    val viewsCount: Int = 0,
+    val status: StatusItem? = null
+)
+
+@Keep
+data class PaystackInitResponse(
+    val authorizationUrl: String = "",
+    val reference: String = "",
+    val plan: String = "PRO",
+    val amountNgn: Long = 1500L,
+    val bonusCoins: Long = 300L
+)
+
+@Keep
+data class PaystackVerifyResponse(
+    val verified: Boolean = false,
+    val status: String = "pending",
+    val user: PrivateUser? = null
+)
+
+@Keep
+data class SoundsResponse(val sounds: List<SoundTrack> = emptyList())
+
+@Keep
+data class SoundActionResponse(
+    val ok: Boolean = false,
+    val saved: Boolean = false,
+    val sound: SoundTrack? = null
+)
+
+@Keep
+data class FriendProfileResponse(
+    val user: PublicUser? = null,
+    val friendsCount: Int = 0,
+    val previewFriends: List<PublicUser> = emptyList(),
+    val friendshipStatus: String = "none",
+    val pendingRequestId: String = "",
+    val canSeeFriendsOnlyPosts: Boolean = false,
+    val hiddenFriendsOnlyCount: Int = 0,
+    val posts: List<Post> = emptyList(),
+    val photos: List<String> = emptyList()
+)
+
+@Keep
+data class UserFriendsListResponse(val friends: List<PublicUser> = emptyList())
+
+@Keep
+data class FriendQuickActionResponse(
+    val ok: Boolean = false,
+    val alreadyFriends: Boolean = false,
+    val status: String = "none"
+)
 
 @Keep
 data class PostsResponse(
@@ -458,11 +519,20 @@ data class FollowUserRequest(val targetName: String)
 data class CreateStoryRequest(val caption: String, val accentStyle: String)
 
 @Keep
+data class CreateStatusRequest(
+    val mediaType: String = "text", // image | video | text
+    val mediaUrl: String = "",
+    val text: String = "",
+    val backgroundColor: String = "#7C3AED"
+)
+
+@Keep
 data class CreatePostRequest(
     val content: String,
     val category: String,
     val mediaUrl: String = "",
-    val mediaType: String = "none"
+    val mediaType: String = "none",
+    val privacy: String = "Public"
 )
 
 @Keep
@@ -508,6 +578,10 @@ data class CreateGroupChatRequest(
 @Keep
 data class SendMessageRequest(
     val text: String,
+    val messageType: String = "text", // text | audio | image | video
+    val mediaUrl: String = "",
+    val audioDurationSec: Int = 0,
+    val waveform: List<Int> = emptyList(),
     val replyToMessageId: String = "",
     val replyToSenderName: String = "",
     val replyToText: String = ""
@@ -534,6 +608,29 @@ data class AdjustViewerRequest(val delta: Int)
 data class UpgradePlanRequest(
     val plan: String,
     val paystackReference: String = ""
+)
+
+@Keep
+data class PaystackInitRequest(val plan: String)
+
+@Keep
+data class UploadSoundRequest(
+    val title: String,
+    val artist: String = "",
+    val genre: String = "Original",
+    val streamUrl: String,
+    val artworkUrl: String = "",
+    val durationSec: Int = 30
+)
+
+@Keep
+data class SoundActionRequest(
+    val title: String = "",
+    val artist: String = "",
+    val artworkUrl: String = "",
+    val streamUrl: String = "",
+    val genre: String = "Trending",
+    val source: String = "audius"
 )
 
 @Keep

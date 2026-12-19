@@ -95,6 +95,21 @@ const WithdrawRecordSchema = new Schema(
 );
 WithdrawRecordSchema.index({ userId: 1, idempotencyKey: 1 }, { unique: true });
 
+const PaymentTransactionSchema = new Schema(
+  {
+    reference: { type: String, required: true, unique: true, index: true },
+    userId: { type: String, required: true, index: true },
+    email: { type: String, default: '' },
+    plan: { type: String, enum: ['PRO', 'VIP'], required: true },
+    amountNgn: { type: Number, required: true },
+    bonusCoins: { type: Number, default: 300 },
+    status: { type: String, enum: ['pending', 'success', 'failed'], default: 'pending', index: true },
+    authorizationUrl: { type: String, default: '' },
+    paidAt: { type: Date, default: null }
+  },
+  { timestamps: true }
+);
+
 module.exports = {
   GameChallenge: mongoose.models.GameChallenge || mongoose.model('GameChallenge', GameChallengeSchema),
   MarketplaceListing:
@@ -103,5 +118,7 @@ module.exports = {
   LiveMessage: mongoose.models.LiveMessage || mongoose.model('LiveMessage', LiveMessageSchema),
   WalletTransaction:
     mongoose.models.WalletTransaction || mongoose.model('WalletTransaction', WalletTransactionSchema),
-  WithdrawRecord: mongoose.models.WithdrawRecord || mongoose.model('WithdrawRecord', WithdrawRecordSchema)
+  WithdrawRecord: mongoose.models.WithdrawRecord || mongoose.model('WithdrawRecord', WithdrawRecordSchema),
+  PaymentTransaction:
+    mongoose.models.PaymentTransaction || mongoose.model('PaymentTransaction', PaymentTransactionSchema)
 };

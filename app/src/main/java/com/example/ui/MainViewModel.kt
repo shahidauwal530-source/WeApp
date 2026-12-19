@@ -94,8 +94,14 @@ class MainViewModel(
     val storiesState: StateFlow<UiState<List<Story>>> =
         repository.observeStories().toUiStateFlow("stories")
 
+    val statusesState: StateFlow<UiState<List<StatusItem>>> =
+        repository.observeStatuses().toUiStateFlow("statuses")
+
     val postsState: StateFlow<UiState<List<Post>>> =
         repository.observePosts().toUiStateFlow("posts")
+
+    private val _pendingPaystackRef = MutableStateFlow<String?>(null)
+    val pendingPaystackRef: StateFlow<String?> = _pendingPaystackRef.asStateFlow()
 
     val hasMorePosts: StateFlow<Boolean> = repository.hasMorePosts
     val isLoadingMorePosts: StateFlow<Boolean> = repository.isLoadingMorePosts
@@ -568,8 +574,70 @@ class MainViewModel(
             repo.markAllNotificationsRead()
         }
 
+    fun createStatus(
+        mediaType: String,
+        mediaUrl: String = "",
+        text: String = "",
+        backgroundColor: String = "#7C3AED",
+        onDone: () -> Unit = {}
+    ) {
+        if (ACTION_CREATE_STORY in _loadingActions.value) return
+        viewModelScope.launch {
+            beginAction(ACTION_CREATE_STORY)
+            try {
+                repository.createStatus(mediaType, mediaUrl, text, backgroundColor).fold(
+                    onSuccess = {
+                        _statusBanner.value = "Status shared! Visible for 24 hours."
+                        onDone()
+                    },
+                    onFailure = { err ->
+                        _statusBanner.value = err.localizedMessage ?: "Failed to post status"
+                    }
+                )
+            } finally {
+                endAction(ACTION_CREATE_STORY)
+            }
+        }
+    }
+
+    fun markStatusViewed(statusId: String) {
+        viewModelScope.launch { repository.markStatusViewed(statusId) }
+    }
+
+    fun deleteStatus(statusId: String, onDone: () -> Unit = {}) =
+        launchMutation("delete_status_$statusId", "Status deleted") { repo ->
+            repo.deleteStatus(statusId).also { if (it.isSuccess) onDone() }
+        }
+
+    fun replyToStatusAuthor(authorId: String, authorName: String, replyText: String, onDone: () -> Unit = {}) {
+        val cleanReply = replyText.trim()
+        if (cleanReply.isEmpty() || authorId == currentUserId) return
+        viewModelScope.launch {
+            beginAction("reply_status_$authorId")
+            try {
+                repository.startOrGetChat(authorId, authorName.ifBlank { "WeApp User" }).fold(
+                    onSuccess = { chatId ->
+                        repository.sendChatMessage(
+                            chatId = chatId,
+                            text = "Replied to your status: $cleanReply"
+                        ).fold(
+                            onSuccess = {
+                                _statusBanner.value = "Reply sent to $authorName"
+                                onDone()
+                            },
+                            onFailure = { e -> _statusBanner.value = e.localizedMessage ?: "Failed to send reply" }
+                        )
+                    },
+                    onFailure = { e -> _statusBanner.value = e.localizedMessage ?: "Unable to open chat" }
+                )
+            } finally {
+                endAction("reply_status_$authorId")
+            }
+        }
+    }
+
     fun createStory(caption: String, accentStyle: String) =
-        launchMutation(ACTION_CREATE_STORY, "Story posted!") { repo ->
+        launchMutation(ACTION_CREATE_STORY, "Status posted!") { repo ->
             repo.createStory(caption, accentStyle)
         }
 
@@ -577,10 +645,11 @@ class MainViewModel(
         content: String,
         category: String,
         mediaUrl: String = "",
-        mediaType: String = "none"
+        mediaType: String = "none",
+        privacy: String = "Public"
     ) =
         launchMutation(ACTION_CREATE_POST, "Post published! +10 Coins") { repo ->
-            repo.createPost(content, category, mediaUrl, mediaType)
+            repo.createPost(content, category, mediaUrl, mediaType, privacy)
         }
 
     fun toggleLikePost(postId: String) {
@@ -820,11 +889,25 @@ class MainViewModel(
     fun sendChatMessage(
         chatId: String,
         text: String,
+        messageType: String = "text",
+        mediaUrl: String = "",
+        audioDurationSec: Int = 0,
+        waveform: List<Int> = emptyList(),
         replyToMessageId: String = "",
         replyToSenderName: String = "",
         replyToText: String = ""
     ) = launchMutation(ACTION_SEND_CHAT) { repo ->
-        repo.sendChatMessage(chatId, text, replyToMessageId, replyToSenderName, replyToText)
+        repo.sendChatMessage(
+            chatId = chatId,
+            text = text,
+            messageType = messageType,
+            mediaUrl = mediaUrl,
+            audioDurationSec = audioDurationSec,
+            waveform = waveform,
+            replyToMessageId = replyToMessageId,
+            replyToSenderName = replyToSenderName,
+            replyToText = replyToText
+        )
     }
 
     fun toggleStarChatMessage(chatId: String, messageId: String, currentlyStarred: Boolean) {
@@ -901,9 +984,87 @@ class MainViewModel(
     }
 
     fun upgradePlan(plan: SubscriptionPlan, paystackReference: String = "") =
-        launchMutation("upgrade_${plan.code}", "Upgraded to ${plan.code}!") { repo ->
+        launchMutation("upgrade_${plan.code}", "PRO Active! +${plan.bonusCoins} WeCoins") { repo ->
             repo.upgradeSubscription(plan, paystackReference)
         }
+
+    fun initializePaystackCheckout(
+        plan: SubscriptionPlan,
+        onCheckoutUrl: (String) -> Unit
+    ) {
+        if (plan == SubscriptionPlan.FREE) return
+        val key = "paystack_init_${plan.code}"
+        if (key in _loadingActions.value) return
+        viewModelScope.launch {
+            beginAction(key)
+            try {
+                repository.initializePaystackCheckout(plan).fold(
+                    onSuccess = { res ->
+                        if (res.authorizationUrl.startsWith("https://")) {
+                            _pendingPaystackRef.value = res.reference
+                            onCheckoutUrl(res.authorizationUrl)
+                        } else {
+                            _statusBanner.value = "Paystack checkout URL unavailable."
+                        }
+                    },
+                    onFailure = { err ->
+                        _statusBanner.value = err.localizedMessage ?: "Unable to start Paystack payment"
+                    }
+                )
+            } finally {
+                endAction(key)
+            }
+        }
+    }
+
+    fun checkPendingPaystackPayment() {
+        val ref = _pendingPaystackRef.value ?: return
+        viewModelScope.launch {
+            repository.verifyPaystackPaymentStatus(ref).onSuccess { res ->
+                if (res.verified) {
+                    _pendingPaystackRef.value = null
+                    _statusBanner.value = "PRO Active! Membership & bonus WeCoins unlocked."
+                }
+            }
+        }
+    }
+
+    fun refreshProfileSilently() {
+        viewModelScope.launch {
+            repository.refreshProfileAndWallet()
+        }
+    }
+
+    // --- Sounds & Audius ---
+
+    suspend fun getTrendingSounds(): Result<List<SoundTrack>> = repository.getTrendingSounds()
+    suspend fun searchSounds(query: String): Result<List<SoundTrack>> = repository.searchSounds(query)
+    suspend fun getForYouSounds(): Result<List<SoundTrack>> = repository.getForYouSounds()
+    suspend fun getSavedSounds(): Result<List<SoundTrack>> = repository.getSavedSounds()
+    suspend fun useSound(sound: SoundTrack): Result<SoundTrack?> = repository.useSound(sound)
+    suspend fun toggleSaveSound(sound: SoundTrack): Result<SoundTrack?> = repository.toggleSaveSound(sound)
+    suspend fun uploadCustomSound(
+        title: String,
+        artist: String,
+        genre: String,
+        streamUrl: String,
+        artworkUrl: String = "",
+        durationSec: Int = 30
+    ): Result<SoundTrack?> = repository.uploadCustomSound(title, artist, genre, streamUrl, artworkUrl, durationSec)
+
+    // --- Friend Profile ---
+
+    suspend fun getFriendProfile(userId: String): Result<FriendProfileData> =
+        repository.getFriendProfile(userId)
+
+    suspend fun getUserFriends(userId: String): Result<List<PublicUser>> =
+        repository.getUserFriends(userId)
+
+    suspend fun addFriendQuick(userId: String): Result<String> =
+        repository.addFriendQuick(userId)
+
+    suspend fun unfriendQuick(userId: String): Result<String> =
+        repository.unfriendUserQuick(userId)
 
     fun withdrawCoins(
         amountCoins: Long,

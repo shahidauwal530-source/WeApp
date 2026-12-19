@@ -935,4 +935,101 @@ class WeAppApiServiceTest {
         assertTrue(reportRes.ok)
         assertTrue(recorded[2].body.contains("\"targetType\":\"reel\""))
     }
+
+    @Test
+    fun `status 24h, paystack checkout, sounds, friend profile, codm, and voice waveform serialize properly`() = runTest {
+        val (service, recorded) = createMockService(tokenProvider = { "jwt_v2_999" }) { req ->
+            when {
+                req.method == "POST" && req.path == "/api/status" -> 201 to """
+                    {"status":{"id":"st_1","authorId":"u_01","authorName":"Aminu","mediaType":"text","text":"Sannu WeApp","backgroundColor":"#7C3AED","expiresAt":1800000000000}}
+                """.trimIndent()
+                req.method == "GET" && req.path == "/api/status/feed" -> 200 to """
+                    {"statuses":[{"id":"st_1","authorId":"u_01","authorName":"Aminu","mediaType":"text","text":"Sannu WeApp","viewsCount":3,"viewedByMe":false}]}
+                """.trimIndent()
+                req.method == "POST" && req.path == "/api/status/st_1/view" -> 200 to """
+                    {"status":{"id":"st_1","viewsCount":4,"viewedByMe":true}}
+                """.trimIndent()
+                req.method == "POST" && req.path == "/api/payments/initialize" -> 200 to """
+                    {"authorizationUrl":"https://checkout.paystack.com/xyz123","accessCode":"acc_123","reference":"weapp_pro_ref_1","plan":"PRO"}
+                """.trimIndent()
+                req.method == "GET" && req.path == "/api/payments/verify/weapp_pro_ref_1" -> 200 to """
+                    {"verified":true,"status":"success","plan":"PRO","user":{"id":"u_01","userId":"u_01","plan":"PRO","coins":500}}
+                """.trimIndent()
+                req.method == "GET" && req.path == "/api/sounds/trending" -> 200 to """
+                    {"sounds":[{"id":"snd_1","title":"Arewa Vibe","artist":"DJ Kano","plays":200,"usesCount":12,"likesCount":30,"viewsCount":100,"trendingScore":370,"streamUrl":"https://discoveryprovider.audius.co/v1/tracks/1/stream"}]}
+                """.trimIndent()
+                req.method == "GET" && req.path == "/api/users/u_02/profile" -> 200 to """
+                    {
+                      "user":{"id":"u_02","userId":"u_02","username":"zainab","displayName":"Zainab Musa"},
+                      "friendshipStatus":"friends",
+                      "friendsCount":1200,
+                      "previewFriends":[{"id":"u_03","userId":"u_03","username":"musa","displayName":"Musa"}],
+                      "posts":[{"id":"p_9","authorId":"u_02","content":"Friends only post","postPrivacy":"Friends Only"}],
+                      "photos":["https://res.cloudinary.com/demo/image/upload/p1.jpg"],
+                      "canSeeFriendsOnlyPosts":true
+                    }
+                """.trimIndent()
+                req.method == "POST" && req.path == "/api/chats/c_1/messages" -> 201 to """{"ok":true}"""
+                else -> 404 to """{"error":"Not found"}"""
+            }
+        }
+
+        // Game catalog verifies CODM (not truncated "CO")
+        assertTrue(com.example.data.SupportedGames.all.contains("CODM"))
+        assertFalse(com.example.data.SupportedGames.all.contains("CO"))
+
+        val createdStatus = service.createStatus(
+            com.example.data.remote.CreateStatusRequest(
+                mediaType = "text",
+                text = "Sannu WeApp",
+                backgroundColor = "#7C3AED"
+            )
+        ).status
+        assertEquals("st_1", createdStatus?.id)
+        assertEquals("#7C3AED", createdStatus?.backgroundColor)
+
+        val feedStatuses = service.getStatusFeed().statuses
+        assertEquals(1, feedStatuses.size)
+        val viewedStatus = service.markStatusViewed("st_1").status
+        assertEquals(4, viewedStatus?.viewsCount)
+        assertTrue(viewedStatus?.viewedByMe == true)
+
+        val payInit = service.initializePaystackPayment(com.example.data.remote.PaystackInitRequest("PRO"))
+        assertEquals("https://checkout.paystack.com/xyz123", payInit.authorizationUrl)
+        assertEquals("weapp_pro_ref_1", payInit.reference)
+
+        val payVerify = service.verifyPaystackPayment("weapp_pro_ref_1")
+        assertTrue(payVerify.verified)
+        assertEquals("PRO", payVerify.user?.plan)
+        assertEquals(500L, payVerify.user?.coins)
+
+        val sounds = service.getTrendingSounds().sounds
+        assertEquals("Arewa Vibe", sounds.single().title)
+        assertEquals(370L, sounds.single().trendingScore)
+
+        val fp = service.getUserProfile("u_02")
+        assertEquals("friends", fp.friendshipStatus)
+        assertEquals(1200, fp.friendsCount)
+        assertEquals(1, fp.photos.size)
+        assertEquals("Friends Only", fp.posts.single().postPrivacy)
+
+        val audioSend = service.sendChatMessage(
+            "c_1",
+            SendMessageRequest(
+                text = "Voice note (0:04)",
+                messageType = "audio",
+                mediaUrl = "https://res.cloudinary.com/demo/video/upload/voice.m4a",
+                audioDurationSec = 4,
+                waveform = listOf(12, 48, 82, 34)
+            )
+        )
+        assertTrue(audioSend.ok)
+        assertTrue(recorded.last().body.contains("\"messageType\":\"audio\""))
+        assertTrue(recorded.last().body.contains("\"waveform\":[12,48,82,34]"))
+
+        // Audio upload allowlist validation
+        assertTrue(CloudinaryUploader.isSafeUploadExtensionAndMime("beat.mp3", "audio/mpeg", isVideo = false, isAudio = true))
+        assertTrue(CloudinaryUploader.isSafeUploadExtensionAndMime("voice.m4a", "audio/mp4", isVideo = false, isAudio = true))
+        assertFalse(CloudinaryUploader.isSafeUploadExtensionAndMime("script.html", "text/html", isVideo = false, isAudio = true))
+    }
 }

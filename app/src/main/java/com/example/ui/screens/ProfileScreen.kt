@@ -39,6 +39,7 @@ import com.example.ui.components.EditPostCaptionDialog
 import com.example.ui.components.PostOptionsPinkSheet
 import com.example.ui.components.ShareTargetPickerPinkSheet
 import com.example.ui.components.sharePostToWhatsApp
+import com.example.ui.screens.reels.ReelVideoPlayerBox
 
 @Composable
 fun ProfileScreen(
@@ -231,7 +232,7 @@ fun ProfileScreen(
                     ProfileActionCard(
                         icon = Icons.Filled.WorkspacePremium,
                         title = strings.subscriptionTitle,
-                        subtitle = currentUser.plan,
+                        subtitle = if (currentUser.plan.equals("FREE", ignoreCase = true)) currentUser.plan else "PRO Active",
                         accent = WePurple,
                         modifier = Modifier.weight(1f),
                         testTag = "profile_subscription_card",
@@ -339,6 +340,51 @@ fun ProfileScreen(
                                     .clip(RoundedCornerShape(12.dp)),
                                 contentScale = ContentScale.Crop
                             )
+                        } else if (post.mediaType == "video" && post.mediaUrl.isNotBlank()) {
+                            var isPlaying by remember(post.id) { mutableStateOf(false) }
+                            var isMuted by remember(post.id) { mutableStateOf(false) }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(220.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.Black)
+                                    .clickable { isPlaying = !isPlaying }
+                            ) {
+                                ReelVideoPlayerBox(
+                                    videoUrl = post.mediaUrl,
+                                    isPlaying = isPlaying,
+                                    isMuted = isMuted,
+                                    allowAutoPreload = false,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                if (!isPlaying) {
+                                    Surface(
+                                        shape = androidx.compose.foundation.shape.CircleShape,
+                                        color = WePurple.copy(alpha = 0.88f),
+                                        modifier = Modifier
+                                            .align(Alignment.Center)
+                                            .size(54.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(Icons.Filled.PlayArrow, contentDescription = "Play video", tint = Color.White, modifier = Modifier.size(30.dp))
+                                        }
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { isMuted = !isMuted },
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(6.dp)
+                                        .size(48.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isMuted) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp,
+                                        contentDescription = "Toggle mute",
+                                        tint = Color.White
+                                    )
+                                }
+                            }
                         }
                         Text(
                             text = "❤️ ${post.likesCount}  •  💬 ${post.commentsCount}  •  ↗ ${post.sharesCount}",

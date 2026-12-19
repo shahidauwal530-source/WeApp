@@ -30,6 +30,7 @@ class WeAppRepository(
     private val _privateUser = MutableStateFlow(initialUser)
     private val _publicUsers = MutableStateFlow<List<PublicUser>>(emptyList())
     private val _stories = MutableStateFlow<List<Story>>(emptyList())
+    private val _statuses = MutableStateFlow<List<StatusItem>>(emptyList())
     private val _posts = MutableStateFlow<List<Post>>(emptyList())
     private val _savedPosts = MutableStateFlow<List<Post>>(emptyList())
     private val _likedPostIds = MutableStateFlow<Set<String>>(emptySet())
@@ -67,7 +68,8 @@ class WeAppRepository(
             coroutineScope {
                 launch { _privateUser.value = api().getMe().user }
                 launch { _publicUsers.value = api().getPublicUsers().users.filter { it.accountStatus != "deactivated" } }
-                launch { _stories.value = api().getStories().stories }
+                launch { runCatching { _stories.value = api().getStories().stories } }
+                launch { runCatching { _statuses.value = api().getStatusFeed().statuses } }
                 launch {
                     val pageRes = api().getPosts(page = 1, limit = FEED_PAGE_SIZE)
                     _posts.value = pageRes.posts
@@ -145,7 +147,8 @@ class WeAppRepository(
                 launch { _privateUser.value = api().getMe().user }
                 launch { refreshLoadedPostsWindow() }
                 launch { _savedPosts.value = api().getSavedPosts().posts }
-                launch { _stories.value = api().getStories().stories }
+                launch { runCatching { _stories.value = api().getStories().stories } }
+                launch { runCatching { _statuses.value = api().getStatusFeed().statuses } }
                 launch {
                     val prefs = api().getFeedPreferences()
                     _likedPostIds.value = prefs.likedPostIds.toSet()
@@ -247,6 +250,8 @@ class WeAppRepository(
     fun observePublicUsers(): Flow<List<PublicUser>> = _publicUsers.asStateFlow()
 
     fun observeStories(): Flow<List<Story>> = _stories.asStateFlow()
+
+    fun observeStatuses(): Flow<List<StatusItem>> = _statuses.asStateFlow()
 
     fun observePosts(): Flow<List<Post>> = _posts.asStateFlow()
 
@@ -725,6 +730,44 @@ class WeAppRepository(
         }
     }
 
+    suspend fun initializePaystackCheckout(plan: SubscriptionPlan): Result<PaystackInitResponse> {
+        return try {
+            val res = api().initializePaystackPayment(PaystackInitRequest(plan = plan.code))
+            _isServerReachable.value = true
+            Result.success(res)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
+        }
+    }
+
+    suspend fun verifyPaystackPaymentStatus(reference: String): Result<PaystackVerifyResponse> {
+        return try {
+            val res = api().verifyPaystackPayment(reference)
+            res.user?.let { _privateUser.value = it }
+            if (res.verified) {
+                runCatching {
+                    _walletTransactions.value = api().getWalletTransactions().transactions
+                    _notifications.value = api().getNotifications().notifications
+                }
+            }
+            Result.success(res)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
+        }
+    }
+
+    suspend fun refreshProfileAndWallet(): Result<Unit> = runApiMutation {
+        _privateUser.value = api().getMe().user
+        runCatching {
+            _walletTransactions.value = api().getWalletTransactions().transactions
+            _notifications.value = api().getNotifications().notifications
+        }
+    }
+
     suspend fun withdrawCoins(
         amountCoins: Long,
         payoutMethod: String,
@@ -751,7 +794,45 @@ class WeAppRepository(
         }
     }
 
-    // --- Stories & Posts ---
+    // --- WhatsApp-style 24h Status, Legacy Stories & Posts ---
+
+    suspend fun createStatus(
+        mediaType: String,
+        mediaUrl: String = "",
+        text: String = "",
+        backgroundColor: String = "#7C3AED"
+    ): Result<Unit> = runApiMutation {
+        val safeType = if (mediaType in listOf("image", "video", "text")) mediaType else "text"
+        val created = api().createStatus(
+            CreateStatusRequest(
+                mediaType = safeType,
+                mediaUrl = mediaUrl.trim(),
+                text = text.trim().take(500),
+                backgroundColor = backgroundColor
+            )
+        ).status
+        if (created != null) {
+            _statuses.value = listOf(created) + _statuses.value.filterNot { it.id == created.id }
+        }
+        runCatching { _statuses.value = api().getStatusFeed().statuses }
+    }
+
+    suspend fun markStatusViewed(statusId: String): Result<Unit> = runApiMutation {
+        val res = api().markStatusViewed(statusId)
+        val updated = res.status
+        _statuses.value = _statuses.value.map { item ->
+            if (item.id == statusId) {
+                updated ?: item.copy(viewedByMe = true, viewsCount = res.viewsCount.coerceAtLeast(item.viewsCount))
+            } else {
+                item
+            }
+        }
+    }
+
+    suspend fun deleteStatus(statusId: String): Result<Unit> = runApiMutation {
+        api().deleteStatus(statusId)
+        _statuses.value = _statuses.value.filterNot { it.id == statusId }
+    }
 
     suspend fun createStory(caption: String, accentStyle: String): Result<Unit> = runApiMutation {
         val cleanCaption = caption.trim().take(120)
@@ -767,19 +848,22 @@ class WeAppRepository(
         content: String,
         category: String,
         mediaUrl: String = "",
-        mediaType: String = "none"
+        mediaType: String = "none",
+        privacy: String = "Public"
     ): Result<Unit> = runApiMutation {
         val cleanContent = content.trim().take(5000)
         val cleanCat = category.trim().ifBlank { "Social" }.take(40)
         val cleanMediaUrl = mediaUrl.trim()
         val safeMediaType = if (cleanMediaUrl.isNotEmpty() && mediaType in listOf("image", "video")) mediaType else "none"
+        val safePrivacy = if (privacy in listOf("Public", "Friends Only", "Only Me")) privacy else "Public"
         require(cleanContent.isNotEmpty() || cleanMediaUrl.isNotEmpty()) { "Post content or media cannot be empty" }
         api().createPost(
             CreatePostRequest(
                 content = cleanContent,
                 category = cleanCat,
                 mediaUrl = if (safeMediaType == "none") "" else cleanMediaUrl,
-                mediaType = safeMediaType
+                mediaType = safeMediaType,
+                privacy = safePrivacy
             )
         ).post?.let { created ->
             _posts.value = listOf(created) + _posts.value.filterNot { it.id == created.id }
@@ -1028,16 +1112,32 @@ class WeAppRepository(
     suspend fun sendChatMessage(
         chatId: String,
         text: String,
+        messageType: String = "text",
+        mediaUrl: String = "",
+        audioDurationSec: Int = 0,
+        waveform: List<Int> = emptyList(),
         replyToMessageId: String = "",
         replyToSenderName: String = "",
         replyToText: String = ""
     ): Result<Unit> = runApiMutation {
-        val cleanText = text.trim().take(1000)
-        require(cleanText.isNotEmpty()) { "Message cannot be empty" }
+        val safeType = if (messageType in listOf("text", "audio", "image", "video")) messageType else "text"
+        val cleanText = text.trim().take(1000).ifBlank {
+            when (safeType) {
+                "audio" -> "🎤 Voice message"
+                "image" -> "📷 Photo"
+                "video" -> "🎬 Video"
+                else -> ""
+            }
+        }
+        require(cleanText.isNotEmpty() || mediaUrl.isNotBlank()) { "Message cannot be empty" }
         api().sendChatMessage(
             chatId = chatId,
             body = SendMessageRequest(
                 text = cleanText,
+                messageType = safeType,
+                mediaUrl = mediaUrl.trim(),
+                audioDurationSec = audioDurationSec.coerceIn(0, 600),
+                waveform = waveform.take(48),
                 replyToMessageId = replyToMessageId.trim().take(64),
                 replyToSenderName = replyToSenderName.trim().take(60),
                 replyToText = replyToText.trim().take(240)
@@ -1045,6 +1145,109 @@ class WeAppRepository(
         )
         detailRefreshSignal.tryEmit(Unit)
         runCatching { _chats.value = api().getChats().chats }
+    }
+
+    // --- Sounds & Audius ---
+
+    suspend fun getTrendingSounds(): Result<List<SoundTrack>> = runCatching {
+        api().getTrendingSounds().sounds
+    }
+
+    suspend fun searchSounds(query: String): Result<List<SoundTrack>> = runCatching {
+        api().searchSounds(query.trim()).sounds
+    }
+
+    suspend fun getForYouSounds(): Result<List<SoundTrack>> = runCatching {
+        api().getForYouSounds().sounds
+    }
+
+    suspend fun getSavedSounds(): Result<List<SoundTrack>> = runCatching {
+        api().getSavedSounds().sounds
+    }
+
+    suspend fun useSound(sound: SoundTrack): Result<SoundTrack?> = runCatching {
+        api().useSound(
+            soundId = sound.soundId.ifBlank { sound.id },
+            body = SoundActionRequest(
+                title = sound.title,
+                artist = sound.artist,
+                artworkUrl = sound.artworkUrl,
+                streamUrl = sound.streamUrl,
+                genre = sound.genre,
+                source = sound.source
+            )
+        ).sound
+    }
+
+    suspend fun toggleSaveSound(sound: SoundTrack): Result<SoundTrack?> = runCatching {
+        api().toggleSaveSound(
+            soundId = sound.soundId.ifBlank { sound.id },
+            body = SoundActionRequest(
+                title = sound.title,
+                artist = sound.artist,
+                artworkUrl = sound.artworkUrl,
+                streamUrl = sound.streamUrl,
+                genre = sound.genre,
+                source = sound.source
+            )
+        ).sound
+    }
+
+    suspend fun uploadCustomSound(
+        title: String,
+        artist: String,
+        genre: String,
+        streamUrl: String,
+        artworkUrl: String = "",
+        durationSec: Int = 30
+    ): Result<SoundTrack?> = runCatching {
+        api().uploadCustomSound(
+            UploadSoundRequest(
+                title = title.trim().take(120),
+                artist = artist.trim().take(80),
+                genre = genre.trim().ifBlank { "Original" }.take(40),
+                streamUrl = streamUrl.trim(),
+                artworkUrl = artworkUrl.trim(),
+                durationSec = durationSec.coerceIn(3, 180)
+            )
+        ).sound
+    }
+
+    // --- Friend Profile ---
+
+    suspend fun getFriendProfile(targetUserId: String): Result<FriendProfileData> {
+        return try {
+            val res = api().getUserProfile(targetUserId)
+            Result.success(
+                FriendProfileData(
+                    user = res.user ?: PublicUser(id = targetUserId, userId = targetUserId),
+                    friendsCount = res.friendsCount,
+                    previewFriends = res.previewFriends,
+                    friendshipStatus = res.friendshipStatus,
+                    pendingRequestId = res.pendingRequestId,
+                    canSeeFriendsOnlyPosts = res.canSeeFriendsOnlyPosts,
+                    hiddenFriendsOnlyCount = res.hiddenFriendsOnlyCount,
+                    posts = res.posts,
+                    photos = res.photos
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
+        }
+    }
+
+    suspend fun getUserFriends(targetUserId: String): Result<List<PublicUser>> = runCatching {
+        api().getUserFriends(targetUserId).friends
+    }
+
+    suspend fun addFriendQuick(targetUserId: String): Result<String> = runCatching {
+        api().addFriend(SendFriendRequestBody(targetUserId)).status
+    }
+
+    suspend fun unfriendUserQuick(targetUserId: String): Result<String> = runCatching {
+        api().unfriendUser(SendFriendRequestBody(targetUserId)).status
     }
 
     suspend fun toggleStarChatMessage(

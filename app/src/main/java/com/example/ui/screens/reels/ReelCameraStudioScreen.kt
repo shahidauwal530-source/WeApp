@@ -56,6 +56,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.data.SoundTrack
 import com.example.data.VideoReel
 import com.example.media.ReelAudioLoopPlayer
 import com.example.media.ReelFilter
@@ -75,6 +76,13 @@ fun ReelCameraStudioScreen(
     sourceReel: VideoReel?,
     initialFilter: ReelFilter = ReelFilter.NORMAL,
     initialMusic: ReelMusicTrack = ReelMusicCatalog.ORIGINAL,
+    onFetchTrendingSounds: suspend () -> Result<List<SoundTrack>> = { Result.success(emptyList()) },
+    onSearchSounds: suspend (String) -> Result<List<SoundTrack>> = { Result.success(emptyList()) },
+    onFetchForYouSounds: suspend () -> Result<List<SoundTrack>> = { Result.success(emptyList()) },
+    onFetchSavedSounds: suspend () -> Result<List<SoundTrack>> = { Result.success(emptyList()) },
+    onUseSound: suspend (SoundTrack) -> Result<SoundTrack?> = { Result.success(it) },
+    onToggleSaveSound: suspend (SoundTrack) -> Result<SoundTrack?> = { Result.success(it) },
+    onUploadCustomSound: suspend (title: String, artist: String, genre: String, streamUrl: String) -> Result<SoundTrack?> = { _, _, _, _ -> Result.success(null) },
     onClose: () -> Unit,
     onVideoReady: (videoUri: Uri, filter: ReelFilter, music: ReelMusicTrack, fromGallery: Boolean) -> Unit
 ) {
@@ -148,7 +156,7 @@ fun ReelCameraStudioScreen(
                         runCatching { activeRecording?.stop() }
                     }
                     runCatching { activeCamera?.cameraControl?.enableTorch(false) }
-                    studioAudioPlayer.sync(null, shouldPlay = false)
+                    studioAudioPlayer.syncTrack(null, null, shouldPlay = false)
                 }
                 else -> Unit
             }
@@ -163,8 +171,9 @@ fun ReelCameraStudioScreen(
     }
 
     LaunchedEffect(isRecording, selectedMusic) {
-        studioAudioPlayer.sync(
+        studioAudioPlayer.syncTrack(
             rawResId = selectedMusic.rawResId,
+            streamUrl = selectedMusic.streamUrl,
             shouldPlay = isRecording,
             muted = false
         )
@@ -469,7 +478,7 @@ fun ReelCameraStudioScreen(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = if (selectedMusic.rawResId == null) "Add Sound" else selectedMusic.title,
+                        text = if (selectedMusic.id.isBlank()) "Add Sound" else selectedMusic.title,
                         color = Color.White,
                         style = MaterialTheme.typography.labelLarge,
                         maxLines = 1,
@@ -758,8 +767,15 @@ fun ReelCameraStudioScreen(
     }
 
     if (showMusicPicker) {
-        ReelMusicPickerSheet(
+        SoundPickerScreen(
             selectedTrack = selectedMusic,
+            onFetchTrendingSounds = onFetchTrendingSounds,
+            onSearchSounds = onSearchSounds,
+            onFetchForYouSounds = onFetchForYouSounds,
+            onFetchSavedSounds = onFetchSavedSounds,
+            onUseSound = onUseSound,
+            onToggleSaveSound = onToggleSaveSound,
+            onUploadCustomSound = onUploadCustomSound,
             onSelectTrack = { selectedMusic = it },
             onDismiss = { showMusicPicker = false }
         )

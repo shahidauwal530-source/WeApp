@@ -3,14 +3,23 @@ const { getCloudinaryConfig } = require('../config/cloudinary');
 const { MAX_IMAGE_BYTES, FORBIDDEN_EXTENSIONS_REGEX } = require('../middleware/sanitize');
 
 const MAX_VIDEO_BYTES = 50 * 1024 * 1024; // 50MB
+const MAX_AUDIO_BYTES = 20 * 1024 * 1024; // 20MB
 const ALLOWED_MIME_TO_EXT = {
   'image/jpeg': 'jpg',
   'image/jpg': 'jpg',
   'image/png': 'png',
   'image/webp': 'webp',
-  'video/mp4': 'mp4'
+  'video/mp4': 'mp4',
+  'audio/mpeg': 'mp3',
+  'audio/mp3': 'mp3',
+  'audio/mp4': 'm4a',
+  'audio/m4a': 'm4a',
+  'audio/x-m4a': 'm4a',
+  'audio/aac': 'aac',
+  'audio/ogg': 'ogg'
 };
-const ALLOWED_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'mp4']);
+const ALLOWED_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'mp4', 'mp3', 'm4a', 'aac', 'ogg']);
+const AUDIO_MIMES = new Set(['audio/mpeg', 'audio/mp3', 'audio/mp4', 'audio/m4a', 'audio/x-m4a', 'audio/aac', 'audio/ogg']);
 
 function extractFileExtension(fileName) {
   const clean = String(fileName || '').trim().toLowerCase();
@@ -26,10 +35,11 @@ function isAllowedUploadExtension(fileName) {
   return ALLOWED_EXTENSIONS.has(extractFileExtension(fileName));
 }
 
-function detectMagicMime(buffer) {
-  if (!Buffer.isBuffer(buffer) || buffer.length < 12) return '';
-  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return 'image/jpeg';
+function detectMagicMime(buffer, declaredMime = '') {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 4) return '';
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return 'image/jpeg';
   if (
+    buffer.length >= 8 &&
     buffer[0] === 0x89 &&
     buffer[1] === 0x50 &&
     buffer[2] === 0x4e &&
@@ -42,12 +52,31 @@ function detectMagicMime(buffer) {
     return 'image/png';
   }
   if (
+    buffer.length >= 12 &&
     buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
     buffer.subarray(8, 12).toString('ascii') === 'WEBP'
   ) {
     return 'image/webp';
   }
-  if (buffer.subarray(4, 8).toString('ascii') === 'ftyp') return 'video/mp4';
+  if (buffer.length >= 12 && buffer.subarray(4, 8).toString('ascii') === 'ftyp') {
+    const cleanDeclared = String(declaredMime || '').trim().toLowerCase();
+    if (cleanDeclared === 'audio/mp4' || cleanDeclared === 'audio/m4a' || cleanDeclared === 'audio/x-m4a') {
+      return 'audio/mp4';
+    }
+    return 'video/mp4';
+  }
+  if (
+    (buffer.subarray(0, 3).toString('ascii') === 'ID3') ||
+    (buffer[0] === 0xff && (buffer[1] === 0xfb || buffer[1] === 0xf3 || buffer[1] === 0xf2 || buffer[1] === 0xfa))
+  ) {
+    return 'audio/mpeg';
+  }
+  if (buffer[0] === 0xff && (buffer[1] === 0xf1 || buffer[1] === 0xf9)) {
+    return 'audio/aac';
+  }
+  if (buffer.subarray(0, 4).toString('ascii') === 'OggS') {
+    return 'audio/ogg';
+  }
   return '';
 }
 
@@ -61,35 +90,50 @@ function validateMediaUploadBuffer({ fileName = '', mimeType = '', buffer }) {
     return { ok: false, error: 'Empty upload payload.' };
   }
   if (fileName && !isAllowedUploadExtension(fileName)) {
-    return { ok: false, error: 'File type not allowed. Only JPG, PNG, WebP, and MP4 files are accepted.' };
-  }
-  const detectedMime = detectMagicMime(buffer);
-  if (!detectedMime) {
-    return { ok: false, error: 'Invalid binary signature. Only JPG, PNG, WebP, and MP4 are allowed.' };
+    return {
+      ok: false,
+      error: 'File type not allowed. Only JPG, PNG, WebP, MP4, MP3, M4A, AAC, and OGG files are accepted.'
+    };
   }
   const normalizedDeclared = String(mimeType || '').trim().toLowerCase();
+  const detectedMime = detectMagicMime(buffer, normalizedDeclared);
+  if (!detectedMime) {
+    return { ok: false, error: 'Invalid binary signature. Only JPG, PNG, WebP, MP4, and audio files are allowed.' };
+  }
   if (normalizedDeclared) {
-    const mappedDeclared = normalizedDeclared === 'image/jpg' ? 'image/jpeg' : normalizedDeclared;
+    let mappedDeclared = normalizedDeclared;
+    if (mappedDeclared === 'image/jpg') mappedDeclared = 'image/jpeg';
+    if (mappedDeclared === 'audio/mp3') mappedDeclared = 'audio/mpeg';
+    if (mappedDeclared === 'audio/m4a' || mappedDeclared === 'audio/x-m4a') mappedDeclared = 'audio/mp4';
+
     if (!Object.prototype.hasOwnProperty.call(ALLOWED_MIME_TO_EXT, normalizedDeclared)) {
-      return { ok: false, error: 'MIME type not allowed. Only JPG, PNG, WebP, and MP4 are accepted.' };
+      return {
+        ok: false,
+        error: 'MIME type not allowed. Only JPG, PNG, WebP, MP4, MP3, M4A, AAC, and OGG files are accepted.'
+      };
     }
     if (mappedDeclared !== detectedMime) {
       return { ok: false, error: 'File contents do not match declared media type.' };
     }
   }
   const isVideo = detectedMime === 'video/mp4';
-  const maxAllowed = isVideo ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES;
+  const isAudio = AUDIO_MIMES.has(detectedMime);
+  const maxAllowed = isVideo ? MAX_VIDEO_BYTES : isAudio ? MAX_AUDIO_BYTES : MAX_IMAGE_BYTES;
   if (buffer.length > maxAllowed) {
     return {
       ok: false,
-      error: isVideo ? 'Video exceeds 50MB maximum allowed size.' : 'Image exceeds 5MB maximum allowed size.'
+      error: isVideo
+        ? 'Video exceeds 50MB maximum allowed size.'
+        : isAudio
+          ? 'Audio exceeds 20MB maximum allowed size.'
+          : 'Image exceeds 5MB maximum allowed size.'
     };
   }
   const ext = ALLOWED_MIME_TO_EXT[detectedMime];
   return {
     ok: true,
     mimeType: detectedMime,
-    resourceType: isVideo ? 'video' : 'image',
+    resourceType: isVideo || isAudio ? 'video' : 'image',
     ext,
     randomFileName: buildRandomFileName(ext),
     sizeBytes: buffer.length
@@ -112,7 +156,8 @@ async function uploadBufferToCloudinary({ buffer, mimeType, randomFileName }) {
     throw err;
   }
 
-  const resourceType = mimeType === 'video/mp4' ? 'video' : 'image';
+  const cleanMime = String(mimeType || '').toLowerCase();
+  const resourceType = cleanMime === 'video/mp4' || cleanMime.startsWith('audio/') ? 'video' : 'image';
   const publicId = `weapp_uploads/${randomFileName.replace(/\.[^.]+$/, '')}`;
   const form = new FormData();
   const blob = new Blob([buffer], { type: mimeType });
@@ -155,6 +200,7 @@ async function uploadBufferToCloudinary({ buffer, mimeType, randomFileName }) {
 
 module.exports = {
   MAX_VIDEO_BYTES,
+  MAX_AUDIO_BYTES,
   validateMediaUploadBuffer,
   uploadBufferToCloudinary,
   buildRandomFileName,

@@ -294,8 +294,8 @@ data class LocalAppPrefs(
     val autoPlayVideos: Boolean = true,
     val showFewerAds: Boolean = false,
     val fcmToken: String = "",
-    val cloudinaryCloudName: String = "tocubx11",
-    val cloudinaryUploadPreset: String = "weapp_preset",
+    val cloudinaryCloudName: String = BuildConfig.CLOUDINARY_CLOUD_NAME,
+    val cloudinaryUploadPreset: String = BuildConfig.CLOUDINARY_UPLOAD_PRESET,
     val savedAccounts: List<SavedAccountRecord> = emptyList()
 )
 
@@ -318,8 +318,6 @@ class UserPreferencesDataStore(context: Context) {
         val AUTO_PLAY = booleanPreferencesKey("auto_play_videos")
         val FEWER_ADS = booleanPreferencesKey("show_fewer_ads")
         val FCM_TOKEN = stringPreferencesKey("fcm_token")
-        val CLOUDINARY_CLOUD = stringPreferencesKey("cloudinary_cloud")
-        val CLOUDINARY_PRESET = stringPreferencesKey("cloudinary_preset")
         val SAVED_ACCOUNTS_JSON = stringPreferencesKey("saved_accounts_json")
     }
 
@@ -348,8 +346,8 @@ class UserPreferencesDataStore(context: Context) {
                 autoPlayVideos = prefs[Keys.AUTO_PLAY] ?: true,
                 showFewerAds = prefs[Keys.FEWER_ADS] ?: false,
                 fcmToken = prefs[Keys.FCM_TOKEN] ?: "",
-                cloudinaryCloudName = (prefs[Keys.CLOUDINARY_CLOUD] ?: "").ifBlank { "tocubx11" },
-                cloudinaryUploadPreset = (prefs[Keys.CLOUDINARY_PRESET] ?: "").ifBlank { "weapp_preset" },
+                cloudinaryCloudName = BuildConfig.CLOUDINARY_CLOUD_NAME,
+                cloudinaryUploadPreset = BuildConfig.CLOUDINARY_UPLOAD_PRESET,
                 savedAccounts = SavedAccountRecord.decodeList(prefs[Keys.SAVED_ACCOUNTS_JSON].orEmpty())
             )
         }
@@ -444,13 +442,6 @@ class UserPreferencesDataStore(context: Context) {
 
     suspend fun setFcmToken(token: String) {
         dataStore.edit { it[Keys.FCM_TOKEN] = token.trim() }
-    }
-
-    suspend fun setCloudinaryConfig(cloudName: String, uploadPreset: String) {
-        dataStore.edit {
-            it[Keys.CLOUDINARY_CLOUD] = cloudName.trim()
-            it[Keys.CLOUDINARY_PRESET] = uploadPreset.trim()
-        }
     }
 
     suspend fun syncAccountAppearancePrefs(user: PrivateUser) {
