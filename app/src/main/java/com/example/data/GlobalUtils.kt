@@ -756,11 +756,11 @@ object CloudinaryUploader {
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = stream?.bufferedReader()?.use { it.readText() } ?: ""
             if (code !in 200..299) {
-                return@withContext Result.failure(IllegalStateException("Cloudinary upload error ($code): $body"))
+                return@withContext Result.failure(IllegalStateException("Upload error ($code). Please try again."))
             }
             val secureUrl = JSONObject(body).optString("secure_url", "")
             if (secureUrl.isBlank() || !secureUrl.startsWith("https://")) {
-                Result.failure(IllegalStateException("Cloudinary did not return a valid HTTPS secure_url"))
+                Result.failure(IllegalStateException("Upload service did not return a valid media URL."))
             } else {
                 Result.success(CloudinaryUrlOptimizer.optimizeImageUrl(secureUrl, ImageQualityMode.HIGH))
             }
@@ -847,12 +847,12 @@ object CloudinaryUploader {
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     return@withContext Result.failure(
-                        IllegalStateException("Cloudinary video upload error (${response.code}): $body")
+                        IllegalStateException("Video upload error (${response.code}). Please try again.")
                     )
                 }
                 val secureUrl = JSONObject(body).optString("secure_url", "")
                 if (secureUrl.isBlank() || !secureUrl.startsWith("https://")) {
-                    Result.failure(IllegalStateException("Cloudinary did not return a valid HTTPS secure_url"))
+                    Result.failure(IllegalStateException("Upload service did not return a valid video URL."))
                 } else {
                     onProgress(1f)
                     Result.success(secureUrl)
@@ -896,12 +896,12 @@ object CloudinaryUploader {
             if (res.secureUrl.startsWith("https://")) {
                 Result.success(CloudinaryUrlOptimizer.optimizeImageUrl(res.secureUrl, ImageQualityMode.HIGH))
             } else {
-                Result.failure(IllegalStateException("Cloudinary upload did not return a secure HTTPS URL."))
+                Result.failure(IllegalStateException("Upload service did not return a valid media URL."))
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e, "Image upload to Cloudinary failed."), e))
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e, "Image upload failed. Please try again."), e))
         }
     }
 
@@ -1048,5 +1048,95 @@ object CloudinaryUploader {
             }
         }
         Result.failure(IllegalStateException("Audio upload failed. Check your connection and try again."))
+    }
+
+    suspend fun uploadDocumentWithBackendFallback(
+        context: Context,
+        docUri: Uri,
+        cloudName: String = BuildConfig.CLOUDINARY_CLOUD_NAME,
+        uploadPreset: String = BuildConfig.CLOUDINARY_UPLOAD_PRESET
+    ): Result<Triple<String, String, String>> = withContext(Dispatchers.IO) {
+        val cleanCloud = cloudName.trim().ifBlank { BuildConfig.CLOUDINARY_CLOUD_NAME }
+        val cleanPreset = uploadPreset.trim().ifBlank { BuildConfig.CLOUDINARY_UPLOAD_PRESET }
+        val resolvedName = resolveUriDisplayName(context, docUri).ifBlank {
+            "weapp_document_${System.currentTimeMillis()}.pdf"
+        }
+        if (FORBIDDEN_EXTENSION_REGEX.containsMatchIn(resolvedName)) {
+            return@withContext Result.failure(IllegalStateException("Unsupported document format."))
+        }
+        val rawMime = context.contentResolver.getType(docUri)?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val finalMime = when {
+            rawMime == "application/pdf" || resolvedName.endsWith(".pdf", true) -> "application/pdf"
+            rawMime == "text/plain" || resolvedName.endsWith(".txt", true) -> "text/plain"
+            else -> return@withContext Result.failure(IllegalStateException("Only PDF and TXT documents are supported."))
+        }
+        val rawBytes = runCatching {
+            if (docUri.scheme == "file") File(docUri.path ?: "").readBytes()
+            else context.contentResolver.openInputStream(docUri)?.use { it.readBytes() }
+        }.getOrNull()
+
+        if (rawBytes == null || rawBytes.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("Unable to read selected document."))
+        }
+        if (rawBytes.size > 10 * 1024 * 1024) {
+            return@withContext Result.failure(IllegalStateException("Document exceeds 10MB maximum size."))
+        }
+
+        val ext = if (finalMime == "application/pdf") "pdf" else "txt"
+        val uploadName = "weapp_${java.util.UUID.randomUUID()}.$ext"
+
+        if (cleanCloud.isNotBlank() && cleanPreset.isNotBlank()) {
+            val cloudUrl = runCatching {
+                val requestBody = MultipartBody.Builder()
+                    .setType(MultipartBody.FORM)
+                    .addFormDataPart("upload_preset", cleanPreset)
+                    .addFormDataPart("resource_type", "raw")
+                    .addFormDataPart(
+                        "file",
+                        uploadName,
+                        RequestBody.create(finalMime.toMediaTypeOrNull(), rawBytes)
+                    )
+                    .build()
+                val client = OkHttpClient.Builder()
+                    .connectTimeout(25, TimeUnit.SECONDS)
+                    .writeTimeout(60, TimeUnit.SECONDS)
+                    .readTimeout(45, TimeUnit.SECONDS)
+                    .build()
+                val req = Request.Builder()
+                    .url("https://api.cloudinary.com/v1_1/$cleanCloud/raw/upload")
+                    .post(requestBody)
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use ""
+                    JSONObject(resp.body?.string().orEmpty()).optString("secure_url", "")
+                }
+            }.getOrDefault("")
+
+            if (cloudUrl.startsWith("https://")) {
+                return@withContext Result.success(Triple(cloudUrl, resolvedName, finalMime))
+            }
+        }
+
+        if (rawBytes.size <= 3_800_000) {
+            try {
+                val res = ApiClient.service().uploadMedia(
+                    UploadMediaRequest(
+                        fileName = uploadName,
+                        mimeType = finalMime,
+                        base64Data = Base64.encodeToString(rawBytes, Base64.NO_WRAP)
+                    )
+                )
+                if (res.secureUrl.startsWith("https://")) {
+                    return@withContext Result.success(Triple(res.secureUrl, resolvedName, finalMime))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return@withContext Result.failure(
+                    IllegalStateException(ApiClient.parseErrorMessage(e, "Document upload failed."), e)
+                )
+            }
+        }
+        Result.failure(IllegalStateException("Document upload failed. Please try a smaller PDF or TXT file."))
     }
 }

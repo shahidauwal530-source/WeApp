@@ -184,10 +184,17 @@ function emitToLiveRoom(roomId, eventName, payload) {
   return true;
 }
 
+function emitBroadcast(eventName, payload) {
+  if (!ioInstance) return false;
+  ioInstance.emit(eventName, payload);
+  return true;
+}
+
 module.exports = {
   attachSocketServer,
   getIo,
   emitToUser,
   emitToChat,
-  emitToLiveRoom
+  emitToLiveRoom,
+  emitBroadcast
 };

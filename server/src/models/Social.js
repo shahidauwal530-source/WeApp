@@ -59,7 +59,13 @@ const PostSchema = new Schema(
     reportedBy: { type: [String], default: [] },
     likesCount: { type: Number, default: 0, min: 0 },
     commentsCount: { type: Number, default: 0, min: 0 },
-    sharesCount: { type: Number, default: 0, min: 0 }
+    sharesCount: { type: Number, default: 0, min: 0 },
+    savedBy: { type: [String], default: [] },
+    hiddenBy: { type: [String], default: [] },
+    isEdited: { type: Boolean, default: false },
+    editedAt: { type: Date, default: null },
+    isDeleted: { type: Boolean, default: false, index: true },
+    deletedAt: { type: Date, default: null }
   },
   { timestamps: true }
 );
@@ -88,6 +94,17 @@ const VideoReelSchema = new Schema(
     sourceAuthorName: { type: String, default: '' },
     accentTheme: { type: String, default: 'purple_blue' },
     visibility: { type: String, default: 'public', index: true },
+    moderationStatus: { type: String, enum: ['active', 'hidden_moderation', 'hidden_reports'], default: 'active', index: true },
+    moderationReason: { type: String, default: '' },
+    reportCount: { type: Number, default: 0, min: 0 },
+    reportedBy: { type: [String], default: [] },
+    allowDownload: { type: Boolean, default: true },
+    savedBy: { type: [String], default: [] },
+    hiddenBy: { type: [String], default: [] },
+    isEdited: { type: Boolean, default: false },
+    editedAt: { type: Date, default: null },
+    isDeleted: { type: Boolean, default: false, index: true },
+    deletedAt: { type: Date, default: null },
     likesCount: { type: Number, default: 0, min: 0 },
     commentsCount: { type: Number, default: 0, min: 0 },
     sharesCount: { type: Number, default: 0, min: 0 },
@@ -127,6 +144,15 @@ const SoundUsageSchema = new Schema(
   { timestamps: true }
 );
 
+const CommentReactionSchema = new Schema(
+  {
+    userId: { type: String, required: true },
+    emoji: { type: String, required: true },
+    createdAt: { type: Number, default: () => Date.now() }
+  },
+  { _id: false }
+);
+
 const CommentSchema = new Schema(
   {
     parentType: { type: String, enum: ['post', 'video', 'reel'], required: true, index: true },
@@ -135,7 +161,14 @@ const CommentSchema = new Schema(
     authorName: { type: String, required: true },
     text: { type: String, required: true, maxlength: 1000 },
     likesCount: { type: Number, default: 0, min: 0 },
-    visibility: { type: String, default: 'public' }
+    visibility: { type: String, default: 'public' },
+    replyToCommentId: { type: String, default: '' },
+    replyToAuthorName: { type: String, default: '' },
+    reactions: { type: [CommentReactionSchema], default: [] },
+    isEdited: { type: Boolean, default: false },
+    editedAt: { type: Date, default: null },
+    isDeleted: { type: Boolean, default: false, index: true },
+    deletedAt: { type: Date, default: null }
   },
   { timestamps: true }
 );
@@ -202,6 +235,20 @@ const FriendshipSchema = new Schema(
   { timestamps: true }
 );
 
+const AminciSignalSchema = new Schema(
+  {
+    userId: { type: String, required: true, index: true },
+    targetType: { type: String, enum: ['post', 'reel'], required: true },
+    targetId: { type: String, required: true },
+    authorId: { type: String, default: '' },
+    category: { type: String, default: '' },
+    signal: { type: String, enum: ['negative', 'positive'], default: 'negative' },
+    weight: { type: Number, default: 1 }
+  },
+  { timestamps: true }
+);
+AminciSignalSchema.index({ userId: 1, targetType: 1, targetId: 1 }, { unique: true });
+
 module.exports = {
   Story: mongoose.models.Story || mongoose.model('Story', StorySchema),
   Status: mongoose.models.Status || mongoose.model('Status', StatusSchema),
@@ -215,5 +262,6 @@ module.exports = {
   HiddenPost: mongoose.models.HiddenPost || mongoose.model('HiddenPost', HiddenPostSchema),
   SavedPost: mongoose.models.SavedPost || mongoose.model('SavedPost', SavedPostSchema),
   FriendRequest: mongoose.models.FriendRequest || mongoose.model('FriendRequest', FriendRequestSchema),
-  Friendship: mongoose.models.Friendship || mongoose.model('Friendship', FriendshipSchema)
+  Friendship: mongoose.models.Friendship || mongoose.model('Friendship', FriendshipSchema),
+  AminciSignal: mongoose.models.AminciSignal || mongoose.model('AminciSignal', AminciSignalSchema)
 };

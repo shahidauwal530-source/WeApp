@@ -757,7 +757,9 @@ private fun MainWeAppScaffold(
     val activeCommentPostId by viewModel.activeCommentPostId.collectAsStateWithLifecycle()
     val postComments by viewModel.postComments.collectAsStateWithLifecycle()
     val videosState by viewModel.videosState.collectAsStateWithLifecycle()
+    val savedReelsState by viewModel.savedReelsState.collectAsStateWithLifecycle()
     val likedVideoIds by viewModel.likedVideoIds.collectAsStateWithLifecycle()
+    val savedReelIds by viewModel.savedReelIds.collectAsStateWithLifecycle()
     val activeCommentVideoId by viewModel.activeCommentVideoId.collectAsStateWithLifecycle()
     val videoComments by viewModel.videoComments.collectAsStateWithLifecycle()
     val selectedGame by viewModel.selectedGame.collectAsStateWithLifecycle()
@@ -929,8 +931,11 @@ private fun MainWeAppScaffold(
                 SecondaryRoute.SAVED_POSTS -> SavedPostsScreen(
                     currentUser = profile,
                     savedPostsState = savedPostsState,
+                    savedReelsState = savedReelsState,
                     likedPostIds = likedPostIds,
                     savedPostIds = savedPostIds,
+                    likedVideoIds = likedVideoIds,
+                    savedReelIds = savedReelIds,
                     followingIds = followingIds,
                     safetyList = safetyList,
                     chatsState = chatsState,
@@ -948,8 +953,16 @@ private fun MainWeAppScaffold(
                     },
                     onDeletePost = { viewModel.deletePost(it) },
                     onOpenComments = { viewModel.openPostComments(it) },
-                    onAddComment = { postId, text -> viewModel.addPostComment(postId, text) },
+                    onAddComment = { postId, text, replyToId, replyToAuthor ->
+                        viewModel.addPostComment(postId, text, replyToId, replyToAuthor)
+                    },
                     onToggleLikeComment = { viewModel.toggleLikeComment(it) },
+                    onEditComment = { commentId, newText, onDone ->
+                        viewModel.editComment(commentId, newText, onDone)
+                    },
+                    onReactComment = { commentId, emoji ->
+                        viewModel.reactToComment(commentId, emoji)
+                    },
                     onDeleteComment = { viewModel.deleteComment(it) },
                     onReportComment = { commentId, reason, details ->
                         viewModel.submitReport("comment", commentId, reason, details)
@@ -962,6 +975,21 @@ private fun MainWeAppScaffold(
                     onHidePost = { viewModel.hidePost(it) },
                     onReportPost = { postId, reason, details ->
                         viewModel.submitReport("post", postId, reason, details)
+                    },
+                    onBlockUser = { id, name -> viewModel.blockUser(id, name) },
+                    onToggleLikeVideo = { viewModel.toggleLikeVideo(it) },
+                    onToggleSaveReel = { viewModel.toggleSaveReel(it) },
+                    onEditReelCaption = { reelId, caption, onDone ->
+                        viewModel.editReelCaption(reelId, caption, onDone)
+                    },
+                    onDeleteReel = { viewModel.deleteReel(it) },
+                    onHideReel = { viewModel.hideReel(it) },
+                    onShareVideo = { viewModel.shareVideo(it) },
+                    onShareReelToChat = { chatId, peerId, peerName, reel, onDone ->
+                        viewModel.shareReelToChat(chatId, peerId, peerName, reel, onDone)
+                    },
+                    onReportReel = { reelId, reason, details ->
+                        viewModel.submitReport("reel", reelId, reason, details)
                     },
                     onShowMessage = { viewModel.showMessage(it) },
                     onBack = { secondaryRoute = SecondaryRoute.NONE }
@@ -1231,10 +1259,16 @@ private fun MainWeAppScaffold(
                             },
                             onDeletePost = { viewModel.deletePost(it) },
                             onOpenComments = { viewModel.openPostComments(it) },
-                            onAddComment = { postId, text ->
-                                viewModel.addPostComment(postId, text)
+                            onAddComment = { postId, text, replyToId, replyToAuthor ->
+                                viewModel.addPostComment(postId, text, replyToId, replyToAuthor)
                             },
                             onToggleLikeComment = { viewModel.toggleLikeComment(it) },
+                            onEditComment = { commentId, newText, onDone ->
+                                viewModel.editComment(commentId, newText, onDone)
+                            },
+                            onReactComment = { commentId, emoji ->
+                                viewModel.reactToComment(commentId, emoji)
+                            },
                             onDeleteComment = { viewModel.deleteComment(it) },
                             onReportComment = { commentId, reason, details ->
                                 viewModel.submitReport("comment", commentId, reason, details)
@@ -1253,7 +1287,7 @@ private fun MainWeAppScaffold(
                             onHidePost = { viewModel.hidePost(it) },
                             onMuteUser = { id, name -> viewModel.setSafetyEntry(id, name, "muted") },
                             onUnmuteUser = { id, name -> viewModel.removeSafetyEntry(id, name) },
-                            onBlockUser = { id, name -> viewModel.setSafetyEntry(id, name, "blocked") },
+                            onBlockUser = { id, name -> viewModel.blockUser(id, name) },
                             onUnblockUser = { id, name -> viewModel.removeSafetyEntry(id, name) },
                             onReportUser = { targetId, reason, details ->
                                 viewModel.submitReport("user", targetId, reason, details)
@@ -1275,8 +1309,11 @@ private fun MainWeAppScaffold(
                             currentUser = profile,
                             videosState = videosState,
                             likedVideoIds = likedVideoIds,
+                            savedReelIds = savedReelIds,
                             followingIds = followingIds,
                             safetyList = safetyList,
+                            chatsState = chatsState,
+                            publicUsersState = publicUsersState,
                             autoPlayVideos = localPrefs.autoPlayVideos,
                             dataSaver = localPrefs.dataSaver,
                             batterySaver = localPrefs.batterySaver,
@@ -1316,20 +1353,40 @@ private fun MainWeAppScaffold(
                                 )
                             },
                             onToggleLikeVideo = { viewModel.toggleLikeVideo(it) },
+                            onToggleSaveReel = { viewModel.toggleSaveReel(it) },
+                            onEditReelCaption = { reelId, caption, onDone ->
+                                viewModel.editReelCaption(reelId, caption, onDone)
+                            },
+                            onDeleteReel = { viewModel.deleteReel(it) },
+                            onHideReel = { viewModel.hideReel(it) },
                             onOpenComments = { viewModel.openVideoComments(it) },
-                            onAddComment = { videoId, text ->
-                                viewModel.addVideoComment(videoId, text)
+                            onAddComment = { videoId, text, replyToId, replyToAuthor ->
+                                viewModel.addVideoComment(videoId, text, replyToId, replyToAuthor)
                             },
                             onToggleLikeComment = { viewModel.toggleLikeComment(it) },
+                            onEditComment = { commentId, newText, onDone ->
+                                viewModel.editComment(commentId, newText, onDone)
+                            },
+                            onReactComment = { commentId, emoji ->
+                                viewModel.reactToComment(commentId, emoji)
+                            },
                             onDeleteComment = { viewModel.deleteComment(it) },
                             onReportComment = { commentId, reason, details ->
                                 viewModel.submitReport("comment", commentId, reason, details)
                             },
                             onShareVideo = { viewModel.shareVideo(it) },
+                            onShareReelToChat = { chatId, peerId, peerName, reel, onDone ->
+                                viewModel.shareReelToChat(chatId, peerId, peerName, reel, onDone)
+                            },
+                            onReportReel = { reelId, reason, details ->
+                                viewModel.submitReport("reel", reelId, reason, details)
+                            },
+                            onBlockUser = { id, name -> viewModel.blockUser(id, name) },
                             onToggleFollow = { targetId, targetName -> viewModel.toggleFollow(targetId, targetName) },
                             onWatchVideoReward = { videoId, watchSeconds ->
                                 viewModel.claimWatchVideoReward(videoId, watchSeconds)
-                            }
+                            },
+                            onShowMessage = { viewModel.showMessage(it) }
                         )
                         MainTab.GAME -> GameArenaScreen(
                             currentUser = profile,
@@ -1366,12 +1423,14 @@ private fun MainWeAppScaffold(
                             onCreateGroupChat = { groupName, participantIds ->
                                 viewModel.createGroupChat(groupName, participantIds) {}
                             },
-                            onSendMessage = { chatId, _, text, messageType, mediaUrl, audioDurationSec, waveform, replyId, replySender, replyText ->
+                            onSendMessage = { chatId, _, text, messageType, mediaUrl, fileName, mimeType, audioDurationSec, waveform, replyId, replySender, replyText ->
                                 viewModel.sendChatMessage(
                                     chatId = chatId,
                                     text = text,
                                     messageType = messageType,
                                     mediaUrl = mediaUrl,
+                                    fileName = fileName,
+                                    mimeType = mimeType,
                                     audioDurationSec = audioDurationSec,
                                     waveform = waveform,
                                     replyToMessageId = replyId,
@@ -1379,16 +1438,31 @@ private fun MainWeAppScaffold(
                                     replyToText = replyText
                                 )
                             },
+                            onEditMessage = { chatId, msgId, newText, onDone ->
+                                viewModel.editChatMessage(chatId, msgId, newText, onDone)
+                            },
+                            onReactMessage = { msgId, emoji ->
+                                viewModel.reactToChatMessage(msgId, emoji)
+                            },
+                            onPinMessage = { chatId, msgId, pinned ->
+                                viewModel.pinChatMessage(chatId, msgId, pinned)
+                            },
                             onToggleStarMessage = { chatId, msgId, starred ->
                                 viewModel.toggleStarChatMessage(chatId, msgId, starred)
                             },
                             onDeleteMessage = { chatId, msgId, everyone ->
                                 viewModel.deleteChatMessage(chatId, msgId, everyone)
                             },
-                            onForwardMessage = { chatId, peerId, peerName, text, onDone ->
-                                viewModel.forwardChatMessage(chatId, peerId, peerName, text, onDone)
+                            onForwardMessageMulti = { msgId, targetChatIds, targetUserIds, onDone ->
+                                viewModel.forwardMessageMulti(msgId, targetChatIds, targetUserIds, onDone)
                             },
-                            onSetSafety = { id, name, type -> viewModel.setSafetyEntry(id, name, type) },
+                            onReportMessage = { msgId, reason, details ->
+                                viewModel.reportChatMessage(msgId, reason, details)
+                            },
+                            onSetSafety = { id, name, type ->
+                                if (type == "blocked") viewModel.blockUser(id, name)
+                                else viewModel.setSafetyEntry(id, name, type)
+                            },
                             onRemoveSafety = { id, name -> viewModel.removeSafetyEntry(id, name) },
                             onReportUser = { id, reason, details ->
                                 viewModel.submitReport("user", id, reason, details)
@@ -1404,6 +1478,11 @@ private fun MainWeAppScaffold(
                             currentUser = profile,
                             postsState = postsState,
                             savedPostIds = savedPostIds,
+                            savedReelIds = savedReelIds,
+                            likedPostIds = likedPostIds,
+                            likedCommentIds = likedCommentIds,
+                            activeCommentPostId = activeCommentPostId,
+                            postComments = postComments,
                             safetyList = safetyList,
                             chatsState = chatsState,
                             publicUsersState = publicUsersState,
@@ -1419,6 +1498,22 @@ private fun MainWeAppScaffold(
                             onOpenLive = { secondaryRoute = SecondaryRoute.LIVE },
                             onOpenSubscription = { secondaryRoute = SecondaryRoute.SUBSCRIPTION },
                             onOpenSettings = { secondaryRoute = SecondaryRoute.SETTINGS },
+                            onToggleLikePost = { viewModel.toggleLikePost(it) },
+                            onOpenComments = { viewModel.openPostComments(it) },
+                            onAddComment = { postId, text, replyToId, replyToAuthor ->
+                                viewModel.addPostComment(postId, text, replyToId, replyToAuthor)
+                            },
+                            onToggleLikeComment = { viewModel.toggleLikeComment(it) },
+                            onEditComment = { commentId, newText, onDone ->
+                                viewModel.editComment(commentId, newText, onDone)
+                            },
+                            onReactComment = { commentId, emoji ->
+                                viewModel.reactToComment(commentId, emoji)
+                            },
+                            onDeleteComment = { viewModel.deleteComment(it) },
+                            onReportComment = { commentId, reason, details ->
+                                viewModel.submitReport("comment", commentId, reason, details)
+                            },
                             onToggleSavePost = { viewModel.toggleSavePost(it) },
                             onEditPostCaption = { postId, caption, onDone ->
                                 viewModel.editPostCaption(postId, caption, onDone)

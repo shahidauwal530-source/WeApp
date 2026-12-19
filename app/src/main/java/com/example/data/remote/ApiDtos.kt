@@ -12,6 +12,7 @@ import com.example.data.MarketplaceListing
 import com.example.data.Post
 import com.example.data.PrivateUser
 import com.example.data.PublicUser
+import com.example.data.ReactionItem
 import com.example.data.SafetyListEntry
 import com.example.data.SoundTrack
 import com.example.data.StatusItem
@@ -171,19 +172,44 @@ data class PostResponse(val post: Post? = null)
 data class LikeResponse(val liked: Boolean = false)
 
 @Keep
-data class SavePostResponse(val saved: Boolean = false)
+data class SavePostResponse(
+    val ok: Boolean = false,
+    val saved: Boolean = false,
+    val savedBy: List<String> = emptyList()
+)
 
 @Keep
-data class StarMessageResponse(val starred: Boolean = false)
+data class StarMessageResponse(
+    val ok: Boolean = false,
+    val starred: Boolean = false,
+    val starredBy: List<String> = emptyList()
+)
 
 @Keep
 data class CommentsResponse(val comments: List<Comment> = emptyList())
 
 @Keep
-data class CommentResponse(val comment: Comment? = null)
+data class CommentResponse(
+    val ok: Boolean = false,
+    val comment: Comment? = null,
+    val reactions: List<ReactionItem> = emptyList()
+)
+
+@Keep
+data class DeleteCommentResponse(
+    val ok: Boolean = false,
+    val commentId: String = "",
+    val commentsCount: Long = 0L
+)
 
 @Keep
 data class VideosResponse(val videos: List<VideoReel> = emptyList())
+
+@Keep
+data class VideoReelResponse(
+    val ok: Boolean = false,
+    val video: VideoReel? = null
+)
 
 @Keep
 data class ChallengesResponse(val challenges: List<GameChallenge> = emptyList())
@@ -199,6 +225,37 @@ data class StartChatResponse(
 
 @Keep
 data class ChatMessagesResponse(val messages: List<ChatMessage> = emptyList())
+
+@Keep
+data class ChatMessageResponse(
+    val ok: Boolean = false,
+    val mode: String = "",
+    val message: ChatMessage? = null,
+    val reactions: List<ReactionItem> = emptyList()
+)
+
+@Keep
+data class ForwardMessageResponse(
+    val ok: Boolean = false,
+    val forwardedCount: Int = 0,
+    val messages: List<ChatMessage> = emptyList()
+)
+
+@Keep
+data class PinMessageResponse(
+    val ok: Boolean = false,
+    val pinned: Boolean = false,
+    val pinnedMessageId: String = "",
+    val pinnedMessageText: String = "",
+    val pinnedMessageSender: String = ""
+)
+
+@Keep
+data class BlockUserResponse(
+    val ok: Boolean = false,
+    val blocked: Boolean = false,
+    val targetUserId: String = ""
+)
 
 @Keep
 data class MarketplaceResponse(val listings: List<MarketplaceListing> = emptyList())
@@ -247,6 +304,7 @@ data class FeedPrefsResponse(
     val likedCommentIds: List<String> = emptyList(),
     val hiddenPostIds: List<String> = emptyList(),
     val savedPostIds: List<String> = emptyList(),
+    val savedReelIds: List<String> = emptyList(),
     val followingIds: List<String> = emptyList()
 )
 
@@ -539,7 +597,52 @@ data class CreatePostRequest(
 data class UpdatePostRequest(val content: String)
 
 @Keep
-data class CreateCommentRequest(val text: String)
+data class EditReelRequest(
+    val caption: String,
+    val title: String = ""
+)
+
+@Keep
+data class CreateCommentRequest(
+    val text: String,
+    val replyToCommentId: String = "",
+    val replyToAuthorName: String = ""
+)
+
+@Keep
+data class EditCommentRequest(val text: String)
+
+@Keep
+data class EditMessageRequest(val text: String)
+
+@Keep
+data class ReactEmojiRequest(val emoji: String)
+
+@Keep
+data class PinMessageRequest(val pinned: Boolean? = null)
+
+@Keep
+data class StarMessageRequest(val starred: Boolean? = null)
+
+@Keep
+data class ToggleSaveRequest(val saved: Boolean? = null)
+
+@Keep
+data class ForwardMessageRequest(
+    val targetChatIds: List<String> = emptyList(),
+    val targetUserIds: List<String> = emptyList()
+)
+
+@Keep
+data class ReportItemRequest(
+    val reason: String,
+    val details: String = ""
+)
+
+@Keep
+data class BlockUserRequest(
+    val targetName: String = ""
+)
 
 @Keep
 data class CreateVideoRequest(
@@ -555,7 +658,8 @@ data class CreateVideoRequest(
     val reelMode: String = "normal",
     val sourceVideoId: String = "",
     val sourceVideoUrl: String = "",
-    val sourceAuthorName: String = ""
+    val sourceAuthorName: String = "",
+    val allowDownload: Boolean = true
 )
 
 @Keep
@@ -578,8 +682,10 @@ data class CreateGroupChatRequest(
 @Keep
 data class SendMessageRequest(
     val text: String,
-    val messageType: String = "text", // text | audio | image | video
+    val messageType: String = "text", // text | audio | image | video | document
     val mediaUrl: String = "",
+    val fileName: String = "",
+    val mimeType: String = "",
     val audioDurationSec: Int = 0,
     val waveform: List<Int> = emptyList(),
     val replyToMessageId: String = "",

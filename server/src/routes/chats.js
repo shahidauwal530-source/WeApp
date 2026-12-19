@@ -10,9 +10,25 @@ const { notifyUsers } = require('../services/notificationService');
 
 const router = express.Router();
 
+const DELETED_FOR_EVERYONE_TEXT = 'An goge wannan sakon';
+
 function serializeThread(doc) {
   return serializeEntity(doc, (base, raw) => {
     base.id = raw.chatId || base.id;
+  });
+}
+
+function serializeMessage(doc) {
+  return serializeEntity(doc, (base, raw) => {
+    if (raw.deletedForEveryone) {
+      base.text = DELETED_FOR_EVERYONE_TEXT;
+      base.mediaUrl = '';
+      base.fileName = '';
+      base.mimeType = '';
+      base.messageType = 'text';
+      base.audioDurationSec = 0;
+      base.waveform = [];
+    }
   });
 }
 
@@ -129,6 +145,18 @@ router.get('/:chatId/messages', requireAuth, async (req, res, next) => {
     const thread = await ChatThread.findOne({ chatId, participantIds: req.userId }).lean();
     if (!thread) return res.status(404).json({ error: 'Chat thread not found or access denied.' });
 
+    const now = new Date();
+    await Promise.all([
+      ChatMessage.updateMany(
+        { chatId, participantIds: req.userId, senderId: { $ne: req.userId }, deliveredAt: null },
+        { $set: { deliveredAt: now } }
+      ),
+      ChatMessage.updateMany(
+        { chatId, participantIds: req.userId, senderId: { $ne: req.userId }, readAt: null },
+        { $set: { readAt: now } }
+      )
+    ]);
+
     const docs = await ChatMessage.find({
       chatId,
       deletedFor: { $ne: req.userId }
@@ -137,15 +165,7 @@ router.get('/:chatId/messages', requireAuth, async (req, res, next) => {
       .limit(250)
       .lean();
 
-    const messages = docs.map((m) =>
-      serializeEntity(m, (base, raw) => {
-        if (raw.deletedForEveryone) {
-          base.text = 'This message was deleted';
-          base.mediaUrl = '';
-          base.messageType = 'text';
-        }
-      })
-    );
+    const messages = docs.map(serializeMessage);
     return res.json({ messages });
   } catch (err) {
     return next(err);
@@ -164,7 +184,7 @@ router.post('/:chatId/messages', requireAuth, chatMessageRateLimiter, async (req
     }
 
     const chatId = cleanString(req.params.chatId, 140);
-    const messageType = ['text', 'audio', 'image', 'video'].includes(req.body.messageType)
+    const messageType = ['text', 'audio', 'image', 'video', 'document'].includes(req.body.messageType)
       ? req.body.messageType
       : 'text';
     const mediaUrl =
@@ -172,13 +192,15 @@ router.post('/:chatId/messages', requireAuth, chatMessageRateLimiter, async (req
         ? ''
         : sanitizeHttpsMediaUrl(req.body.mediaUrl, { allowDataImage: false, maxLen: 2000 });
     const rawText = cleanString(req.body.text, 1000);
+    const fileName = cleanString(req.body.fileName, 140, '');
+    const mimeType = cleanString(req.body.mimeType, 80, '');
     const audioDurationSec = cleanInt(req.body.audioDurationSec, 0, 600, 0);
     const waveform = Array.isArray(req.body.waveform)
       ? req.body.waveform.slice(0, 48).map((v) => cleanInt(v, 5, 100, 35))
       : [];
 
     if (messageType !== 'text' && !mediaUrl) {
-      return res.status(400).json({ error: 'Valid HTTPS Cloudinary URL is required for media or voice messages.' });
+      return res.status(400).json({ error: 'Valid HTTPS Cloudinary URL is required for media, audio, or document messages.' });
     }
     const text =
       rawText ||
@@ -188,7 +210,9 @@ router.post('/:chatId/messages', requireAuth, chatMessageRateLimiter, async (req
           ? '📷 Photo'
           : messageType === 'video'
             ? '🎬 Video'
-            : '');
+            : messageType === 'document'
+              ? (fileName || '📄 Document')
+              : '');
     if (!text) return res.status(400).json({ error: 'Message text cannot be empty.' });
 
     const thread = await ChatThread.findOne({ chatId, participantIds: req.userId });
@@ -209,6 +233,8 @@ router.post('/:chatId/messages', requireAuth, chatMessageRateLimiter, async (req
       text,
       messageType,
       mediaUrl,
+      fileName,
+      mimeType,
       audioDurationSec,
       waveform,
       replyToMessageId: cleanString(req.body.replyToMessageId, 64, ''),
@@ -221,7 +247,7 @@ router.post('/:chatId/messages', requireAuth, chatMessageRateLimiter, async (req
     thread.typingUserIds = (thread.typingUserIds || []).filter((id) => id !== req.userId);
     await thread.save();
 
-    const serializedMsg = serializeEntity(created.toObject());
+    const serializedMsg = serializeMessage(created.toObject());
     emitToChat(chatId, thread.participantIds, 'chat:message', serializedMsg);
     emitToChat(chatId, thread.participantIds, 'chat:thread_updated', {
       chatId,
@@ -242,7 +268,7 @@ router.post('/:chatId/messages', requireAuth, chatMessageRateLimiter, async (req
       req.userId
     ).catch(() => {});
 
-    return res.status(201).json({ ok: true });
+    return res.status(201).json({ ok: true, message: serializedMsg });
   } catch (err) {
     return next(err);
   }
@@ -284,7 +310,7 @@ router.delete('/:chatId/messages/:messageId', requireAuth, async (req, res, next
   try {
     const chatId = cleanString(req.params.chatId, 140);
     const messageId = cleanString(req.params.messageId, 64);
-    const scope = cleanString(req.query.scope, 16, 'me');
+    const scope = cleanString(req.query.mode || req.query.scope, 16, 'me');
 
     const msg = await ChatMessage.findOne({ _id: messageId, chatId, participantIds: req.userId });
     if (!msg) return res.status(404).json({ error: 'Message not found.' });
@@ -294,9 +320,25 @@ router.delete('/:chatId/messages/:messageId', requireAuth, async (req, res, next
         return res.status(403).json({ error: 'Only the sender can delete a message for everyone.' });
       }
       msg.deletedForEveryone = true;
-      msg.text = 'This message was deleted';
+      msg.deletedAt = new Date();
+      msg.text = DELETED_FOR_EVERYONE_TEXT;
+      msg.mediaUrl = '';
+      msg.fileName = '';
+      msg.mimeType = '';
+      msg.audioDurationSec = 0;
+      msg.waveform = [];
       await msg.save();
-      emitToChat(chatId, msg.participantIds, 'chat:message:deleted', { chatId, messageId, scope: 'everyone' });
+
+      const deletedPayload = {
+        chatId,
+        messageId,
+        mode: 'everyone',
+        scope: 'everyone',
+        text: DELETED_FOR_EVERYONE_TEXT,
+        deletedAt: msg.deletedAt.getTime()
+      };
+      emitToChat(chatId, msg.participantIds, 'chat:message:deleted', deletedPayload);
+      emitToChat(chatId, msg.participantIds, 'message:deleted', deletedPayload);
     } else {
       await ChatMessage.updateOne({ _id: msg._id }, { $addToSet: { deletedFor: req.userId } });
     }

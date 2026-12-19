@@ -43,6 +43,7 @@ import coil.compose.AsyncImage
 import com.example.BuildConfig
 import com.example.data.*
 import com.example.localization.AppStrings
+import com.example.localization.stringsFor
 import com.example.ui.MainViewModel
 import com.example.ui.UiState
 import com.example.ui.components.*
@@ -86,8 +87,10 @@ fun HomeFeedScreen(
     onEditPostCaption: (postId: String, newCaption: String, onDone: () -> Unit) -> Unit = { _, _, d -> d() },
     onDeletePost: (String) -> Unit = {},
     onOpenComments: (String?) -> Unit,
-    onAddComment: (postId: String, text: String) -> Unit,
+    onAddComment: (postId: String, text: String, replyToCommentId: String, replyToAuthorName: String) -> Unit,
     onToggleLikeComment: (String) -> Unit = {},
+    onEditComment: (commentId: String, newText: String, onDone: () -> Unit) -> Unit = { _, _, d -> d() },
+    onReactComment: (commentId: String, emoji: String) -> Unit = { _, _ -> },
     onDeleteComment: (String) -> Unit = {},
     onReportComment: (commentId: String, reason: String, details: String) -> Unit = { _, _, _ -> },
     onSharePost: (String) -> Unit,
@@ -672,7 +675,7 @@ fun HomeFeedScreen(
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                     Text(
-                                        text = "Uploading video to Cloudinary... ${(videoUploadProgress * 100).toInt().coerceIn(5, 100)}%",
+                                        text = "Uploading video... ${(videoUploadProgress * 100).toInt().coerceIn(5, 100)}%",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = WePurple
                                     )
@@ -954,17 +957,18 @@ fun HomeFeedScreen(
                                 onSaveToggle = { onToggleSavePost(post.id) },
                                 onEditCaption = { editingPost = post },
                                 onDeletePost = { onDeletePost(post.id) },
-                                onCopyLink = {
-                                    clipboard.setText(AnnotatedString("https://weapp-ynwd.onrender.com/post/${post.id}"))
-                                    onShowMessage("Post link copied")
+                                onCopyCaption = {
+                                    clipboard.setText(AnnotatedString(post.content))
+                                    onShowMessage(strings.copied)
                                 },
                                 onShareToChat = { sharingPostToChat = post },
-                                onShareToWhatsApp = {
+                                onShareOutsideWeApp = {
                                     onSharePost(post.id)
                                     sharePostToWhatsApp(context, post)
                                 },
                                 onHide = { onHidePost(post.id) },
                                 onReport = { reportingPostId = post.id },
+                                onBlockUser = { onBlockUser(post.authorId, post.authorName) },
                                 onAuthorClick = { onOpenUserProfile(post.authorId) }
                             )
                         }
@@ -1162,15 +1166,24 @@ fun HomeFeedScreen(
             currentUserId = currentUser.userId,
             parentAuthorId = targetPost?.authorId.orEmpty(),
             likedCommentIds = likedCommentIds,
+            strings = strings,
+            loadingActions = loadingActions,
             onDismiss = { onOpenComments(null) },
-            onSend = { text -> onAddComment(activeCommentPostId, text) },
+            onSend = { text, replyToId, replyToAuthor ->
+                onAddComment(activeCommentPostId, text, replyToId, replyToAuthor)
+            },
             onToggleLikeComment = onToggleLikeComment,
+            onEditComment = onEditComment,
+            onReactComment = onReactComment,
             onDeleteComment = onDeleteComment,
-            onReportComment = onReportComment
+            onReportComment = onReportComment,
+            onBlockUser = onBlockUser,
+            onShowMessage = onShowMessage
         )
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PostCard(
     post: Post,
@@ -1190,19 +1203,27 @@ fun PostCard(
     onSaveToggle: () -> Unit = {},
     onEditCaption: () -> Unit = {},
     onDeletePost: () -> Unit = {},
-    onCopyLink: () -> Unit = {},
+    onCopyCaption: () -> Unit = {},
     onShareToChat: () -> Unit = {},
-    onShareToWhatsApp: () -> Unit = {},
+    onShareOutsideWeApp: () -> Unit = {},
     onHide: () -> Unit = {},
     onReport: () -> Unit = {},
+    onBlockUser: () -> Unit = {},
     onAuthorClick: () -> Unit = {}
 ) {
     val timeLabel = remember(post.createdAt) { GlobalFormatters.formatRelativeTime(post.createdAt) }
     var showOptionsSheet by remember { mutableStateOf(false) }
+    var confirmDeletePost by remember { mutableStateOf(false) }
+    var confirmBlockUser by remember { mutableStateOf(false) }
 
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .combinedClickable(
+                onClick = {},
+                onLongClick = { showOptionsSheet = true }
+            )
             .testTag("post_card_${post.id}"),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -1245,7 +1266,10 @@ fun PostCard(
                             PlanBadge(post.authorPlan)
                         }
                         Text(
-                            text = "${post.authorCountryFlag} ${post.authorCity} • $timeLabel",
+                            text = buildString {
+                                append("${post.authorCountryFlag} ${post.authorCity} • $timeLabel")
+                                if (post.isEdited) append(" • ${strings.edited}")
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1293,15 +1317,43 @@ fun PostCard(
                     post = post,
                     isSelf = isSelf,
                     isSaved = isSaved,
+                    s = strings,
                     onDismiss = { showOptionsSheet = false },
+                    onCopyCaption = onCopyCaption,
                     onSaveToggle = onSaveToggle,
                     onEditCaption = onEditCaption,
-                    onDeletePost = onDeletePost,
-                    onCopyLink = onCopyLink,
+                    onDeletePost = { confirmDeletePost = true },
                     onShareToChat = onShareToChat,
-                    onShareToWhatsApp = onShareToWhatsApp,
+                    onShareOutsideWeApp = onShareOutsideWeApp,
                     onHidePost = onHide,
-                    onReportPost = onReport
+                    onReportPost = onReport,
+                    onBlockUser = { confirmBlockUser = true }
+                )
+            }
+
+            if (confirmDeletePost) {
+                ConfirmActionDialog(
+                    title = strings.deletePost,
+                    message = strings.deletePostWarning,
+                    confirmLabel = strings.confirm,
+                    cancelLabel = strings.cancel,
+                    isDestructive = true,
+                    testTagPrefix = "delete_post_${post.id}",
+                    onDismiss = { confirmDeletePost = false },
+                    onConfirm = onDeletePost
+                )
+            }
+
+            if (confirmBlockUser) {
+                ConfirmActionDialog(
+                    title = strings.blockUser,
+                    message = strings.blockUserWarning,
+                    confirmLabel = strings.blockUser,
+                    cancelLabel = strings.cancel,
+                    isDestructive = true,
+                    testTagPrefix = "block_post_user_${post.id}",
+                    onDismiss = { confirmBlockUser = false },
+                    onConfirm = onBlockUser
                 )
             }
 
@@ -1595,14 +1647,25 @@ fun CommentsBottomSheet(
     currentUserId: String = "",
     parentAuthorId: String = "",
     likedCommentIds: Set<String> = emptySet(),
+    strings: AppStrings = stringsFor("en"),
+    loadingActions: Set<String> = emptySet(),
     onDismiss: () -> Unit,
-    onSend: (String) -> Unit,
+    onSend: (text: String, replyToCommentId: String, replyToAuthorName: String) -> Unit,
     onToggleLikeComment: (String) -> Unit = {},
+    onEditComment: (commentId: String, newText: String, onDone: () -> Unit) -> Unit = { _, _, d -> d() },
+    onReactComment: (commentId: String, emoji: String) -> Unit = { _, _ -> },
     onDeleteComment: (String) -> Unit = {},
-    onReportComment: (commentId: String, reason: String, details: String) -> Unit = { _, _, _ -> }
+    onReportComment: (commentId: String, reason: String, details: String) -> Unit = { _, _, _ -> },
+    onBlockUser: (targetUserId: String, targetName: String) -> Unit = { _, _ -> },
+    onShowMessage: (String) -> Unit = {}
 ) {
+    val clipboard = LocalClipboardManager.current
     var text by remember { mutableStateOf("") }
+    var replyingToComment by remember { mutableStateOf<Comment?>(null) }
     var selectedCommentForMenu by remember { mutableStateOf<Comment?>(null) }
+    var editingComment by remember { mutableStateOf<Comment?>(null) }
+    var confirmDeleteComment by remember { mutableStateOf<Comment?>(null) }
+    var confirmBlockCommentUser by remember { mutableStateOf<Comment?>(null) }
     var reportingComment by remember { mutableStateOf<Comment?>(null) }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -1625,14 +1688,17 @@ fun CommentsBottomSheet(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 300.dp),
+                        .heightIn(max = 320.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(comments, key = { it.id }) { comment ->
                         val isLiked = comment.id in likedCommentIds
+                        val groupedReactions = remember(comment.reactions) {
+                            comment.reactions.groupBy { it.emoji }
+                        }
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalAlignment = Alignment.Top,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
@@ -1641,16 +1707,65 @@ fun CommentsBottomSheet(
                                     onLongClick = { selectedCommentForMenu = comment }
                                 )
                                 .padding(vertical = 4.dp)
+                                .testTag("comment_row_${comment.id}")
                         ) {
                             WeAppAvatar(name = comment.authorName, size = 34.dp)
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
                                 Text(comment.authorName, style = MaterialTheme.typography.labelLarge)
+                                if (comment.replyToAuthorName.isNotBlank()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = WePurple.copy(alpha = 0.08f)
+                                    ) {
+                                        Text(
+                                            text = "${strings.replyingToLabel} @${comment.replyToAuthorName}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = WePurple,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
                                 Text(comment.text, style = MaterialTheme.typography.bodyMedium)
                                 Text(
-                                    text = GlobalFormatters.formatRelativeTime(comment.createdAt),
+                                    text = buildString {
+                                        append(GlobalFormatters.formatRelativeTime(comment.createdAt))
+                                        if (comment.isEdited) append(" • ${strings.edited}")
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                if (groupedReactions.isNotEmpty()) {
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.padding(top = 2.dp)
+                                    ) {
+                                        items(groupedReactions.entries.toList(), key = { it.key }) { (emoji, list) ->
+                                            val reactedByMe = list.any { it.userId == currentUserId }
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = if (reactedByMe) WePurple.copy(alpha = 0.16f)
+                                                else MaterialTheme.colorScheme.surfaceVariant,
+                                                border = BorderStroke(
+                                                    1.dp,
+                                                    if (reactedByMe) WePurple else MaterialTheme.colorScheme.outlineVariant
+                                                ),
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(999.dp))
+                                                    .clickable { onReactComment(comment.id, emoji) }
+                                            ) {
+                                                Text(
+                                                    text = if (list.size > 1) "$emoji ${list.size}" else emoji,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 IconButton(
@@ -1696,6 +1811,44 @@ fun CommentsBottomSheet(
                     }
                 }
             }
+            replyingToComment?.let { replyTarget ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = WePurple.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, WePurple.copy(alpha = 0.25f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${strings.replyingToLabel} @${replyTarget.authorName}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = WePurple,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = replyTarget.text,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = { replyingToComment = null },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = strings.cancel, tint = WePurple)
+                        }
+                    }
+                }
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1711,8 +1864,13 @@ fun CommentsBottomSheet(
                 WeAppIconButton(
                     onClick = {
                         if (text.isNotBlank()) {
-                            onSend(text)
+                            onSend(
+                                text,
+                                replyingToComment?.id.orEmpty(),
+                                replyingToComment?.authorName.orEmpty()
+                            )
                             text = ""
+                            replyingToComment = null
                         }
                     },
                     enabled = text.isNotBlank()
@@ -1729,13 +1887,67 @@ fun CommentsBottomSheet(
             (comment.authorId == currentUserId || (parentAuthorId.isNotBlank() && parentAuthorId == currentUserId))
         CommentOptionsPinkSheet(
             comment = comment,
+            currentUserId = currentUserId,
             isLiked = comment.id in likedCommentIds,
             canDelete = canDelete,
             isSelfComment = isSelfComment,
+            s = strings,
             onDismiss = { selectedCommentForMenu = null },
+            onReply = { replyingToComment = comment },
+            onCopyComment = {
+                clipboard.setText(AnnotatedString(comment.text))
+                onShowMessage(strings.copied)
+            },
+            onReact = { emoji -> onReactComment(comment.id, emoji) },
             onToggleLike = { onToggleLikeComment(comment.id) },
-            onDeleteComment = { onDeleteComment(comment.id) },
-            onReportComment = { reportingComment = comment }
+            onEditComment = { editingComment = comment },
+            onDeleteComment = { confirmDeleteComment = comment },
+            onReportComment = { reportingComment = comment },
+            onBlockUser = { confirmBlockCommentUser = comment }
+        )
+    }
+
+    editingComment?.let { target ->
+        EditTextItemDialog(
+            title = strings.editComment,
+            initialText = target.text,
+            placeholder = strings.writeComment,
+            isLoading = "edit_comment_${target.id}" in loadingActions,
+            allowEmpty = false,
+            maxChars = 1000,
+            testTagPrefix = "edit_comment_${target.id}",
+            onDismiss = { editingComment = null },
+            onSave = { updated ->
+                onEditComment(target.id, updated) {
+                    editingComment = null
+                }
+            }
+        )
+    }
+
+    confirmDeleteComment?.let { target ->
+        ConfirmActionDialog(
+            title = strings.deleteComment,
+            message = strings.deleteCommentWarning,
+            confirmLabel = strings.confirm,
+            cancelLabel = strings.cancel,
+            isDestructive = true,
+            testTagPrefix = "delete_comment_${target.id}",
+            onDismiss = { confirmDeleteComment = null },
+            onConfirm = { onDeleteComment(target.id) }
+        )
+    }
+
+    confirmBlockCommentUser?.let { target ->
+        ConfirmActionDialog(
+            title = strings.blockUser,
+            message = strings.blockUserWarning,
+            confirmLabel = strings.blockUser,
+            cancelLabel = strings.cancel,
+            isDestructive = true,
+            testTagPrefix = "block_comment_user_${target.id}",
+            onDismiss = { confirmBlockCommentUser = null },
+            onConfirm = { onBlockUser(target.authorId, target.authorName) }
         )
     }
 

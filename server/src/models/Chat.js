@@ -14,9 +14,21 @@ const ChatThreadSchema = new Schema(
     groupName: { type: String, default: '' },
     lastMessage: { type: String, default: '' },
     lastSenderId: { type: String, default: '' },
-    typingUserIds: { type: [String], default: [] }
+    typingUserIds: { type: [String], default: [] },
+    pinnedMessageId: { type: String, default: '' },
+    pinnedMessageText: { type: String, default: '' },
+    pinnedMessageSender: { type: String, default: '' }
   },
   { timestamps: true }
+);
+
+const MessageReactionSchema = new Schema(
+  {
+    userId: { type: String, required: true },
+    emoji: { type: String, required: true },
+    createdAt: { type: Number, default: () => Date.now() }
+  },
+  { _id: false }
 );
 
 const ChatMessageSchema = new Schema(
@@ -26,8 +38,10 @@ const ChatMessageSchema = new Schema(
     senderId: { type: String, required: true },
     senderName: { type: String, required: true },
     text: { type: String, required: true, maxlength: 1000 },
-    messageType: { type: String, enum: ['text', 'audio', 'image', 'video'], default: 'text' },
+    messageType: { type: String, enum: ['text', 'audio', 'image', 'video', 'document'], default: 'text' },
     mediaUrl: { type: String, default: '' },
+    fileName: { type: String, default: '' },
+    mimeType: { type: String, default: '' },
     audioDurationSec: { type: Number, default: 0, min: 0 },
     waveform: { type: [Number], default: [] },
     replyToMessageId: { type: String, default: '' },
@@ -35,7 +49,17 @@ const ChatMessageSchema = new Schema(
     replyToText: { type: String, default: '' },
     starredBy: { type: [String], default: [] },
     deletedFor: { type: [String], default: [] },
-    deletedForEveryone: { type: Boolean, default: false }
+    deletedForEveryone: { type: Boolean, default: false },
+    deletedAt: { type: Date, default: null },
+    isEdited: { type: Boolean, default: false },
+    editedAt: { type: Date, default: null },
+    reactions: { type: [MessageReactionSchema], default: [] },
+    pinnedBy: { type: String, default: '' },
+    pinnedAt: { type: Date, default: null },
+    isForwarded: { type: Boolean, default: false },
+    forwardedFrom: { type: String, default: '' },
+    deliveredAt: { type: Date, default: null },
+    readAt: { type: Date, default: null }
   },
   { timestamps: true }
 );

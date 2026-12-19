@@ -108,7 +108,11 @@ test('legacy backend files are wiped and all clean v2 backend files exist', () =
     'src/routes/live.js',
     'src/routes/wallet.js',
     'src/routes/safety.js',
-    'src/routes/uploads.js'
+    'src/routes/uploads.js',
+    'src/routes/messages.js',
+    'src/routes/posts.js',
+    'src/routes/reels.js',
+    'src/routes/comments.js'
   ];
 
   for (const rel of expectedFiles) {
@@ -436,4 +440,65 @@ test('Hausa+English bad-word filter, post privacy normalization, and MP3 audio v
   });
   assert.equal(mp3Res.ok, true);
   assert.equal(mp3Res.resourceType, 'video');
+});
+
+test('document upload validation (PDF/TXT) and Copy/Delete/Edit/Forward/React/Save/Pin/Hide/Report/Block backend routes are wired', () => {
+  const { cloudinarySvc } = loadBackendSecurityModules();
+
+  const validPdf = Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF');
+  const pdfRes = cloudinarySvc.validateMediaUploadBuffer({
+    fileName: 'document.pdf',
+    mimeType: 'application/pdf',
+    buffer: validPdf
+  });
+  assert.equal(pdfRes.ok, true);
+  assert.equal(pdfRes.resourceType, 'raw');
+
+  const validTxt = Buffer.from('Hello WeApp document\nLine 2');
+  const txtRes = cloudinarySvc.validateMediaUploadBuffer({
+    fileName: 'notes.txt',
+    mimeType: 'text/plain',
+    buffer: validTxt
+  });
+  assert.equal(txtRes.ok, true);
+  assert.equal(txtRes.resourceType, 'raw');
+
+  const indexSrc = fs.readFileSync(path.join(serverRoot, 'src/index.js'), 'utf8');
+  assert.match(indexSrc, /app\.use\('\/api\/messages', messageRoutes\)/);
+  assert.match(indexSrc, /app\.use\('\/api\/posts', postRoutes\)/);
+  assert.match(indexSrc, /app\.use\('\/api\/reels', reelRoutes\)/);
+  assert.match(indexSrc, /app\.use\('\/api\/comments', commentRoutes\)/);
+
+  const messagesSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/messages.js'), 'utf8');
+  assert.match(messagesSrc, /15 \* 60 \* 1000/);
+  assert.match(messagesSrc, /An goge wannan sakon/);
+  assert.match(messagesSrc, /emitToChat\(msg\.chatId, msg\.participantIds, 'message:edited'/);
+  assert.match(messagesSrc, /emitToChat\(msg\.chatId, msg\.participantIds, 'message:deleted'/);
+  assert.match(messagesSrc, /emitToChat\(msg\.chatId, msg\.participantIds, 'message:reaction'/);
+  assert.match(messagesSrc, /emitToChat\(msg\.chatId, msg\.participantIds, 'message:pinned'/);
+  assert.match(messagesSrc, /router\.post\('\/:id\/forward'/);
+  assert.match(messagesSrc, /router\.post\('\/:id\/report'/);
+
+  const postsSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/posts.js'), 'utf8');
+  assert.match(postsSrc, /AminciSignal/);
+  assert.match(postsSrc, /router\.patch\('\/:id'/);
+  assert.match(postsSrc, /router\.delete\('\/:id'/);
+  assert.match(postsSrc, /router\.post\('\/:id\/save'/);
+  assert.match(postsSrc, /router\.post\('\/:id\/hide'/);
+  assert.match(postsSrc, /router\.post\('\/:id\/report'/);
+
+  const reelsSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/reels.js'), 'utf8');
+  assert.match(reelsSrc, /allowDownload === false/);
+  assert.match(reelsSrc, /AminciSignal/);
+  assert.match(reelsSrc, /router\.get\('\/saved'/);
+  assert.match(reelsSrc, /router\.get\('\/:id\/download'/);
+
+  const commentsSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/comments.js'), 'utf8');
+  assert.match(commentsSrc, /router\.patch\('\/:id'/);
+  assert.match(commentsSrc, /router\.delete\('\/:id'/);
+  assert.match(commentsSrc, /router\.post\('\/:id\/react'/);
+  assert.match(commentsSrc, /router\.post\('\/:id\/report'/);
+
+  const usersSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/users.js'), 'utf8');
+  assert.match(usersSrc, /router\.post\('\/:id\/block'/);
 });

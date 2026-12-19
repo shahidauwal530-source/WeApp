@@ -213,7 +213,7 @@ fun ReelEditorPublishScreen(
                 },
                 onFailure = { err ->
                     isUploading = false
-                    uploadError = err.localizedMessage ?: "Cloudinary upload failed"
+                    uploadError = err.localizedMessage ?: "Video upload failed. Please try again."
                 }
             )
         }

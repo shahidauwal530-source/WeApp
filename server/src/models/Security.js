@@ -48,7 +48,7 @@ LoginSessionSchema.index({ userId: 1, deviceKey: 1 }, { unique: true });
 const ContentReportSchema = new Schema(
   {
     reporterId: { type: String, required: true, index: true },
-    targetType: { type: String, enum: ['post', 'user', 'comment', 'reel'], default: 'post' },
+    targetType: { type: String, enum: ['post', 'user', 'comment', 'reel', 'message'], default: 'post' },
     targetId: { type: String, required: true },
     reason: { type: String, required: true },
     details: { type: String, default: '' },

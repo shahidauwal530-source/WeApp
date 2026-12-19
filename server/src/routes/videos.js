@@ -1,8 +1,8 @@
 const express = require('express');
-const { VideoReel, Comment, UserLike, serializeEntity } = require('../models');
+const { VideoReel, Comment, UserLike, AminciSignal, serializeEntity } = require('../models');
 const { requireAuth, requireEmailVerified } = require('../middleware/auth');
 const { postRateLimiter, commentRateLimiter } = require('../middleware/rateLimiters');
-const { cleanString, sanitizeHttpsMediaUrl, rejectSuspiciousPayload } = require('../middleware/sanitize');
+const { cleanString, cleanBoolean, sanitizeHttpsMediaUrl, rejectSuspiciousPayload } = require('../middleware/sanitize');
 const { getBlockedAndMutedUserIdsFor, areUsersBlocked } = require('../utils/blocks');
 const { notifyUser } = require('../services/notificationService');
 
@@ -10,9 +10,34 @@ const router = express.Router();
 
 router.get('/', requireAuth, async (req, res, next) => {
   try {
-    const blockedOrMuted = await getBlockedAndMutedUserIdsFor(req.userId);
-    const docs = await VideoReel.find({ visibility: 'public' }).sort({ createdAt: -1 }).limit(100).lean();
-    const videos = docs.filter((v) => !blockedOrMuted.has(v.authorId)).map((v) => serializeEntity(v));
+    const [blockedOrMuted, negativeSignals] = await Promise.all([
+      getBlockedAndMutedUserIdsFor(req.userId),
+      AminciSignal.find({ userId: req.userId, targetType: 'reel', signal: 'negative' }).lean()
+    ]);
+    const negativeAuthors = new Set(negativeSignals.map((s) => s.authorId).filter(Boolean));
+    const negativeCats = new Set(negativeSignals.map((s) => String(s.category || '').toLowerCase()).filter(Boolean));
+
+    const docs = await VideoReel.find({
+      visibility: 'public',
+      isDeleted: { $ne: true },
+      hiddenBy: { $ne: req.userId },
+      moderationStatus: { $in: ['active', undefined, null] }
+    })
+      .sort({ createdAt: -1 })
+      .limit(100)
+      .lean();
+
+    const filtered = docs.filter((v) => !blockedOrMuted.has(v.authorId));
+    const preferred = [];
+    const downranked = [];
+    for (const v of filtered) {
+      if (negativeAuthors.has(v.authorId) || (v.category && negativeCats.has(String(v.category).toLowerCase()))) {
+        downranked.push(v);
+      } else {
+        preferred.push(v);
+      }
+    }
+    const videos = [...preferred, ...downranked].map((v) => serializeEntity(v));
     return res.json({ videos });
   } catch (err) {
     return next(err);
@@ -63,6 +88,7 @@ router.post('/', requireAuth, requireEmailVerified, postRateLimiter, async (req,
       sourceVideoId: cleanString(req.body.sourceVideoId, 64, ''),
       sourceVideoUrl,
       sourceAuthorName: cleanString(req.body.sourceAuthorName, 60, ''),
+      allowDownload: cleanBoolean(req.body.allowDownload, true),
       visibility: 'public'
     });
 
@@ -121,7 +147,11 @@ router.get('/:videoId/comments', requireAuth, async (req, res, next) => {
   try {
     const videoId = cleanString(req.params.videoId, 64);
     const blockedOrMuted = await getBlockedAndMutedUserIdsFor(req.userId);
-    const docs = await Comment.find({ parentType: { $in: ['video', 'reel'] }, parentId: videoId })
+    const docs = await Comment.find({
+      parentType: { $in: ['video', 'reel'] },
+      parentId: videoId,
+      isDeleted: { $ne: true }
+    })
       .sort({ createdAt: 1 })
       .limit(200)
       .lean();
@@ -134,7 +164,7 @@ router.get('/:videoId/comments', requireAuth, async (req, res, next) => {
 
 router.post('/:videoId/comments', requireAuth, commentRateLimiter, async (req, res, next) => {
   try {
-    if (await rejectSuspiciousPayload(req, res, { fields: ['text'], routeName: 'video_comment' })) {
+    if (await rejectSuspiciousPayload(req, res, { fields: ['text', 'replyToAuthorName'], routeName: 'video_comment' })) {
       return;
     }
     const videoId = cleanString(req.params.videoId, 64);
@@ -142,17 +172,19 @@ router.post('/:videoId/comments', requireAuth, commentRateLimiter, async (req, r
     if (!text) return res.status(400).json({ error: 'Comment text is required.' });
 
     const video = await VideoReel.findById(videoId).lean();
-    if (!video) return res.status(404).json({ error: 'Video reel not found.' });
+    if (!video || video.isDeleted) return res.status(404).json({ error: 'Video reel not found.' });
     if (await areUsersBlocked(req.userId, video.authorId)) {
       return res.status(403).json({ error: 'Cannot comment on blocked user reel.' });
     }
 
-    await Comment.create({
+    const created = await Comment.create({
       parentType: 'video',
       parentId: videoId,
       authorId: req.userId,
       authorName: req.user.displayName,
-      text
+      text,
+      replyToCommentId: cleanString(req.body.replyToCommentId, 64, ''),
+      replyToAuthorName: cleanString(req.body.replyToAuthorName, 60, '')
     });
     await VideoReel.updateOne({ _id: videoId }, { $inc: { commentsCount: 1 } });
 
@@ -166,7 +198,7 @@ router.post('/:videoId/comments', requireAuth, commentRateLimiter, async (req, r
       targetId: videoId
     });
 
-    return res.status(201).json({ ok: true });
+    return res.status(201).json({ ok: true, comment: serializeEntity(created.toObject()) });
   } catch (err) {
     return next(err);
   }

@@ -10,6 +10,8 @@ const {
   SavedPost,
   Friendship,
   ContentReport,
+  AminciSignal,
+  VideoReel,
   serializeEntity
 } = require('../models');
 const { requireAuth, requireEmailVerified } = require('../middleware/auth');
@@ -24,6 +26,7 @@ const { getBlockedAndMutedUserIdsFor, areUsersBlocked } = require('../utils/bloc
 const { detectBadLanguage, normalizePostPrivacy } = require('../utils/moderation');
 const { destroyCloudinaryMedia } = require('../config/cloudinary');
 const { notifyUser } = require('../services/notificationService');
+const { emitBroadcast } = require('../realtime/socketServer');
 
 const router = express.Router();
 
@@ -49,13 +52,19 @@ function canUserViewPost(post, viewerId, friendIds) {
   return true;
 }
 
-function buildWeightedFeed(visiblePosts, friendIds, followingIds) {
+function buildWeightedFeed(visiblePosts, friendIds, followingIds, negativeAuthorIds = new Set(), negativeCategories = new Set()) {
   const friendsBucket = [];
   const followedBucket = [];
   const otherBucket = [];
+  const downrankedBucket = [];
 
   for (const post of visiblePosts) {
-    if (friendIds.has(post.authorId)) {
+    const isNegativeSignal =
+      negativeAuthorIds.has(post.authorId) ||
+      (post.category && negativeCategories.has(String(post.category).toLowerCase()));
+    if (isNegativeSignal) {
+      downrankedBucket.push(post);
+    } else if (friendIds.has(post.authorId)) {
       friendsBucket.push(post);
     } else if (followingIds.has(post.authorId)) {
       followedBucket.push(post);
@@ -64,19 +73,17 @@ function buildWeightedFeed(visiblePosts, friendIds, followingIds) {
     }
   }
 
-  const trendingBucket = [...visiblePosts].sort((a, b) => {
-    const scoreA = (a.likesCount || 0) + (a.commentsCount || 0) * 2 + (a.sharesCount || 0) * 3;
-    const scoreB = (b.likesCount || 0) + (b.commentsCount || 0) * 2 + (b.sharesCount || 0) * 3;
-    return scoreB - scoreA;
-  });
+  const trendingBucket = [...visiblePosts]
+    .filter((p) => !negativeAuthorIds.has(p.authorId))
+    .sort((a, b) => {
+      const scoreA = (a.likesCount || 0) + (a.commentsCount || 0) * 2 + (a.sharesCount || 0) * 3;
+      const scoreB = (b.likesCount || 0) + (b.commentsCount || 0) * 2 + (b.sharesCount || 0) * 3;
+      return scoreB - scoreA;
+    });
 
   // 70% Friends, 20% Followed/Interested, 10% Trending weighted cadence (7-2-1 cycle)
   const ordered = [];
   const seen = new Set();
-  let fi = 0;
-  let fli = 0;
-  let ti = 0;
-  let oi = 0;
 
   const takeNext = (list, idxObj) => {
     while (idxObj.i < list.length) {
@@ -91,10 +98,11 @@ function buildWeightedFeed(visiblePosts, friendIds, followingIds) {
     return false;
   };
 
-  const fIdx = { i: fi };
-  const flIdx = { i: fli };
-  const tIdx = { i: ti };
-  const oIdx = { i: oi };
+  const fIdx = { i: 0 };
+  const flIdx = { i: 0 };
+  const tIdx = { i: 0 };
+  const oIdx = { i: 0 };
+  const dIdx = { i: 0 };
 
   while (seen.size < visiblePosts.length) {
     let addedInCycle = false;
@@ -107,7 +115,12 @@ function buildWeightedFeed(visiblePosts, friendIds, followingIds) {
     if (takeNext(trendingBucket, tIdx)) addedInCycle = true;
 
     if (!addedInCycle) {
-      if (!takeNext(otherBucket, oIdx) && !takeNext(friendsBucket, fIdx) && !takeNext(followedBucket, flIdx)) {
+      if (
+        !takeNext(otherBucket, oIdx) &&
+        !takeNext(friendsBucket, fIdx) &&
+        !takeNext(followedBucket, flIdx) &&
+        !takeNext(downrankedBucket, dIdx)
+      ) {
         break;
       }
     }
@@ -156,11 +169,12 @@ router.get('/posts', requireAuth, async (req, res, next) => {
     const limit = cleanInt(req.query.limit, 1, 50, 10);
     const skip = (page - 1) * limit;
 
-    const [blockedOrMuted, hiddenDocs, friendships, follows] = await Promise.all([
+    const [blockedOrMuted, hiddenDocs, friendships, follows, negativeSignals] = await Promise.all([
       getBlockedAndMutedUserIdsFor(req.userId),
       HiddenPost.find({ userId: req.userId }).select('targetId').lean(),
       Friendship.find({ userIds: req.userId }).select('userIds').lean(),
-      UserFollow.find({ userId: req.userId }).select('targetUserId').lean()
+      UserFollow.find({ userId: req.userId }).select('targetUserId').lean(),
+      AminciSignal.find({ userId: req.userId, targetType: 'post', signal: 'negative' }).lean()
     ]);
 
     const friendIds = new Set();
@@ -170,11 +184,17 @@ router.get('/posts', requireAuth, async (req, res, next) => {
       }
     }
     const followingIds = new Set(follows.map((f) => f.targetUserId).filter(Boolean));
+    const negativeAuthorIds = new Set(negativeSignals.map((s) => s.authorId).filter(Boolean));
+    const negativeCategories = new Set(
+      negativeSignals.map((s) => String(s.category || '').toLowerCase()).filter(Boolean)
+    );
     const excludedAuthors = Array.from(blockedOrMuted);
     const hiddenIds = hiddenDocs.map((h) => h.targetId).filter(Boolean);
 
     const filter = {
       visibility: 'public',
+      isDeleted: { $ne: true },
+      hiddenBy: { $ne: req.userId },
       moderationStatus: { $in: ['active', undefined, null] },
       ...(excludedAuthors.length > 0 ? { authorId: { $nin: excludedAuthors } } : {}),
       ...(hiddenIds.length > 0 ? { _id: { $nin: hiddenIds } } : {})
@@ -186,7 +206,7 @@ router.get('/posts', requireAuth, async (req, res, next) => {
       .lean();
 
     const visibleDocs = candidateDocs.filter((p) => canUserViewPost(p, req.userId, friendIds));
-    const rankedDocs = buildWeightedFeed(visibleDocs, friendIds, followingIds);
+    const rankedDocs = buildWeightedFeed(visibleDocs, friendIds, followingIds, negativeAuthorIds, negativeCategories);
     const pageSlice = rankedDocs.slice(skip, skip + limit);
     const hasMore = rankedDocs.length > skip + limit;
 
@@ -297,6 +317,8 @@ router.put('/posts/:postId', requireAuth, async (req, res, next) => {
 
     post.content = content;
     post.text = content;
+    post.isEdited = true;
+    post.editedAt = new Date();
     if (req.body.privacy || req.body.postPrivacy) {
       const nextPrivacy = normalizePostPrivacy(req.body.privacy || req.body.postPrivacy);
       post.privacy = nextPrivacy;
@@ -313,22 +335,21 @@ router.delete('/posts/:postId', requireAuth, async (req, res, next) => {
   try {
     const postId = cleanString(req.params.postId, 64);
     const post = await Post.findById(postId);
-    if (!post) return res.status(404).json({ error: 'Post not found.' });
+    if (!post || post.isDeleted) return res.status(404).json({ error: 'Post not found.' });
     if (post.authorId !== req.userId) {
       return res.status(403).json({ error: 'You can only delete your own posts.' });
     }
 
-    if (post.mediaUrl) {
-      destroyCloudinaryMedia(post.mediaUrl, post.mediaType === 'video' ? 'video' : 'image').catch(() => {});
-    }
-
+    post.isDeleted = true;
+    post.deletedAt = new Date();
+    post.visibility = 'deleted';
     await Promise.all([
-      Post.deleteOne({ _id: post._id }),
-      Comment.deleteMany({ parentType: 'post', parentId: postId }),
-      UserLike.deleteMany({ targetType: 'post', targetId: postId }),
+      post.save(),
       SavedPost.deleteMany({ postId }),
       User.updateOne({ userId: req.userId, postsCount: { $gt: 0 } }, { $inc: { postsCount: -1 } })
     ]);
+
+    emitBroadcast('post:deleted', { postId });
 
     return res.json({ ok: true });
   } catch (err) {
@@ -339,13 +360,16 @@ router.delete('/posts/:postId', requireAuth, async (req, res, next) => {
 router.post('/posts/:postId/save', requireAuth, async (req, res, next) => {
   try {
     const postId = cleanString(req.params.postId, 64);
-    const exists = await Post.exists({ _id: postId });
+    const exists = await Post.exists({ _id: postId, isDeleted: { $ne: true } });
     if (!exists) return res.status(404).json({ error: 'Post not found.' });
-    await SavedPost.findOneAndUpdate(
-      { userId: req.userId, postId },
-      { $setOnInsert: { userId: req.userId, postId } },
-      { upsert: true }
-    );
+    await Promise.all([
+      Post.updateOne({ _id: postId }, { $addToSet: { savedBy: req.userId } }),
+      SavedPost.findOneAndUpdate(
+        { userId: req.userId, postId },
+        { $setOnInsert: { userId: req.userId, postId } },
+        { upsert: true }
+      )
+    ]);
     return res.json({ saved: true });
   } catch (err) {
     return next(err);
@@ -355,7 +379,10 @@ router.post('/posts/:postId/save', requireAuth, async (req, res, next) => {
 router.delete('/posts/:postId/save', requireAuth, async (req, res, next) => {
   try {
     const postId = cleanString(req.params.postId, 64);
-    await SavedPost.deleteOne({ userId: req.userId, postId });
+    await Promise.all([
+      Post.updateOne({ _id: postId }, { $pull: { savedBy: req.userId } }),
+      SavedPost.deleteOne({ userId: req.userId, postId })
+    ]);
     return res.json({ saved: false });
   } catch (err) {
     return next(err);
@@ -366,11 +393,18 @@ router.get('/saved', requireAuth, async (req, res, next) => {
   try {
     const savedDocs = await SavedPost.find({ userId: req.userId }).sort({ createdAt: -1 }).limit(100).lean();
     const ids = savedDocs.map((s) => s.postId).filter(Boolean);
-    if (ids.length === 0) return res.json({ posts: [] });
     const blockedOrMuted = await getBlockedAndMutedUserIdsFor(req.userId);
-    const docs = await Post.find({ _id: { $in: ids }, visibility: 'public' }).lean();
+    const docs = await Post.find({
+      $or: [
+        ...(ids.length > 0 ? [{ _id: { $in: ids } }] : []),
+        { savedBy: req.userId }
+      ],
+      visibility: 'public',
+      isDeleted: { $ne: true }
+    }).lean();
     const byId = new Map(docs.map((d) => [String(d._id), d]));
-    const posts = ids
+    const orderedIds = Array.from(new Set([...ids, ...docs.map((d) => String(d._id))]));
+    const posts = orderedIds
       .map((id) => byId.get(id))
       .filter((d) => d && !blockedOrMuted.has(d.authorId))
       .map(serializePost);
@@ -430,7 +464,11 @@ router.get('/posts/:postId/comments', requireAuth, async (req, res, next) => {
   try {
     const postId = cleanString(req.params.postId, 64);
     const blockedOrMuted = await getBlockedAndMutedUserIdsFor(req.userId);
-    const docs = await Comment.find({ parentType: 'post', parentId: postId })
+    const docs = await Comment.find({
+      parentType: 'post',
+      parentId: postId,
+      isDeleted: { $ne: true }
+    })
       .sort({ createdAt: 1 })
       .limit(200)
       .lean();
@@ -443,7 +481,7 @@ router.get('/posts/:postId/comments', requireAuth, async (req, res, next) => {
 
 router.post('/posts/:postId/comments', requireAuth, commentRateLimiter, async (req, res, next) => {
   try {
-    if (await rejectSuspiciousPayload(req, res, { fields: ['text'], routeName: 'post_comment' })) {
+    if (await rejectSuspiciousPayload(req, res, { fields: ['text', 'replyToAuthorName'], routeName: 'post_comment' })) {
       return;
     }
     const postId = cleanString(req.params.postId, 64);
@@ -451,7 +489,7 @@ router.post('/posts/:postId/comments', requireAuth, commentRateLimiter, async (r
     if (!text) return res.status(400).json({ error: 'Comment text is required.' });
 
     const post = await Post.findById(postId).lean();
-    if (!post) return res.status(404).json({ error: 'Post not found.' });
+    if (!post || post.isDeleted) return res.status(404).json({ error: 'Post not found.' });
     if (await areUsersBlocked(req.userId, post.authorId)) {
       return res.status(403).json({ error: 'Cannot comment on blocked user post.' });
     }
@@ -461,7 +499,9 @@ router.post('/posts/:postId/comments', requireAuth, commentRateLimiter, async (r
       parentId: postId,
       authorId: req.userId,
       authorName: req.user.displayName,
-      text
+      text,
+      replyToCommentId: cleanString(req.body.replyToCommentId, 64, ''),
+      replyToAuthorName: cleanString(req.body.replyToAuthorName, 60, '')
     });
     await Post.updateOne({ _id: postId }, { $inc: { commentsCount: 1 } });
 
@@ -518,18 +558,56 @@ router.delete('/comments/:commentId', requireAuth, async (req, res, next) => {
   try {
     const commentId = cleanString(req.params.commentId, 64);
     const comment = await Comment.findById(commentId);
-    if (!comment) return res.status(404).json({ error: 'Comment not found.' });
+    if (!comment || comment.isDeleted) return res.status(404).json({ error: 'Comment not found.' });
+
+    let isParentOwner = false;
     if (comment.authorId !== req.userId) {
-      return res.status(403).json({ error: 'You can only delete your own comments.' });
+      if (comment.parentType === 'post') {
+        const parentPost = await Post.findById(comment.parentId).select('authorId').lean();
+        isParentOwner = Boolean(parentPost && parentPost.authorId === req.userId);
+      } else if (comment.parentType === 'video' || comment.parentType === 'reel') {
+        const parentReel = await VideoReel.findById(comment.parentId).select('authorId').lean();
+        isParentOwner = Boolean(parentReel && parentReel.authorId === req.userId);
+      }
+      if (!isParentOwner) {
+        return res.status(403).json({ error: 'You can only delete your own comments.' });
+      }
     }
-    await Promise.all([
-      Comment.deleteOne({ _id: comment._id }),
-      UserLike.deleteMany({ targetType: 'comment', targetId: commentId }),
-      comment.parentType === 'post'
-        ? Post.updateOne({ _id: comment.parentId, commentsCount: { $gt: 0 } }, { $inc: { commentsCount: -1 } })
-        : Promise.resolve()
-    ]);
-    return res.json({ ok: true });
+
+    comment.isDeleted = true;
+    comment.deletedAt = new Date();
+    comment.visibility = 'deleted';
+    await comment.save();
+    await UserLike.deleteMany({ targetType: 'comment', targetId: commentId });
+
+    let updatedCount = 0;
+    if (comment.parentType === 'post') {
+      const updatedPost = await Post.findOneAndUpdate(
+        { _id: comment.parentId, commentsCount: { $gt: 0 } },
+        { $inc: { commentsCount: -1 } },
+        { new: true }
+      )
+        .select('commentsCount')
+        .lean();
+      updatedCount = updatedPost?.commentsCount || 0;
+    } else if (comment.parentType === 'video' || comment.parentType === 'reel') {
+      const updatedReel = await VideoReel.findOneAndUpdate(
+        { _id: comment.parentId, commentsCount: { $gt: 0 } },
+        { $inc: { commentsCount: -1 } },
+        { new: true }
+      )
+        .select('commentsCount')
+        .lean();
+      updatedCount = updatedReel?.commentsCount || 0;
+    }
+
+    emitBroadcast('comment:deleted', {
+      commentId,
+      parentType: comment.parentType,
+      parentId: comment.parentId,
+      commentsCount: updatedCount
+    });
+    return res.json({ ok: true, commentsCount: updatedCount });
   } catch (err) {
     return next(err);
   }
@@ -549,11 +627,29 @@ router.post('/posts/:postId/share', requireAuth, async (req, res, next) => {
 router.post('/posts/:postId/hide', requireAuth, async (req, res, next) => {
   try {
     const postId = cleanString(req.params.postId, 64);
-    await HiddenPost.findOneAndUpdate(
-      { userId: req.userId, targetId: postId },
-      { $setOnInsert: { userId: req.userId, targetId: postId } },
-      { upsert: true }
-    );
+    const post = await Post.findById(postId).lean();
+    await Promise.all([
+      Post.updateOne({ _id: postId }, { $addToSet: { hiddenBy: req.userId } }),
+      HiddenPost.findOneAndUpdate(
+        { userId: req.userId, targetId: postId },
+        { $setOnInsert: { userId: req.userId, targetId: postId } },
+        { upsert: true }
+      ),
+      post
+        ? AminciSignal.findOneAndUpdate(
+            { userId: req.userId, targetType: 'post', targetId: postId },
+            {
+              $set: {
+                authorId: post.authorId || '',
+                category: post.category || 'Social',
+                signal: 'negative',
+                weight: 1
+              }
+            },
+            { upsert: true }
+          )
+        : Promise.resolve()
+    ]);
     return res.json({ ok: true });
   } catch (err) {
     return next(err);
@@ -562,10 +658,11 @@ router.post('/posts/:postId/hide', requireAuth, async (req, res, next) => {
 
 router.get('/me/preferences', requireAuth, async (req, res, next) => {
   try {
-    const [likes, hidden, saved, following] = await Promise.all([
+    const [likes, hidden, saved, savedReels, following] = await Promise.all([
       UserLike.find({ userId: req.userId }).select('targetType targetId').lean(),
       HiddenPost.find({ userId: req.userId }).select('targetId').lean(),
       SavedPost.find({ userId: req.userId }).select('postId').lean(),
+      VideoReel.find({ savedBy: req.userId, isDeleted: { $ne: true } }).select('_id').lean(),
       UserFollow.find({ userId: req.userId }).select('targetUserId').lean()
     ]);
 
@@ -575,6 +672,7 @@ router.get('/me/preferences', requireAuth, async (req, res, next) => {
       likedCommentIds: likes.filter((l) => l.targetType === 'comment').map((l) => l.targetId),
       hiddenPostIds: hidden.map((h) => h.targetId),
       savedPostIds: saved.map((s) => s.postId),
+      savedReelIds: savedReels.map((r) => String(r._id)),
       followingIds: following.map((f) => f.targetUserId)
     });
   } catch (err) {

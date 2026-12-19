@@ -82,6 +82,11 @@ fun EditProfileScreen(
         currentUser.state.ifBlank { preservedCountry.defaultState }
     }
     var bio by remember(currentUser.userId) { mutableStateOf(currentUser.bio) }
+    var work by remember(currentUser.userId) { mutableStateOf(currentUser.work) }
+    var education by remember(currentUser.userId) { mutableStateOf(currentUser.education) }
+    var city by remember(currentUser.userId) { mutableStateOf(currentUser.city) }
+    var website by remember(currentUser.userId) { mutableStateOf(currentUser.website) }
+    var relationshipStatus by remember(currentUser.userId) { mutableStateOf(currentUser.relationshipStatus) }
     var photoUrl by remember(currentUser.userId) { mutableStateOf(currentUser.photoUrl) }
     var coverPhotoUrl by remember(currentUser.userId) { mutableStateOf(currentUser.coverPhotoUrl) }
 
@@ -249,6 +254,76 @@ fun EditProfileScreen(
                 modifier = Modifier.fillMaxWidth().testTag("edit_bio_input")
             )
 
+            // Optional expandable Public Intro Details (hidden by default so Profile shows Photo, Cover, Name, Username, Email, Bio)
+            var showIntroDetails by remember { mutableStateOf(false) }
+            TextButton(
+                onClick = { showIntroDetails = !showIntroDetails },
+                modifier = Modifier.testTag("toggle_intro_details_button")
+            ) {
+                Icon(
+                    imageVector = if (showIntroDetails) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                    contentDescription = null,
+                    tint = WePurple,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = if (showIntroDetails) "Hide Public Intro Details" else "Edit Public Intro Details (Optional)",
+                    color = WePurple,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            if (showIntroDetails) {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Professional & Public Details",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        OutlinedTextField(
+                            value = work,
+                            onValueChange = { work = it.take(80) },
+                            label = { Text("Creator Category / Work (e.g. Digital creator)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("edit_work_input")
+                        )
+                        OutlinedTextField(
+                            value = education,
+                            onValueChange = { education = it.take(80) },
+                            label = { Text("Education") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("edit_education_input")
+                        )
+                        OutlinedTextField(
+                            value = city,
+                            onValueChange = { city = it.take(60) },
+                            label = { Text("City") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("edit_city_input")
+                        )
+                        OutlinedTextField(
+                            value = website,
+                            onValueChange = { website = it.take(120) },
+                            label = { Text("Website / Link") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("edit_website_input")
+                        )
+                        OutlinedTextField(
+                            value = relationshipStatus,
+                            onValueChange = { relationshipStatus = it.take(40) },
+                            label = { Text("Relationship Status") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("edit_relationship_input")
+                        )
+                    }
+                }
+            }
+
             Spacer(Modifier.height(6.dp))
 
             val savingAccount = isSubmitting || (MainViewModel.ACTION_SAVE_ACCOUNT in loadingActions)
@@ -269,12 +344,12 @@ fun EditProfileScreen(
                         currentUser.gender,
                         preservedCountry,
                         preservedState,
-                        currentUser.city,
+                        city,
                         bio,
-                        currentUser.website,
-                        currentUser.work,
-                        currentUser.education,
-                        currentUser.relationshipStatus,
+                        website,
+                        work,
+                        education,
+                        relationshipStatus,
                         photoUrl,
                         coverPhotoUrl
                     )

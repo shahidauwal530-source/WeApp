@@ -169,6 +169,13 @@ data class SoundTrack(
 )
 
 @Keep
+data class ReactionItem(
+    val userId: String = "",
+    val emoji: String = "",
+    val createdAt: Long = 0L
+)
+
+@Keep
 data class Post(
     val id: String = "",
     val authorId: String = "",
@@ -186,6 +193,9 @@ data class Post(
     val likesCount: Long = 0L,
     val commentsCount: Long = 0L,
     val sharesCount: Long = 0L,
+    val savedBy: List<String> = emptyList(),
+    val isEdited: Boolean = false,
+    val editedAt: Long? = null,
     val createdAt: Long? = null,
     val updatedAt: Long? = null
 )
@@ -213,6 +223,11 @@ data class Comment(
     val text: String = "",
     val likesCount: Long = 0L,
     val visibility: String = "public",
+    val replyToCommentId: String = "",
+    val replyToAuthorName: String = "",
+    val reactions: List<ReactionItem> = emptyList(),
+    val isEdited: Boolean = false,
+    val editedAt: Long? = null,
     val createdAt: Long? = null
 )
 
@@ -239,6 +254,10 @@ data class VideoReel(
     val sourceAuthorName: String = "",
     val accentTheme: String = "purple_blue",
     val visibility: String = "public",
+    val allowDownload: Boolean = true,
+    val savedBy: List<String> = emptyList(),
+    val isEdited: Boolean = false,
+    val editedAt: Long? = null,
     val likesCount: Long = 0L,
     val commentsCount: Long = 0L,
     val sharesCount: Long = 0L,
@@ -278,6 +297,9 @@ data class ChatThread(
     val lastMessage: String = "",
     val lastSenderId: String = "",
     val typingUserIds: List<String> = emptyList(),
+    val pinnedMessageId: String = "",
+    val pinnedMessageText: String = "",
+    val pinnedMessageSender: String = "",
     val createdAt: Long? = null,
     val updatedAt: Long? = null
 )
@@ -290,8 +312,10 @@ data class ChatMessage(
     val senderId: String = "",
     val senderName: String = "",
     val text: String = "",
-    val messageType: String = "text", // text | audio | image | video
+    val messageType: String = "text", // text | audio | image | video | document
     val mediaUrl: String = "",
+    val fileName: String = "",
+    val mimeType: String = "",
     val audioDurationSec: Int = 0,
     val waveform: List<Int> = emptyList(),
     val replyToMessageId: String = "",
@@ -299,6 +323,16 @@ data class ChatMessage(
     val replyToText: String = "",
     val starredBy: List<String> = emptyList(),
     val deletedForEveryone: Boolean = false,
+    val deletedAt: Long? = null,
+    val isEdited: Boolean = false,
+    val editedAt: Long? = null,
+    val reactions: List<ReactionItem> = emptyList(),
+    val pinnedBy: String = "",
+    val pinnedAt: Long? = null,
+    val isForwarded: Boolean = false,
+    val forwardedFrom: String = "",
+    val deliveredAt: Long? = null,
+    val readAt: Long? = null,
     val createdAt: Long? = null
 )
 

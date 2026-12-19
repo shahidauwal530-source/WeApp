@@ -188,16 +188,48 @@ fun FriendProfileScreen(
                         )
                         PlanBadge(user.plan)
                     }
-                    Text(
-                        text = "@${user.username} • ${user.countryFlag} ${user.city.ifBlank { user.countryName }}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "@${user.username}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text("•", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Surface(
+                            color = WePurple.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = user.work.ifBlank { "Digital creator" },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = WePurple,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                     if (user.bio.isNotBlank()) {
                         Text(
                             text = user.bio,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    val detailBits = listOfNotNull(
+                        user.work.takeIf { it.isNotBlank() }?.let { "Works as $it" },
+                        user.education.takeIf { it.isNotBlank() }?.let { "Studied at $it" },
+                        "Lives in ${user.city.ifBlank { user.countryName }}, ${user.countryName}",
+                        user.relationshipStatus.takeIf { it.isNotBlank() },
+                        user.website.takeIf { it.isNotBlank() }
+                    )
+                    if (detailBits.isNotEmpty()) {
+                        Text(
+                            text = detailBits.joinToString("  •  "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
 

@@ -43,6 +43,12 @@ class WeAppRepository(
     private val _notifications = MutableStateFlow<List<UserNotification>>(emptyList())
     private val _sessions = MutableStateFlow<List<LoginSession>>(emptyList())
     private val _videos = MutableStateFlow<List<VideoReel>>(emptyList())
+    private val _savedReels = MutableStateFlow<List<VideoReel>>(emptyList())
+    private val _savedReelIds = MutableStateFlow<Set<String>>(emptySet())
+    private val _activeChatMessages = MutableStateFlow<List<ChatMessage>>(emptyList())
+    private val _activeChatMessagesChatId = MutableStateFlow<String?>(null)
+    private val _postComments = MutableStateFlow<List<Comment>>(emptyList())
+    private val _videoComments = MutableStateFlow<List<Comment>>(emptyList())
     private val _challenges = MutableStateFlow<List<GameChallenge>>(emptyList())
     private val _chats = MutableStateFlow<List<ChatThread>>(emptyList())
     private val _marketplace = MutableStateFlow<List<MarketplaceListing>>(emptyList())
@@ -77,6 +83,7 @@ class WeAppRepository(
                     _hasMorePosts.value = pageRes.hasMore
                 }
                 launch { _savedPosts.value = api().getSavedPosts().posts }
+                launch { runCatching { _savedReels.value = api().getSavedReels().videos } }
                 launch {
                     val prefs = api().getFeedPreferences()
                     _likedPostIds.value = prefs.likedPostIds.toSet()
@@ -84,6 +91,7 @@ class WeAppRepository(
                     _likedCommentIds.value = prefs.likedCommentIds.toSet()
                     _hiddenPostIds.value = prefs.hiddenPostIds.toSet()
                     _savedPostIds.value = prefs.savedPostIds.toSet()
+                    _savedReelIds.value = prefs.savedReelIds.toSet()
                     _followingIds.value = prefs.followingIds.toSet()
                 }
                 launch { _safetyList.value = api().getSafetyList().safetyList }
@@ -147,6 +155,7 @@ class WeAppRepository(
                 launch { _privateUser.value = api().getMe().user }
                 launch { refreshLoadedPostsWindow() }
                 launch { _savedPosts.value = api().getSavedPosts().posts }
+                launch { runCatching { _savedReels.value = api().getSavedReels().videos } }
                 launch { runCatching { _stories.value = api().getStories().stories } }
                 launch { runCatching { _statuses.value = api().getStatusFeed().statuses } }
                 launch {
@@ -156,6 +165,7 @@ class WeAppRepository(
                     _likedCommentIds.value = prefs.likedCommentIds.toSet()
                     _hiddenPostIds.value = prefs.hiddenPostIds.toSet()
                     _savedPostIds.value = prefs.savedPostIds.toSet()
+                    _savedReelIds.value = prefs.savedReelIds.toSet()
                     _followingIds.value = prefs.followingIds.toSet()
                 }
             }
@@ -185,6 +195,12 @@ class WeAppRepository(
                     }
                     syncLightDelta()
                     detailRefreshSignal.tryEmit(Unit)
+                }
+            }
+
+            val socketActionJob = launch {
+                WeAppSocketManager.actionEvents.collect { event ->
+                    handleSocketActionEvent(event)
                 }
             }
 
@@ -232,7 +248,135 @@ class WeAppRepository(
                 _privateUser.collect { emit(it) }
             } finally {
                 pushSyncJob.cancel()
+                socketActionJob.cancel()
                 adaptiveSyncJob.cancel()
+            }
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun parseReactionList(raw: Any?): List<ReactionItem> {
+        val list = raw as? List<*> ?: return emptyList()
+        return list.mapNotNull { entry ->
+            val m = entry as? Map<String, Any?> ?: return@mapNotNull null
+            val uid = (m["userId"] as? String).orEmpty()
+            val emoji = (m["emoji"] as? String).orEmpty()
+            val ts = (m["createdAt"] as? Number)?.toLong() ?: 0L
+            if (uid.isNotBlank() && emoji.isNotBlank()) ReactionItem(uid, emoji, ts) else null
+        }
+    }
+
+    private fun handleSocketActionEvent(event: WeAppSocketManager.SocketActionEvent) {
+        val payload = event.payload
+        when (event.eventName) {
+            "message:edited" -> {
+                val chatId = (payload["chatId"] as? String).orEmpty()
+                val msgId = (payload["messageId"] as? String).orEmpty()
+                val text = (payload["text"] as? String).orEmpty()
+                val editedAt = (payload["editedAt"] as? Number)?.toLong() ?: System.currentTimeMillis()
+                if (msgId.isNotBlank()) {
+                    _activeChatMessages.value = _activeChatMessages.value.map { msg ->
+                        if (msg.id == msgId) msg.copy(text = text, isEdited = true, editedAt = editedAt) else msg
+                    }
+                    _chats.value = _chats.value.map { t ->
+                        if (t.id == chatId) t.copy(lastMessage = text.take(140)) else t
+                    }
+                }
+            }
+            "message:deleted" -> {
+                val chatId = (payload["chatId"] as? String).orEmpty()
+                val msgId = (payload["messageId"] as? String).orEmpty()
+                val scope = (payload["mode"] as? String) ?: (payload["scope"] as? String) ?: "everyone"
+                val deletedText = (payload["text"] as? String).orEmpty().ifBlank { "An goge wannan sakon" }
+                val deletedAt = (payload["deletedAt"] as? Number)?.toLong() ?: System.currentTimeMillis()
+                if (msgId.isNotBlank() && scope == "everyone") {
+                    _activeChatMessages.value = _activeChatMessages.value.map { msg ->
+                        if (msg.id == msgId) {
+                            msg.copy(
+                                deletedForEveryone = true,
+                                deletedAt = deletedAt,
+                                text = deletedText,
+                                mediaUrl = "",
+                                fileName = "",
+                                mimeType = "",
+                                messageType = "text",
+                                audioDurationSec = 0,
+                                waveform = emptyList()
+                            )
+                        } else msg
+                    }
+                    _chats.value = _chats.value.map { t ->
+                        if (t.id == chatId && t.pinnedMessageId == msgId) {
+                            t.copy(pinnedMessageId = "", pinnedMessageText = "", pinnedMessageSender = "")
+                        } else t
+                    }
+                }
+            }
+            "message:reaction" -> {
+                val msgId = (payload["messageId"] as? String).orEmpty()
+                val parsed = parseReactionList(payload["reactions"])
+                if (msgId.isNotBlank()) {
+                    _activeChatMessages.value = _activeChatMessages.value.map { msg ->
+                        if (msg.id == msgId) msg.copy(reactions = parsed) else msg
+                    }
+                }
+            }
+            "message:pinned" -> {
+                val chatId = (payload["chatId"] as? String).orEmpty()
+                val pinned = (payload["pinned"] as? Boolean) ?: false
+                val pinnedId = (payload["pinnedMessageId"] as? String).orEmpty()
+                val pinnedText = (payload["pinnedMessageText"] as? String).orEmpty()
+                val pinnedSender = (payload["pinnedMessageSender"] as? String).orEmpty()
+                if (chatId.isNotBlank()) {
+                    _chats.value = _chats.value.map { t ->
+                        if (t.id == chatId) {
+                            if (pinned) {
+                                t.copy(
+                                    pinnedMessageId = pinnedId,
+                                    pinnedMessageText = pinnedText,
+                                    pinnedMessageSender = pinnedSender
+                                )
+                            } else {
+                                t.copy(pinnedMessageId = "", pinnedMessageText = "", pinnedMessageSender = "")
+                            }
+                        } else t
+                    }
+                }
+            }
+            "post:deleted" -> {
+                val postId = (payload["postId"] as? String).orEmpty()
+                if (postId.isNotBlank()) {
+                    _posts.value = _posts.value.filterNot { it.id == postId }
+                    _savedPosts.value = _savedPosts.value.filterNot { it.id == postId }
+                    _savedPostIds.value = _savedPostIds.value - postId
+                }
+            }
+            "reel:deleted" -> {
+                val reelId = (payload["reelId"] as? String).orEmpty()
+                if (reelId.isNotBlank()) {
+                    _videos.value = _videos.value.filterNot { it.id == reelId }
+                    _savedReels.value = _savedReels.value.filterNot { it.id == reelId }
+                    _savedReelIds.value = _savedReelIds.value - reelId
+                }
+            }
+            "comment:deleted" -> {
+                val commentId = (payload["commentId"] as? String).orEmpty()
+                val parentType = (payload["parentType"] as? String).orEmpty()
+                val parentId = (payload["parentId"] as? String).orEmpty()
+                val count = (payload["commentsCount"] as? Number)?.toLong()
+                if (commentId.isNotBlank()) {
+                    _postComments.value = _postComments.value.filterNot { it.id == commentId }
+                    _videoComments.value = _videoComments.value.filterNot { it.id == commentId }
+                }
+                if (parentId.isNotBlank() && count != null) {
+                    if (parentType == "post") {
+                        _posts.value = _posts.value.map { if (it.id == parentId) it.copy(commentsCount = count) else it }
+                        _savedPosts.value = _savedPosts.value.map { if (it.id == parentId) it.copy(commentsCount = count) else it }
+                    } else if (parentType == "video" || parentType == "reel") {
+                        _videos.value = _videos.value.map { if (it.id == parentId) it.copy(commentsCount = count) else it }
+                        _savedReels.value = _savedReels.value.map { if (it.id == parentId) it.copy(commentsCount = count) else it }
+                    }
+                }
             }
         }
     }
@@ -286,15 +430,28 @@ class WeAppRepository(
     }
 
     fun observePostComments(postId: String): Flow<List<Comment>> = flow {
-        merge(adaptiveDetailTicker(), detailRefreshSignal, PushSyncBus.events.filter { true }).collect {
-            val comments = api().getPostComments(postId).comments
-            emit(comments)
+        coroutineScope {
+            val fetcher = launch {
+                merge(adaptiveDetailTicker(), detailRefreshSignal, PushSyncBus.events.filter { true }).collect {
+                    runCatching { api().getPostComments(postId).comments }
+                        .onSuccess { _postComments.value = it }
+                }
+            }
+            try {
+                _postComments.collect { emit(it) }
+            } finally {
+                fetcher.cancel()
+            }
         }
     }
 
     fun observeLikedPostIds(requestedUserId: String): Flow<Set<String>> = _likedPostIds.asStateFlow()
 
     fun observeSavedPostIds(requestedUserId: String): Flow<Set<String>> = _savedPostIds.asStateFlow()
+
+    fun observeSavedReelIds(requestedUserId: String): Flow<Set<String>> = _savedReelIds.asStateFlow()
+
+    fun observeSavedReels(): Flow<List<VideoReel>> = _savedReels.asStateFlow()
 
     fun observeLikedCommentIds(requestedUserId: String): Flow<Set<String>> = _likedCommentIds.asStateFlow()
 
@@ -311,9 +468,18 @@ class WeAppRepository(
     fun observeVideos(): Flow<List<VideoReel>> = _videos.asStateFlow()
 
     fun observeVideoComments(videoId: String): Flow<List<Comment>> = flow {
-        merge(adaptiveDetailTicker(), detailRefreshSignal, PushSyncBus.events.filter { true }).collect {
-            val comments = api().getVideoComments(videoId).comments
-            emit(comments)
+        coroutineScope {
+            val fetcher = launch {
+                merge(adaptiveDetailTicker(), detailRefreshSignal, PushSyncBus.events.filter { true }).collect {
+                    runCatching { api().getVideoComments(videoId).comments }
+                        .onSuccess { _videoComments.value = it }
+                }
+            }
+            try {
+                _videoComments.collect { emit(it) }
+            } finally {
+                fetcher.cancel()
+            }
         }
     }
 
@@ -324,9 +490,26 @@ class WeAppRepository(
     fun observeChats(requestedUserId: String): Flow<List<ChatThread>> = _chats.asStateFlow()
 
     fun observeChatMessages(chatId: String, requestedUserId: String): Flow<List<ChatMessage>> = flow {
-        merge(adaptiveDetailTicker(), detailRefreshSignal, PushSyncBus.events.filter { true }).collect {
-            val messages = api().getChatMessages(chatId).messages
-            emit(messages)
+        if (_activeChatMessagesChatId.value != chatId) {
+            _activeChatMessagesChatId.value = chatId
+            _activeChatMessages.value = emptyList()
+        }
+        coroutineScope {
+            val fetcher = launch {
+                merge(adaptiveDetailTicker(), detailRefreshSignal, PushSyncBus.events.filter { true }).collect {
+                    runCatching { api().getChatMessages(chatId).messages }
+                        .onSuccess { fetched ->
+                            if (_activeChatMessagesChatId.value == chatId) {
+                                _activeChatMessages.value = fetched
+                            }
+                        }
+                }
+            }
+            try {
+                _activeChatMessages.collect { emit(it) }
+            } finally {
+                fetcher.cancel()
+            }
         }
     }
 
@@ -624,6 +807,10 @@ class WeAppRepository(
     suspend fun setSafetyEntry(targetUserId: String, targetName: String, listType: String): Result<Unit> = runApiMutation {
         if (userId == targetUserId) return@runApiMutation
         val safeType = if (listType in listOf("blocked", "muted", "restricted")) listType else "blocked"
+        if (safeType == "blocked") {
+            blockUser(targetUserId, targetName).getOrThrow()
+            return@runApiMutation
+        }
         api().setSafetyEntry(
             targetUserId = targetUserId,
             body = SafetyEntryRequest(
@@ -634,14 +821,80 @@ class WeAppRepository(
         _safetyList.value = api().getSafetyList().safetyList
     }
 
+    suspend fun blockUser(targetUserId: String, targetName: String): Result<Unit> {
+        if (targetUserId.isBlank() || userId == targetUserId) {
+            return Result.failure(IllegalArgumentException("Cannot block this user."))
+        }
+        val prevPosts = _posts.value
+        val prevSavedPosts = _savedPosts.value
+        val prevVideos = _videos.value
+        val prevSavedReels = _savedReels.value
+        val prevChats = _chats.value
+        val prevSafety = _safetyList.value
+        val prevFollowing = _followingIds.value
+
+        _posts.value = prevPosts.filterNot { it.authorId == targetUserId }
+        _savedPosts.value = prevSavedPosts.filterNot { it.authorId == targetUserId }
+        _videos.value = prevVideos.filterNot { it.authorId == targetUserId }
+        _savedReels.value = prevSavedReels.filterNot { it.authorId == targetUserId }
+        _chats.value = prevChats.filterNot { !it.isGroup && it.peerId == targetUserId }
+        _followingIds.value = prevFollowing - targetUserId
+        if (prevSafety.none { it.targetUserId == targetUserId && it.listType == "blocked" }) {
+            _safetyList.value = listOf(
+                SafetyListEntry(
+                    id = "blk_$targetUserId",
+                    userId = userId,
+                    targetUserId = targetUserId,
+                    targetName = targetName.ifBlank { "WeApp User" },
+                    listType = "blocked"
+                )
+            ) + prevSafety.filterNot { it.targetUserId == targetUserId }
+        }
+
+        return try {
+            api().blockUser(targetUserId, BlockUserRequest(targetName = targetName.trim().ifBlank { "WeApp User" }.take(60)))
+            runCatching { _safetyList.value = api().getSafetyList().safetyList }
+            _isServerReachable.value = true
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _posts.value = prevPosts
+            _savedPosts.value = prevSavedPosts
+            _videos.value = prevVideos
+            _savedReels.value = prevSavedReels
+            _chats.value = prevChats
+            _safetyList.value = prevSafety
+            _followingIds.value = prevFollowing
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
+        }
+    }
+
     suspend fun removeSafetyEntry(targetUserId: String): Result<Unit> = runApiMutation {
-        api().removeSafetyEntry(targetUserId)
+        api().unblockUser(targetUserId)
+        runCatching { api().removeSafetyEntry(targetUserId) }
         _safetyList.value = api().getSafetyList().safetyList
     }
 
-    suspend fun hidePost(postId: String): Result<Unit> = runApiMutation {
-        api().hidePost(postId)
-        _hiddenPostIds.value = _hiddenPostIds.value + postId
+    suspend fun hidePost(postId: String): Result<Unit> {
+        val prevHidden = _hiddenPostIds.value
+        val prevPosts = _posts.value
+        val prevSaved = _savedPosts.value
+        _hiddenPostIds.value = prevHidden + postId
+        _posts.value = prevPosts.filterNot { it.id == postId }
+        _savedPosts.value = prevSaved.filterNot { it.id == postId }
+        return try {
+            api().hidePostById(postId)
+            _isServerReachable.value = true
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _hiddenPostIds.value = prevHidden
+            _posts.value = prevPosts
+            _savedPosts.value = prevSaved
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
+        }
     }
 
     suspend fun submitReport(
@@ -650,16 +903,23 @@ class WeAppRepository(
         reason: String,
         details: String
     ): Result<Unit> = runApiMutation {
-        val safeType = if (targetType in listOf("post", "user", "comment", "reel")) targetType else "post"
+        val safeType = if (targetType in listOf("post", "user", "comment", "reel", "message")) targetType else "post"
         val safeReason = if (reason in ReportReasons.all) reason else "Spam"
-        api().submitReport(
-            ContentReportRequest(
-                targetType = safeType,
-                targetId = targetId,
-                reason = safeReason,
-                details = details.trim().take(500)
+        val cleanDetails = details.trim().take(500)
+        when (safeType) {
+            "post" -> api().reportPost(targetId, ReportItemRequest(safeReason, cleanDetails))
+            "reel" -> api().reportReel(targetId, ReportItemRequest(safeReason, cleanDetails))
+            "comment" -> api().reportComment(targetId, ReportItemRequest(safeReason, cleanDetails))
+            "message" -> api().reportMessage(targetId, ReportItemRequest(safeReason, cleanDetails))
+            else -> api().submitReport(
+                ContentReportRequest(
+                    targetType = safeType,
+                    targetId = targetId,
+                    reason = safeReason,
+                    details = cleanDetails
+                )
             )
-        )
+        }
     }
 
     suspend fun markAllNotificationsRead(): Result<Unit> = runApiMutation {
@@ -889,51 +1149,114 @@ class WeAppRepository(
         runCatching { _savedPosts.value = api().getSavedPosts().posts }
     }
 
-    suspend fun toggleSavePost(postId: String, currentlySaved: Boolean): Result<Unit> = runApiMutation {
-        val res = if (currentlySaved) api().unsavePost(postId) else api().savePost(postId)
-        _savedPostIds.value = if (res.saved) {
-            _savedPostIds.value + postId
-        } else {
-            _savedPostIds.value - postId
+    suspend fun toggleSavePost(postId: String, currentlySaved: Boolean): Result<Unit> {
+        val prevSavedIds = _savedPostIds.value
+        val prevPosts = _posts.value
+        val prevSavedPosts = _savedPosts.value
+        val nextSaved = !currentlySaved
+        _savedPostIds.value = if (nextSaved) prevSavedIds + postId else prevSavedIds - postId
+        if (!nextSaved) {
+            _savedPosts.value = prevSavedPosts.filterNot { it.id == postId }
         }
-        _savedPosts.value = api().getSavedPosts().posts
+        return try {
+            val res = api().toggleSavePost(postId, ToggleSaveRequest(saved = nextSaved))
+            _savedPostIds.value = if (res.saved) _savedPostIds.value + postId else _savedPostIds.value - postId
+            runCatching { _savedPosts.value = api().getSavedPosts().posts }
+            _isServerReachable.value = true
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _savedPostIds.value = prevSavedIds
+            _posts.value = prevPosts
+            _savedPosts.value = prevSavedPosts
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
+        }
     }
 
     suspend fun refreshSavedPosts(): Result<Unit> = runApiMutation {
         _savedPosts.value = api().getSavedPosts().posts
+        runCatching { _savedReels.value = api().getSavedReels().videos }
     }
 
-    suspend fun editPostCaption(postId: String, newCaption: String): Result<Unit> = runApiMutation {
+    suspend fun editPostCaption(postId: String, newCaption: String): Result<Unit> {
         val cleanContent = newCaption.trim().take(5000)
         val existing = _posts.value.firstOrNull { it.id == postId }
             ?: _savedPosts.value.firstOrNull { it.id == postId }
-        require(cleanContent.isNotEmpty() || (existing?.mediaUrl?.isNotBlank() == true)) {
-            "Post caption cannot be empty"
+        if (cleanContent.isEmpty() && existing?.mediaUrl?.isNotBlank() != true) {
+            return Result.failure(IllegalArgumentException("Post caption cannot be empty"))
         }
-        val updated = api().updatePost(postId, UpdatePostRequest(cleanContent)).post
-        if (updated != null) {
-            _posts.value = _posts.value.map { if (it.id == postId) updated else it }
-            _savedPosts.value = _savedPosts.value.map { if (it.id == postId) updated else it }
+        val prevPosts = _posts.value
+        val prevSaved = _savedPosts.value
+        val now = System.currentTimeMillis()
+        _posts.value = prevPosts.map { if (it.id == postId) it.copy(content = cleanContent, isEdited = true, editedAt = now) else it }
+        _savedPosts.value = prevSaved.map { if (it.id == postId) it.copy(content = cleanContent, isEdited = true, editedAt = now) else it }
+        return try {
+            val updated = api().editPost(postId, UpdatePostRequest(cleanContent)).post
+            if (updated != null) {
+                _posts.value = _posts.value.map { if (it.id == postId) updated else it }
+                _savedPosts.value = _savedPosts.value.map { if (it.id == postId) updated else it }
+            }
+            _isServerReachable.value = true
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _posts.value = prevPosts
+            _savedPosts.value = prevSaved
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
         }
-        safeRefreshFeed()
     }
 
-    suspend fun deletePost(postId: String): Result<Unit> = runApiMutation {
-        api().deletePost(postId)
-        _posts.value = _posts.value.filterNot { it.id == postId }
-        _savedPosts.value = _savedPosts.value.filterNot { it.id == postId }
-        _savedPostIds.value = _savedPostIds.value - postId
-        _likedPostIds.value = _likedPostIds.value - postId
-        _hiddenPostIds.value = _hiddenPostIds.value - postId
-        safeRefreshFeed()
+    suspend fun deletePost(postId: String): Result<Unit> {
+        val prevPosts = _posts.value
+        val prevSavedPosts = _savedPosts.value
+        val prevSavedIds = _savedPostIds.value
+        val prevLikedIds = _likedPostIds.value
+        val prevHiddenIds = _hiddenPostIds.value
+        _posts.value = prevPosts.filterNot { it.id == postId }
+        _savedPosts.value = prevSavedPosts.filterNot { it.id == postId }
+        _savedPostIds.value = prevSavedIds - postId
+        _likedPostIds.value = prevLikedIds - postId
+        _hiddenPostIds.value = prevHiddenIds - postId
+        return try {
+            api().softDeletePost(postId)
+            safeRefreshFeed()
+            _isServerReachable.value = true
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _posts.value = prevPosts
+            _savedPosts.value = prevSavedPosts
+            _savedPostIds.value = prevSavedIds
+            _likedPostIds.value = prevLikedIds
+            _hiddenPostIds.value = prevHiddenIds
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
+        }
     }
 
-    suspend fun addPostComment(postId: String, text: String): Result<Unit> = runApiMutation {
+    suspend fun addPostComment(
+        postId: String,
+        text: String,
+        replyToCommentId: String = "",
+        replyToAuthorName: String = ""
+    ): Result<Unit> = runApiMutation {
         val cleanText = text.trim().take(1000)
         require(cleanText.isNotEmpty()) { "Comment cannot be empty" }
-        api().addPostComment(postId, CreateCommentRequest(cleanText))
+        val res = api().addPostComment(
+            postId,
+            CreateCommentRequest(
+                text = cleanText,
+                replyToCommentId = replyToCommentId.trim().take(64),
+                replyToAuthorName = replyToAuthorName.trim().take(60)
+            )
+        )
+        res.comment?.let { created ->
+            _postComments.value = _postComments.value + created
+        }
+        _posts.value = _posts.value.map { if (it.id == postId) it.copy(commentsCount = it.commentsCount + 1L) else it }
         detailRefreshSignal.tryEmit(Unit)
-        refreshLoadedPostsWindow()
     }
 
     suspend fun toggleLikeComment(commentId: String, currentlyLiked: Boolean): Result<Unit> = runApiMutation {
@@ -946,13 +1269,121 @@ class WeAppRepository(
         detailRefreshSignal.tryEmit(Unit)
     }
 
-    suspend fun deleteComment(commentId: String): Result<Unit> = runApiMutation {
-        api().deleteComment(commentId)
-        _likedCommentIds.value = _likedCommentIds.value - commentId
-        detailRefreshSignal.tryEmit(Unit)
-        runCatching {
-            refreshLoadedPostsWindow()
-            _videos.value = api().getVideos().videos
+    suspend fun editComment(commentId: String, newText: String): Result<Unit> {
+        val cleanText = newText.trim().take(1000)
+        if (cleanText.isEmpty()) return Result.failure(IllegalArgumentException("Comment cannot be empty"))
+        val prevPostComments = _postComments.value
+        val prevVideoComments = _videoComments.value
+        val now = System.currentTimeMillis()
+        _postComments.value = prevPostComments.map {
+            if (it.id == commentId) it.copy(text = cleanText, isEdited = true, editedAt = now) else it
+        }
+        _videoComments.value = prevVideoComments.map {
+            if (it.id == commentId) it.copy(text = cleanText, isEdited = true, editedAt = now) else it
+        }
+        return try {
+            val updated = api().editComment(commentId, EditCommentRequest(cleanText)).comment
+            if (updated != null) {
+                _postComments.value = _postComments.value.map { if (it.id == commentId) updated else it }
+                _videoComments.value = _videoComments.value.map { if (it.id == commentId) updated else it }
+            }
+            _isServerReachable.value = true
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _postComments.value = prevPostComments
+            _videoComments.value = prevVideoComments
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
+        }
+    }
+
+    suspend fun reactToComment(commentId: String, emoji: String): Result<Unit> {
+        val prevPostComments = _postComments.value
+        val prevVideoComments = _videoComments.value
+        fun applyOptimistic(list: List<Comment>): List<Comment> = list.map { c ->
+            if (c.id != commentId) c else {
+                val existing = c.reactions.firstOrNull { it.userId == userId }
+                val updated = if (existing?.emoji == emoji) {
+                    c.reactions.filterNot { it.userId == userId }
+                } else {
+                    c.reactions.filterNot { it.userId == userId } + ReactionItem(userId, emoji, System.currentTimeMillis())
+                }
+                c.copy(reactions = updated)
+            }
+        }
+        _postComments.value = applyOptimistic(prevPostComments)
+        _videoComments.value = applyOptimistic(prevVideoComments)
+
+        return try {
+            val res = api().reactToComment(commentId, ReactEmojiRequest(emoji))
+            val updated = res.comment
+            if (updated != null) {
+                _postComments.value = _postComments.value.map { if (it.id == commentId) updated else it }
+                _videoComments.value = _videoComments.value.map { if (it.id == commentId) updated else it }
+            }
+            _isServerReachable.value = true
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _postComments.value = prevPostComments
+            _videoComments.value = prevVideoComments
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
+        }
+    }
+
+    suspend fun deleteComment(commentId: String): Result<Unit> {
+        val targetComment = _postComments.value.firstOrNull { it.id == commentId }
+            ?: _videoComments.value.firstOrNull { it.id == commentId }
+        val prevPostComments = _postComments.value
+        val prevVideoComments = _videoComments.value
+        val prevPosts = _posts.value
+        val prevVideos = _videos.value
+        val prevLikedIds = _likedCommentIds.value
+
+        _postComments.value = prevPostComments.filterNot { it.id == commentId }
+        _videoComments.value = prevVideoComments.filterNot { it.id == commentId }
+        _likedCommentIds.value = prevLikedIds - commentId
+        if (targetComment != null) {
+            if (targetComment.parentType == "post") {
+                _posts.value = prevPosts.map {
+                    if (it.id == targetComment.parentId) it.copy(commentsCount = (it.commentsCount - 1L).coerceAtLeast(0L))
+                    else it
+                }
+            } else {
+                _videos.value = prevVideos.map {
+                    if (it.id == targetComment.parentId) it.copy(commentsCount = (it.commentsCount - 1L).coerceAtLeast(0L))
+                    else it
+                }
+            }
+        }
+
+        return try {
+            val res = api().softDeleteComment(commentId)
+            if (targetComment != null) {
+                if (targetComment.parentType == "post") {
+                    _posts.value = _posts.value.map {
+                        if (it.id == targetComment.parentId) it.copy(commentsCount = res.commentsCount) else it
+                    }
+                } else {
+                    _videos.value = _videos.value.map {
+                        if (it.id == targetComment.parentId) it.copy(commentsCount = res.commentsCount) else it
+                    }
+                }
+            }
+            detailRefreshSignal.tryEmit(Unit)
+            _isServerReachable.value = true
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _postComments.value = prevPostComments
+            _videoComments.value = prevVideoComments
+            _posts.value = prevPosts
+            _videos.value = prevVideos
+            _likedCommentIds.value = prevLikedIds
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
         }
     }
 
@@ -1036,10 +1467,23 @@ class WeAppRepository(
         _videos.value = api().getVideos().videos
     }
 
-    suspend fun addVideoComment(videoId: String, text: String): Result<Unit> = runApiMutation {
+    suspend fun addVideoComment(
+        videoId: String,
+        text: String,
+        replyToCommentId: String = "",
+        replyToAuthorName: String = ""
+    ): Result<Unit> = runApiMutation {
         val cleanText = text.trim().take(1000)
         require(cleanText.isNotEmpty()) { "Comment cannot be empty" }
-        api().addVideoComment(videoId, CreateCommentRequest(cleanText))
+        api().addVideoComment(
+            videoId,
+            CreateCommentRequest(
+                text = cleanText,
+                replyToCommentId = replyToCommentId.trim().take(64),
+                replyToAuthorName = replyToAuthorName.trim().take(60)
+            )
+        )
+        runCatching { _videoComments.value = api().getVideoComments(videoId).comments }
         detailRefreshSignal.tryEmit(Unit)
         _videos.value = api().getVideos().videos
     }
@@ -1047,6 +1491,103 @@ class WeAppRepository(
     suspend fun shareVideo(videoId: String): Result<Unit> = runApiMutation {
         api().shareVideo(videoId)
         _videos.value = api().getVideos().videos
+    }
+
+    suspend fun toggleSaveReel(reelId: String, currentlySaved: Boolean): Result<Unit> {
+        val prevSavedIds = _savedReelIds.value
+        val prevSavedReels = _savedReels.value
+        val nextSaved = !currentlySaved
+        _savedReelIds.value = if (nextSaved) prevSavedIds + reelId else prevSavedIds - reelId
+        if (!nextSaved) {
+            _savedReels.value = prevSavedReels.filterNot { it.id == reelId }
+        }
+        return try {
+            val res = api().toggleSaveReel(reelId, ToggleSaveRequest(saved = nextSaved))
+            _savedReelIds.value = if (res.saved) _savedReelIds.value + reelId else _savedReelIds.value - reelId
+            runCatching { _savedReels.value = api().getSavedReels().videos }
+            _isServerReachable.value = true
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _savedReelIds.value = prevSavedIds
+            _savedReels.value = prevSavedReels
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
+        }
+    }
+
+    suspend fun editReelCaption(reelId: String, newCaption: String, newTitle: String = ""): Result<Unit> {
+        val cleanCaption = newCaption.trim().take(5000)
+        val cleanTitle = newTitle.trim().take(120)
+        if (cleanCaption.isEmpty() && cleanTitle.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Reel caption cannot be empty"))
+        }
+        val prevVideos = _videos.value
+        val prevSavedReels = _savedReels.value
+        val now = System.currentTimeMillis()
+        fun applyEdit(item: VideoReel): VideoReel {
+            val resolvedTitle = if (cleanTitle.isNotEmpty()) cleanTitle else item.title
+            return item.copy(caption = cleanCaption, title = resolvedTitle, isEdited = true, editedAt = now)
+        }
+        _videos.value = prevVideos.map { if (it.id == reelId) applyEdit(it) else it }
+        _savedReels.value = prevSavedReels.map { if (it.id == reelId) applyEdit(it) else it }
+        return try {
+            val updated = api().editReel(reelId, EditReelRequest(caption = cleanCaption, title = cleanTitle)).video
+            if (updated != null) {
+                _videos.value = _videos.value.map { if (it.id == reelId) updated else it }
+                _savedReels.value = _savedReels.value.map { if (it.id == reelId) updated else it }
+            }
+            _isServerReachable.value = true
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _videos.value = prevVideos
+            _savedReels.value = prevSavedReels
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
+        }
+    }
+
+    suspend fun deleteReel(reelId: String): Result<Unit> {
+        val prevVideos = _videos.value
+        val prevSavedReels = _savedReels.value
+        val prevSavedIds = _savedReelIds.value
+        val prevLikedIds = _likedVideoIds.value
+        _videos.value = prevVideos.filterNot { it.id == reelId }
+        _savedReels.value = prevSavedReels.filterNot { it.id == reelId }
+        _savedReelIds.value = prevSavedIds - reelId
+        _likedVideoIds.value = prevLikedIds - reelId
+        return try {
+            api().deleteReel(reelId)
+            _isServerReachable.value = true
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _videos.value = prevVideos
+            _savedReels.value = prevSavedReels
+            _savedReelIds.value = prevSavedIds
+            _likedVideoIds.value = prevLikedIds
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
+        }
+    }
+
+    suspend fun hideReel(reelId: String): Result<Unit> {
+        val prevVideos = _videos.value
+        val prevSavedReels = _savedReels.value
+        _videos.value = prevVideos.filterNot { it.id == reelId }
+        _savedReels.value = prevSavedReels.filterNot { it.id == reelId }
+        return try {
+            api().hideReel(reelId)
+            _isServerReachable.value = true
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _videos.value = prevVideos
+            _savedReels.value = prevSavedReels
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
+        }
     }
 
     // --- Gaming Arena ---
@@ -1114,35 +1655,45 @@ class WeAppRepository(
         text: String,
         messageType: String = "text",
         mediaUrl: String = "",
+        fileName: String = "",
+        mimeType: String = "",
         audioDurationSec: Int = 0,
         waveform: List<Int> = emptyList(),
         replyToMessageId: String = "",
         replyToSenderName: String = "",
         replyToText: String = ""
     ): Result<Unit> = runApiMutation {
-        val safeType = if (messageType in listOf("text", "audio", "image", "video")) messageType else "text"
+        val safeType = if (messageType in listOf("text", "audio", "image", "video", "document")) messageType else "text"
+        val cleanFileName = fileName.trim().take(160)
+        val cleanMime = mimeType.trim().take(120)
         val cleanText = text.trim().take(1000).ifBlank {
             when (safeType) {
                 "audio" -> "🎤 Voice message"
                 "image" -> "📷 Photo"
                 "video" -> "🎬 Video"
+                "document" -> cleanFileName.ifBlank { "📄 Document" }
                 else -> ""
             }
         }
         require(cleanText.isNotEmpty() || mediaUrl.isNotBlank()) { "Message cannot be empty" }
-        api().sendChatMessage(
+        val sent = api().sendChatMessage(
             chatId = chatId,
             body = SendMessageRequest(
                 text = cleanText,
                 messageType = safeType,
                 mediaUrl = mediaUrl.trim(),
+                fileName = cleanFileName,
+                mimeType = cleanMime,
                 audioDurationSec = audioDurationSec.coerceIn(0, 600),
                 waveform = waveform.take(48),
                 replyToMessageId = replyToMessageId.trim().take(64),
                 replyToSenderName = replyToSenderName.trim().take(60),
                 replyToText = replyToText.trim().take(240)
             )
-        )
+        ).message
+        if (sent != null && _activeChatMessagesChatId.value == chatId) {
+            _activeChatMessages.value = _activeChatMessages.value.filterNot { it.id == sent.id } + sent
+        }
         detailRefreshSignal.tryEmit(Unit)
         runCatching { _chats.value = api().getChats().chats }
     }
@@ -1250,32 +1801,245 @@ class WeAppRepository(
         api().unfriendUser(SendFriendRequestBody(targetUserId)).status
     }
 
+    suspend fun editChatMessage(
+        chatId: String,
+        messageId: String,
+        newText: String
+    ): Result<Unit> {
+        val cleanText = newText.trim().take(1000)
+        if (cleanText.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Message text cannot be empty"))
+        }
+        val existing = _activeChatMessages.value.firstOrNull { it.id == messageId }
+        if (existing != null) {
+            if (existing.senderId != userId) {
+                return Result.failure(IllegalStateException("Only the sender can edit this message."))
+            }
+            if (existing.messageType != "text" || existing.deletedForEveryone) {
+                return Result.failure(IllegalStateException("Only non-deleted text messages can be edited."))
+            }
+            val now = System.currentTimeMillis()
+            val createdAt = existing.createdAt ?: 0L
+            if (createdAt > 0L && now - createdAt > MESSAGE_EDIT_WINDOW_MS) {
+                return Result.failure(IllegalStateException("Messages can only be edited within 15 minutes."))
+            }
+        }
+        val prevMessages = _activeChatMessages.value
+        val prevChats = _chats.value
+        val now = System.currentTimeMillis()
+        _activeChatMessages.value = prevMessages.map { msg ->
+            if (msg.id == messageId) msg.copy(text = cleanText, isEdited = true, editedAt = now) else msg
+        }
+        _chats.value = prevChats.map { thread ->
+            if (thread.id == chatId && existing != null && thread.lastMessage == existing.text) {
+                thread.copy(lastMessage = cleanText.take(140))
+            } else thread
+        }
+        return try {
+            val updated = api().editMessage(messageId, EditMessageRequest(cleanText)).message
+            if (updated != null) {
+                _activeChatMessages.value = _activeChatMessages.value.map { if (it.id == messageId) updated else it }
+            }
+            detailRefreshSignal.tryEmit(Unit)
+            runCatching { _chats.value = api().getChats().chats }
+            _isServerReachable.value = true
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _activeChatMessages.value = prevMessages
+            _chats.value = prevChats
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
+        }
+    }
+
+    suspend fun forwardChatMessageToTargets(
+        messageId: String,
+        targetChatIds: List<String>,
+        targetUserIds: List<String>
+    ): Result<Int> {
+        val cleanChats = targetChatIds.filter { it.isNotBlank() }.distinct()
+        val cleanUsers = targetUserIds.filter { it.isNotBlank() && it != userId }.distinct()
+        if (cleanChats.isEmpty() && cleanUsers.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Select at least one chat or user"))
+        }
+        return try {
+            val res = api().forwardMessage(
+                messageId = messageId,
+                body = ForwardMessageRequest(targetChatIds = cleanChats, targetUserIds = cleanUsers)
+            )
+            detailRefreshSignal.tryEmit(Unit)
+            runCatching { _chats.value = api().getChats().chats }
+            _isServerReachable.value = true
+            Result.success(res.forwardedCount.coerceAtLeast(cleanChats.size + cleanUsers.size))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
+        }
+    }
+
+    suspend fun reactToChatMessage(messageId: String, emoji: String): Result<Unit> {
+        val prevMessages = _activeChatMessages.value
+        _activeChatMessages.value = prevMessages.map { msg ->
+            if (msg.id != messageId) msg else {
+                val existing = msg.reactions.firstOrNull { it.userId == userId }
+                val updatedReactions = if (existing?.emoji == emoji) {
+                    msg.reactions.filterNot { it.userId == userId }
+                } else {
+                    msg.reactions.filterNot { it.userId == userId } + ReactionItem(userId, emoji, System.currentTimeMillis())
+                }
+                msg.copy(reactions = updatedReactions)
+            }
+        }
+        return try {
+            val updated = api().reactToMessage(messageId, ReactEmojiRequest(emoji)).message
+            if (updated != null) {
+                _activeChatMessages.value = _activeChatMessages.value.map { if (it.id == messageId) updated else it }
+            }
+            detailRefreshSignal.tryEmit(Unit)
+            _isServerReachable.value = true
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _activeChatMessages.value = prevMessages
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
+        }
+    }
+
+    suspend fun pinChatMessage(
+        chatId: String,
+        messageId: String,
+        pinned: Boolean? = null
+    ): Result<Boolean> {
+        val prevMessages = _activeChatMessages.value
+        val prevChats = _chats.value
+        val targetMsg = prevMessages.firstOrNull { it.id == messageId }
+        val targetThread = prevChats.firstOrNull { it.id == chatId }
+        val nextPinned = pinned ?: !(targetThread?.pinnedMessageId == messageId)
+        _chats.value = prevChats.map { thread ->
+            if (thread.id != chatId) thread else {
+                if (nextPinned) {
+                    thread.copy(
+                        pinnedMessageId = messageId,
+                        pinnedMessageText = targetMsg?.text?.take(140) ?: thread.pinnedMessageText,
+                        pinnedMessageSender = targetMsg?.senderName ?: thread.pinnedMessageSender
+                    )
+                } else {
+                    thread.copy(pinnedMessageId = "", pinnedMessageText = "", pinnedMessageSender = "")
+                }
+            }
+        }
+        return try {
+            val res = api().pinMessage(messageId, PinMessageRequest(pinned = pinned))
+            _chats.value = _chats.value.map { thread ->
+                if (thread.id != chatId) thread else {
+                    if (res.pinned) {
+                        thread.copy(
+                            pinnedMessageId = res.pinnedMessageId.ifBlank { messageId },
+                            pinnedMessageText = res.pinnedMessageText,
+                            pinnedMessageSender = res.pinnedMessageSender
+                        )
+                    } else {
+                        thread.copy(pinnedMessageId = "", pinnedMessageText = "", pinnedMessageSender = "")
+                    }
+                }
+            }
+            detailRefreshSignal.tryEmit(Unit)
+            _isServerReachable.value = true
+            Result.success(res.pinned)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _activeChatMessages.value = prevMessages
+            _chats.value = prevChats
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
+        }
+    }
+
     suspend fun toggleStarChatMessage(
         chatId: String,
         messageId: String,
         currentlyStarred: Boolean
-    ): Result<Unit> = runApiMutation {
-        if (currentlyStarred) {
-            api().unstarChatMessage(chatId, messageId)
-        } else {
-            api().starChatMessage(chatId, messageId)
+    ): Result<Unit> {
+        val prevMessages = _activeChatMessages.value
+        val nextStarred = !currentlyStarred
+        _activeChatMessages.value = prevMessages.map { msg ->
+            if (msg.id != messageId) msg else {
+                val updatedStars = if (nextStarred) (msg.starredBy + userId).distinct() else msg.starredBy - userId
+                msg.copy(starredBy = updatedStars)
+            }
         }
-        detailRefreshSignal.tryEmit(Unit)
+        return try {
+            val res = api().toggleStarMessage(messageId, StarMessageRequest(starred = nextStarred))
+            _activeChatMessages.value = _activeChatMessages.value.map { msg ->
+                if (msg.id != messageId) msg else {
+                    val updatedStars = if (res.starred) (msg.starredBy + userId).distinct() else msg.starredBy - userId
+                    msg.copy(starredBy = updatedStars)
+                }
+            }
+            detailRefreshSignal.tryEmit(Unit)
+            _isServerReachable.value = true
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _activeChatMessages.value = prevMessages
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
+        }
     }
 
     suspend fun deleteChatMessage(
         chatId: String,
         messageId: String,
         deleteForEveryone: Boolean
-    ): Result<Unit> = runApiMutation {
-        api().deleteChatMessage(
-            chatId = chatId,
-            messageId = messageId,
-            scope = if (deleteForEveryone) "everyone" else "me"
-        )
-        detailRefreshSignal.tryEmit(Unit)
-        runCatching { _chats.value = api().getChats().chats }
+    ): Result<Unit> {
+        val prevMessages = _activeChatMessages.value
+        val prevChats = _chats.value
+        val mode = if (deleteForEveryone) "everyone" else "me"
+        val now = System.currentTimeMillis()
+        if (deleteForEveryone) {
+            _activeChatMessages.value = prevMessages.map { msg ->
+                if (msg.id == messageId) {
+                    msg.copy(
+                        deletedForEveryone = true,
+                        deletedAt = now,
+                        text = DELETED_MESSAGE_TEXT,
+                        mediaUrl = "",
+                        fileName = "",
+                        mimeType = "",
+                        messageType = "text",
+                        audioDurationSec = 0,
+                        waveform = emptyList()
+                    )
+                } else msg
+            }
+            _chats.value = prevChats.map { thread ->
+                if (thread.id == chatId && thread.pinnedMessageId == messageId) {
+                    thread.copy(pinnedMessageId = "", pinnedMessageText = "", pinnedMessageSender = "")
+                } else thread
+            }
+        } else {
+            _activeChatMessages.value = prevMessages.filterNot { it.id == messageId }
+        }
+        return try {
+            api().deleteMessageById(messageId = messageId, mode = mode)
+            detailRefreshSignal.tryEmit(Unit)
+            runCatching { _chats.value = api().getChats().chats }
+            _isServerReachable.value = true
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _activeChatMessages.value = prevMessages
+            _chats.value = prevChats
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
+        }
     }
+
+    suspend fun reportChatMessage(messageId: String, reason: String, details: String = ""): Result<Unit> =
+        submitReport("message", messageId, reason, details)
 
     suspend fun setTypingStatus(chatId: String, typing: Boolean): Result<Unit> = runApiMutation {
         api().setTypingStatus(chatId, TypingStatusRequest(typing))
@@ -1356,5 +2120,7 @@ class WeAppRepository(
 
     companion object {
         const val FEED_PAGE_SIZE = 10
+        const val MESSAGE_EDIT_WINDOW_MS = 15L * 60L * 1000L
+        const val DELETED_MESSAGE_TEXT = "An goge wannan sakon"
     }
 }

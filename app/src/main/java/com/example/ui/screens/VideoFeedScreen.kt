@@ -37,8 +37,10 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -55,16 +57,22 @@ import com.example.media.ReelMusicCatalog
 import com.example.media.ReelMusicTrack
 import com.example.ui.MainViewModel
 import com.example.ui.UiState
+import com.example.ui.components.ConfirmActionDialog
+import com.example.ui.components.EditTextItemDialog
+import com.example.ui.components.ReelOptionsPinkSheet
+import com.example.ui.components.ShareTargetPickerPinkSheet
 import com.example.ui.components.WeAppAvatar
 import com.example.ui.components.WeAppEmptyState
 import com.example.ui.components.WeAppOutlinedButton
 import com.example.ui.components.rememberButtonTapLoader
+import com.example.ui.components.shareTextOutsideWeApp
 import com.example.ui.screens.reels.DuetStitchOptionSheet
 import com.example.ui.screens.reels.ReelCameraStudioScreen
 import com.example.ui.screens.reels.ReelEditorPublishScreen
 import com.example.ui.screens.reels.ReelVideoPlayerBox
 import com.example.ui.theme.*
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private sealed class ReelStudioStep {
     data class Camera(
@@ -86,8 +94,11 @@ fun VideoFeedScreen(
     currentUser: PrivateUser,
     videosState: UiState<List<VideoReel>>,
     likedVideoIds: Set<String>,
+    savedReelIds: Set<String> = emptySet(),
     followingIds: Set<String>,
     safetyList: List<SafetyListEntry>,
+    chatsState: UiState<List<ChatThread>> = UiState.Success(emptyList()),
+    publicUsersState: UiState<List<PublicUser>> = UiState.Success(emptyList()),
     autoPlayVideos: Boolean,
     dataSaver: Boolean = false,
     batterySaver: Boolean = false,
@@ -123,16 +134,28 @@ fun VideoFeedScreen(
         onDone: (Boolean) -> Unit
     ) -> Unit,
     onToggleLikeVideo: (String) -> Unit,
+    onToggleSaveReel: (String) -> Unit = {},
+    onEditReelCaption: (reelId: String, newCaption: String, onDone: () -> Unit) -> Unit = { _, _, d -> d() },
+    onDeleteReel: (String) -> Unit = {},
+    onHideReel: (String) -> Unit = {},
     onOpenComments: (String?) -> Unit,
-    onAddComment: (videoId: String, text: String) -> Unit,
+    onAddComment: (videoId: String, text: String, replyToCommentId: String, replyToAuthorName: String) -> Unit,
     onToggleLikeComment: (String) -> Unit = {},
+    onEditComment: (commentId: String, newText: String, onDone: () -> Unit) -> Unit = { _, _, d -> d() },
+    onReactComment: (commentId: String, emoji: String) -> Unit = { _, _ -> },
     onDeleteComment: (String) -> Unit = {},
     onReportComment: (commentId: String, reason: String, details: String) -> Unit = { _, _, _ -> },
     onShareVideo: (String) -> Unit,
+    onShareReelToChat: (chatId: String?, peerId: String?, peerName: String?, reel: VideoReel, onDone: () -> Unit) -> Unit = { _, _, _, _, d -> d() },
+    onReportReel: (reelId: String, reason: String, details: String) -> Unit = { _, _, _ -> },
+    onBlockUser: (targetUserId: String, targetName: String) -> Unit = { _, _ -> },
     onToggleFollow: (targetUserId: String, targetName: String) -> Unit,
-    onWatchVideoReward: (videoId: String, watchSeconds: Int) -> Unit = { _, _ -> }
+    onWatchVideoReward: (videoId: String, watchSeconds: Int) -> Unit = { _, _ -> },
+    onShowMessage: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     val reduceAnimations = LocalReduceAnimations.current
     var isLifecycleResumed by remember {
@@ -140,6 +163,12 @@ fun VideoFeedScreen(
     }
     var studioStep by remember { mutableStateOf<ReelStudioStep?>(null) }
     var duetSheetTargetReel by remember { mutableStateOf<VideoReel?>(null) }
+    var selectedReelForMenu by remember { mutableStateOf<VideoReel?>(null) }
+    var editingReel by remember { mutableStateOf<VideoReel?>(null) }
+    var confirmDeleteReel by remember { mutableStateOf<VideoReel?>(null) }
+    var confirmBlockReel by remember { mutableStateOf<VideoReel?>(null) }
+    var sharingReelToChat by remember { mutableStateOf<VideoReel?>(null) }
+    var reportingReelId by remember { mutableStateOf<String?>(null) }
     var isFeedMuted by remember { mutableStateOf(false) }
 
     val canAutoPlay = EfficiencyPolicy.canAutoPlayReels(
@@ -149,6 +178,11 @@ fun VideoFeedScreen(
         isOnWifi = isOnWifi
     )
 
+    val blockedIds = remember(safetyList) {
+        safetyList.filter { it.listType == "blocked" }
+            .map { it.targetUserId }
+            .toSet()
+    }
     val blockedOrMutedIds = remember(safetyList) {
         safetyList.filter { it.listType == "blocked" || it.listType == "muted" }
             .map { it.targetUserId }
@@ -244,7 +278,13 @@ fun VideoFeedScreen(
                         isTabVisible &&
                         studioStep == null &&
                         activeCommentVideoId == null &&
-                        duetSheetTargetReel == null
+                        duetSheetTargetReel == null &&
+                        selectedReelForMenu == null &&
+                        editingReel == null &&
+                        confirmDeleteReel == null &&
+                        confirmBlockReel == null &&
+                        sharingReelToChat == null &&
+                        reportingReelId == null
 
                     var rewardedWatchVideoIds by remember(currentUser.userId) {
                         mutableStateOf(emptySet<String>())
@@ -329,6 +369,9 @@ fun VideoFeedScreen(
                                         onDoubleTap = {
                                             showHeartBurst = true
                                             if (!isLiked) onToggleLikeVideo(reel.id)
+                                        },
+                                        onLongPress = {
+                                            selectedReelForMenu = reel
                                         }
                                     )
                                 }
@@ -534,6 +577,16 @@ fun VideoFeedScreen(
                                     }
                                 )
 
+                                VideoActionButton(
+                                    icon = Icons.Filled.MoreVert,
+                                    tint = if (reel.id in savedReelIds) WePink else Color.White,
+                                    count = "More",
+                                    label = "Reel options",
+                                    isLoading = false,
+                                    testTag = "video_more_${reel.id}",
+                                    onClick = { selectedReelForMenu = reel }
+                                )
+
                                 SpinningMusicDisc(
                                     isSpinning = shouldPlayThisPage,
                                     modifier = Modifier.padding(top = 4.dp)
@@ -611,7 +664,10 @@ fun VideoFeedScreen(
                                     }
                                 }
 
-                                val displayCaption = reel.caption.ifBlank { reel.title }
+                                val displayCaption = buildString {
+                                    append(reel.caption.ifBlank { reel.title })
+                                    if (reel.isEdited) append(" (${strings.edited})")
+                                }
                                 Text(
                                     text = displayCaption,
                                     style = MaterialTheme.typography.bodyMedium,
@@ -808,6 +864,127 @@ fun VideoFeedScreen(
         }
     }
 
+    selectedReelForMenu?.let { reel ->
+        ReelOptionsPinkSheet(
+            reel = reel,
+            isSelf = reel.authorId == currentUser.userId,
+            isSaved = reel.id in savedReelIds,
+            s = strings,
+            onDismiss = { selectedReelForMenu = null },
+            onCopyCaption = {
+                clipboard.setText(AnnotatedString(reel.caption.ifBlank { reel.title }))
+                onShowMessage(strings.copied)
+            },
+            onSaveToggle = { onToggleSaveReel(reel.id) },
+            onShareToChat = { sharingReelToChat = reel },
+            onShareOutsideWeApp = {
+                onShareVideo(reel.id)
+                val shareBody = buildString {
+                    append("Watch '${reel.title}' by @${reel.authorName} on WeApp!")
+                    if (!reel.videoUrl.isNullOrBlank()) {
+                        append("\n${reel.videoUrl}")
+                    }
+                }
+                shareTextOutsideWeApp(context, shareBody, strings.share)
+            },
+            onDownloadReel = {
+                val url = reel.videoUrl.orEmpty()
+                if (url.isNotBlank()) {
+                    scope.launch {
+                        MediaSaveUtils.saveMediaToPhone(
+                            context = context,
+                            mediaUrl = url,
+                            mediaType = "video",
+                            fileNameHint = "WeApp_Reel_${reel.id}.mp4"
+                        ).fold(
+                            onSuccess = { savedName -> onShowMessage("Saved: $savedName") },
+                            onFailure = { e -> onShowMessage(e.localizedMessage ?: "Failed to download reel") }
+                        )
+                    }
+                }
+            },
+            onEditCaption = { editingReel = reel },
+            onDeleteReel = { confirmDeleteReel = reel },
+            onNotInterested = { onHideReel(reel.id) },
+            onReportReel = { reportingReelId = reel.id },
+            onBlockUser = { confirmBlockReel = reel }
+        )
+    }
+
+    editingReel?.let { reel ->
+        EditTextItemDialog(
+            title = strings.editCaption,
+            initialText = reel.caption.ifBlank { reel.title },
+            placeholder = "Write updated reel caption...",
+            isLoading = "edit_reel_${reel.id}" in loadingActions,
+            allowEmpty = false,
+            maxChars = 2000,
+            testTagPrefix = "edit_reel_${reel.id}",
+            onDismiss = { editingReel = null },
+            onSave = { updated ->
+                onEditReelCaption(reel.id, updated) {
+                    editingReel = null
+                }
+            }
+        )
+    }
+
+    confirmDeleteReel?.let { reel ->
+        ConfirmActionDialog(
+            title = strings.deleteReel,
+            message = strings.deleteReelWarning,
+            confirmLabel = strings.confirm,
+            cancelLabel = strings.cancel,
+            isDestructive = true,
+            testTagPrefix = "delete_reel_${reel.id}",
+            onDismiss = { confirmDeleteReel = null },
+            onConfirm = { onDeleteReel(reel.id) }
+        )
+    }
+
+    confirmBlockReel?.let { reel ->
+        ConfirmActionDialog(
+            title = strings.blockUser,
+            message = strings.blockUserWarning,
+            confirmLabel = strings.blockUser,
+            cancelLabel = strings.cancel,
+            isDestructive = true,
+            testTagPrefix = "block_reel_user_${reel.id}",
+            onDismiss = { confirmBlockReel = null },
+            onConfirm = { onBlockUser(reel.authorId, reel.authorName) }
+        )
+    }
+
+    sharingReelToChat?.let { reel ->
+        ShareTargetPickerPinkSheet(
+            title = strings.shareToChat,
+            subtitle = "Reel by @${reel.authorName}",
+            currentUserId = currentUser.userId,
+            chats = ((chatsState as? UiState.Success)?.data ?: emptyList())
+                .filter { thread -> thread.isGroup || thread.peerId !in blockedIds },
+            publicUsers = ((publicUsersState as? UiState.Success)?.data ?: emptyList())
+                .filter { it.userId !in blockedIds },
+            onDismiss = { sharingReelToChat = null },
+            onSelectChat = { chatId ->
+                onShareReelToChat(chatId, null, null, reel) {}
+            },
+            onSelectUser = { peerId, peerName ->
+                onShareReelToChat(null, peerId, peerName, reel) {}
+            }
+        )
+    }
+
+    reportingReelId?.let { targetReelId ->
+        ReportContentDialog(
+            title = "Report Reel",
+            onDismiss = { reportingReelId = null },
+            onSubmit = { reason, details ->
+                onReportReel(targetReelId, reason, details)
+                reportingReelId = null
+            }
+        )
+    }
+
     if (activeCommentVideoId != null) {
         val targetVideo = ((videosState as? UiState.Success)?.data ?: emptyList())
             .firstOrNull { it.id == activeCommentVideoId }
@@ -819,11 +996,19 @@ fun VideoFeedScreen(
             currentUserId = currentUser.userId,
             parentAuthorId = targetVideo?.authorId.orEmpty(),
             likedCommentIds = likedCommentIds,
+            strings = strings,
+            loadingActions = loadingActions,
             onDismiss = { onOpenComments(null) },
-            onSend = { text -> onAddComment(activeCommentVideoId, text) },
+            onSend = { text, replyToId, replyToAuthor ->
+                onAddComment(activeCommentVideoId, text, replyToId, replyToAuthor)
+            },
             onToggleLikeComment = onToggleLikeComment,
+            onEditComment = onEditComment,
+            onReactComment = onReactComment,
             onDeleteComment = onDeleteComment,
-            onReportComment = onReportComment
+            onReportComment = onReportComment,
+            onBlockUser = onBlockUser,
+            onShowMessage = onShowMessage
         )
     }
 }

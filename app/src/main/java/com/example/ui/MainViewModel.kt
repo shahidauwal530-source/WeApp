@@ -148,8 +148,16 @@ class MainViewModel(
     val videosState: StateFlow<UiState<List<VideoReel>>> =
         repository.observeVideos().toUiStateFlow("videos")
 
+    val savedReelsState: StateFlow<UiState<List<VideoReel>>> =
+        repository.observeSavedReels().toUiStateFlow("saved_reels")
+
     val likedVideoIds: StateFlow<Set<String>> =
         repository.observeLikedVideoIds(currentUserId)
+            .catch { emit(emptySet()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptySet())
+
+    val savedReelIds: StateFlow<Set<String>> =
+        repository.observeSavedReelIds(currentUserId)
             .catch { emit(emptySet()) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptySet())
 
@@ -560,6 +568,27 @@ class MainViewModel(
             repo.removeSafetyEntry(targetUserId)
         }
 
+    fun blockUser(targetUserId: String, targetName: String, onDone: () -> Unit = {}) {
+        val key = "block_$targetUserId"
+        if (key in _loadingActions.value) return
+        viewModelScope.launch {
+            beginAction(key)
+            try {
+                repository.blockUser(targetUserId, targetName).fold(
+                    onSuccess = {
+                        _statusBanner.value = "Blocked $targetName"
+                        onDone()
+                    },
+                    onFailure = { err ->
+                        _statusBanner.value = err.localizedMessage ?: "Failed to block user"
+                    }
+                )
+            } finally {
+                endAction(key)
+            }
+        }
+    }
+
     fun hidePost(postId: String) = launchMutation("hide_post_$postId", "Post hidden from your feed") { repo ->
         repo.hidePost(postId)
     }
@@ -693,13 +722,45 @@ class MainViewModel(
             repo.deletePost(postId)
         }
 
-    fun addPostComment(postId: String, text: String) =
-        launchMutation("comment_post_$postId") { repo -> repo.addPostComment(postId, text) }
+    fun addPostComment(
+        postId: String,
+        text: String,
+        replyToCommentId: String = "",
+        replyToAuthorName: String = ""
+    ) = launchMutation("comment_post_$postId") { repo ->
+        repo.addPostComment(postId, text, replyToCommentId, replyToAuthorName)
+    }
 
     fun toggleLikeComment(commentId: String) {
         val liked = commentId in likedCommentIds.value
         launchMutation("like_comment_$commentId") { repo -> repo.toggleLikeComment(commentId, liked) }
     }
+
+    fun editComment(commentId: String, newText: String, onDone: () -> Unit = {}) {
+        val key = "edit_comment_$commentId"
+        if (key in _loadingActions.value) return
+        viewModelScope.launch {
+            beginAction(key)
+            try {
+                repository.editComment(commentId, newText).fold(
+                    onSuccess = {
+                        _statusBanner.value = "Comment updated"
+                        onDone()
+                    },
+                    onFailure = { err ->
+                        _statusBanner.value = err.localizedMessage ?: "Failed to update comment"
+                    }
+                )
+            } finally {
+                endAction(key)
+            }
+        }
+    }
+
+    fun reactToComment(commentId: String, emoji: String) =
+        launchMutation("react_comment_$commentId") { repo ->
+            repo.reactToComment(commentId, emoji)
+        }
 
     fun deleteComment(commentId: String) =
         launchMutation("delete_comment_$commentId", "Comment deleted") { repo ->
@@ -816,11 +877,101 @@ class MainViewModel(
         launchMutation("like_video_$videoId") { repo -> repo.toggleLikeVideo(videoId, liked) }
     }
 
-    fun addVideoComment(videoId: String, text: String) =
-        launchMutation("comment_video_$videoId") { repo -> repo.addVideoComment(videoId, text) }
+    fun toggleSaveReel(reelId: String) {
+        val saved = reelId in savedReelIds.value
+        val msg = if (saved) "Removed from Saved Reels" else "Saved to your Saved Reels"
+        launchMutation("save_reel_$reelId", msg) { repo -> repo.toggleSaveReel(reelId, saved) }
+    }
+
+    fun editReelCaption(reelId: String, newCaption: String, onDone: () -> Unit = {}) {
+        val key = "edit_reel_$reelId"
+        if (key in _loadingActions.value) return
+        viewModelScope.launch {
+            beginAction(key)
+            try {
+                repository.editReelCaption(reelId, newCaption).fold(
+                    onSuccess = {
+                        _statusBanner.value = "Reel caption updated"
+                        onDone()
+                    },
+                    onFailure = { err ->
+                        _statusBanner.value = err.localizedMessage ?: "Failed to update reel"
+                    }
+                )
+            } finally {
+                endAction(key)
+            }
+        }
+    }
+
+    fun deleteReel(reelId: String) =
+        launchMutation("delete_reel_$reelId", "Reel deleted") { repo ->
+            repo.deleteReel(reelId)
+        }
+
+    fun hideReel(reelId: String) =
+        launchMutation("hide_reel_$reelId", "We'll show fewer reels like this") { repo ->
+            repo.hideReel(reelId)
+        }
+
+    fun addVideoComment(
+        videoId: String,
+        text: String,
+        replyToCommentId: String = "",
+        replyToAuthorName: String = ""
+    ) = launchMutation("comment_video_$videoId") { repo ->
+        repo.addVideoComment(videoId, text, replyToCommentId, replyToAuthorName)
+    }
 
     fun shareVideo(videoId: String) =
         launchMutation("share_video_$videoId") { repo -> repo.shareVideo(videoId) }
+
+    fun shareReelToChat(
+        targetChatId: String?,
+        targetPeerId: String?,
+        targetPeerName: String?,
+        reel: VideoReel,
+        onDone: () -> Unit = {}
+    ) {
+        val key = "share_reel_chat_${reel.id}"
+        if (key in _loadingActions.value) return
+        viewModelScope.launch {
+            beginAction(key)
+            try {
+                val resolvedChatId = when {
+                    !targetChatId.isNullOrBlank() -> Result.success(targetChatId)
+                    !targetPeerId.isNullOrBlank() -> repository.startOrGetChat(
+                        targetPeerId,
+                        targetPeerName.orEmpty().ifBlank { "WeApp User" }
+                    )
+                    else -> Result.failure(IllegalArgumentException("Select a chat or user"))
+                }
+                resolvedChatId.fold(
+                    onSuccess = { chatId ->
+                        val preview = buildString {
+                            append("Shared reel by @${reel.authorName}")
+                            val captionText = reel.caption.ifBlank { reel.title }
+                            if (captionText.isNotBlank()) {
+                                append(": \"${captionText.take(220)}\"")
+                            }
+                            append("\nhttps://weapp-ynwd.onrender.com/reel/${reel.id}")
+                        }
+                        repository.sendChatMessage(chatId, preview).fold(
+                            onSuccess = {
+                                repository.shareVideo(reel.id)
+                                _statusBanner.value = "Shared reel to chat"
+                                onDone()
+                            },
+                            onFailure = { e -> _statusBanner.value = e.localizedMessage ?: "Failed to share reel" }
+                        )
+                    },
+                    onFailure = { e -> _statusBanner.value = e.localizedMessage ?: "Failed to open chat" }
+                )
+            } finally {
+                endAction(key)
+            }
+        }
+    }
 
     fun createGameChallenge(
         gameName: String,
@@ -891,6 +1042,8 @@ class MainViewModel(
         text: String,
         messageType: String = "text",
         mediaUrl: String = "",
+        fileName: String = "",
+        mimeType: String = "",
         audioDurationSec: Int = 0,
         waveform: List<Int> = emptyList(),
         replyToMessageId: String = "",
@@ -902,12 +1055,65 @@ class MainViewModel(
             text = text,
             messageType = messageType,
             mediaUrl = mediaUrl,
+            fileName = fileName,
+            mimeType = mimeType,
             audioDurationSec = audioDurationSec,
             waveform = waveform,
             replyToMessageId = replyToMessageId,
             replyToSenderName = replyToSenderName,
             replyToText = replyToText
         )
+    }
+
+    fun editChatMessage(
+        chatId: String,
+        messageId: String,
+        newText: String,
+        onDone: () -> Unit = {}
+    ) {
+        val key = "edit_msg_$messageId"
+        if (key in _loadingActions.value) return
+        viewModelScope.launch {
+            beginAction(key)
+            try {
+                repository.editChatMessage(chatId, messageId, newText).fold(
+                    onSuccess = {
+                        _statusBanner.value = "Message edited"
+                        onDone()
+                    },
+                    onFailure = { err ->
+                        _statusBanner.value = err.localizedMessage ?: "Failed to edit message"
+                    }
+                )
+            } finally {
+                endAction(key)
+            }
+        }
+    }
+
+    fun reactToChatMessage(messageId: String, emoji: String) =
+        launchMutation("react_msg_$messageId") { repo ->
+            repo.reactToChatMessage(messageId, emoji)
+        }
+
+    fun pinChatMessage(chatId: String, messageId: String, pinned: Boolean? = null) {
+        val key = "pin_msg_$messageId"
+        if (key in _loadingActions.value) return
+        viewModelScope.launch {
+            beginAction(key)
+            try {
+                repository.pinChatMessage(chatId, messageId, pinned).fold(
+                    onSuccess = { nowPinned ->
+                        _statusBanner.value = if (nowPinned) "Message pinned" else "Message unpinned"
+                    },
+                    onFailure = { err ->
+                        _statusBanner.value = err.localizedMessage ?: "Failed to update pin"
+                    }
+                )
+            } finally {
+                endAction(key)
+            }
+        }
     }
 
     fun toggleStarChatMessage(chatId: String, messageId: String, currentlyStarred: Boolean) {
@@ -921,6 +1127,37 @@ class MainViewModel(
         val msg = if (deleteForEveryone) "Deleted for everyone" else "Deleted for you"
         launchMutation("delete_msg_$messageId", msg) { repo ->
             repo.deleteChatMessage(chatId, messageId, deleteForEveryone)
+        }
+    }
+
+    fun reportChatMessage(messageId: String, reason: String, details: String = "") =
+        launchMutation("report_msg_$messageId", "Message reported for review") { repo ->
+            repo.reportChatMessage(messageId, reason, details)
+        }
+
+    fun forwardMessageMulti(
+        messageId: String,
+        targetChatIds: List<String>,
+        targetUserIds: List<String>,
+        onDone: () -> Unit = {}
+    ) {
+        val key = "forward_multi_$messageId"
+        if (key in _loadingActions.value) return
+        viewModelScope.launch {
+            beginAction(key)
+            try {
+                repository.forwardChatMessageToTargets(messageId, targetChatIds, targetUserIds).fold(
+                    onSuccess = { count ->
+                        _statusBanner.value = if (count == 1) "Message forwarded" else "Forwarded to $count chats"
+                        onDone()
+                    },
+                    onFailure = { err ->
+                        _statusBanner.value = err.localizedMessage ?: "Failed to forward message"
+                    }
+                )
+            } finally {
+                endAction(key)
+            }
         }
     }
 

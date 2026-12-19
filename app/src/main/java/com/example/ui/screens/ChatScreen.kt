@@ -7,6 +7,7 @@ import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -29,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
@@ -65,8 +67,11 @@ import com.example.localization.AppStrings
 import com.example.ui.MainViewModel
 import com.example.ui.UiState
 import com.example.ui.components.ChatMessageOptionsPinkSheet
+import com.example.ui.components.ConfirmActionDialog
+import com.example.ui.components.EditTextItemDialog
+import com.example.ui.components.MessageInfoDialog
+import com.example.ui.components.MultiSelectForwardSheet
 import com.example.ui.components.ProfileOptionsPinkSheet
-import com.example.ui.components.ShareTargetPickerPinkSheet
 import com.example.ui.components.WeAppAvatar
 import com.example.ui.components.WeAppEmptyState
 import com.example.ui.components.WeAppGradientButton
@@ -128,15 +133,21 @@ fun ChatScreen(
         text: String,
         messageType: String,
         mediaUrl: String,
+        fileName: String,
+        mimeType: String,
         audioDurationSec: Int,
         waveform: List<Int>,
         replyToMessageId: String,
         replyToSenderName: String,
         replyToText: String
     ) -> Unit,
+    onEditMessage: (chatId: String, messageId: String, newText: String, onDone: () -> Unit) -> Unit = { _, _, _, d -> d() },
+    onReactMessage: (messageId: String, emoji: String) -> Unit = { _, _ -> },
+    onPinMessage: (chatId: String, messageId: String, pinned: Boolean?) -> Unit = { _, _, _ -> },
     onToggleStarMessage: (chatId: String, messageId: String, currentlyStarred: Boolean) -> Unit = { _, _, _ -> },
     onDeleteMessage: (chatId: String, messageId: String, deleteForEveryone: Boolean) -> Unit = { _, _, _ -> },
-    onForwardMessage: (chatId: String?, peerId: String?, peerName: String?, text: String, onDone: () -> Unit) -> Unit = { _, _, _, _, d -> d() },
+    onForwardMessageMulti: (messageId: String, targetChatIds: List<String>, targetUserIds: List<String>, onDone: () -> Unit) -> Unit = { _, _, _, d -> d() },
+    onReportMessage: (messageId: String, reason: String, details: String) -> Unit = { _, _, _ -> },
     onSetSafety: (targetUserId: String, targetName: String, listType: String) -> Unit = { _, _, _ -> },
     onRemoveSafety: (targetUserId: String, targetName: String) -> Unit = { _, _ -> },
     onReportUser: (targetUserId: String, reason: String, details: String) -> Unit = { _, _, _ -> },
@@ -171,6 +182,7 @@ fun ChatScreen(
             allChats = chats,
             publicUsers = (publicUsersState as? UiState.Success)?.data ?: emptyList(),
             safetyList = safetyList,
+            loadingActions = loadingActions,
             isSending = MainViewModel.ACTION_SEND_CHAT in loadingActions,
             strings = strings,
             onBack = {
@@ -178,13 +190,15 @@ fun ChatScreen(
                 onOpenChat(null)
             },
             onTypingChanged = { typing -> onSetTyping(activeChatId, typing) },
-            onSend = { text, messageType, mediaUrl, audioDurationSec, waveform, replyId, replySender, replyText ->
+            onSend = { text, messageType, mediaUrl, fileName, mimeType, audioDurationSec, waveform, replyId, replySender, replyText ->
                 onSendMessage(
                     activeThread.id,
                     activeThread.participantIds,
                     text,
                     messageType,
                     mediaUrl,
+                    fileName,
+                    mimeType,
                     audioDurationSec,
                     waveform,
                     replyId,
@@ -192,13 +206,21 @@ fun ChatScreen(
                     replyText
                 )
             },
+            onEditMessage = { messageId, newText, onDone ->
+                onEditMessage(activeThread.id, messageId, newText, onDone)
+            },
+            onReactMessage = onReactMessage,
+            onPinMessage = { messageId, pinned ->
+                onPinMessage(activeThread.id, messageId, pinned)
+            },
             onToggleStar = { messageId, currentlyStarred ->
                 onToggleStarMessage(activeThread.id, messageId, currentlyStarred)
             },
             onDeleteMessage = { messageId, deleteForEveryone ->
                 onDeleteMessage(activeThread.id, messageId, deleteForEveryone)
             },
-            onForwardMessage = onForwardMessage,
+            onForwardMessageMulti = onForwardMessageMulti,
+            onReportMessage = onReportMessage,
             onSetSafety = onSetSafety,
             onRemoveSafety = onRemoveSafety,
             onReportUser = onReportUser,
@@ -550,7 +572,7 @@ fun ChatScreen(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun ChatDetailView(
     currentUserId: String,
@@ -559,6 +581,7 @@ private fun ChatDetailView(
     allChats: List<ChatThread>,
     publicUsers: List<PublicUser>,
     safetyList: List<SafetyListEntry>,
+    loadingActions: Set<String> = emptySet(),
     isSending: Boolean = false,
     strings: AppStrings,
     onBack: () -> Unit,
@@ -567,15 +590,21 @@ private fun ChatDetailView(
         text: String,
         messageType: String,
         mediaUrl: String,
+        fileName: String,
+        mimeType: String,
         audioDurationSec: Int,
         waveform: List<Int>,
         replyToMessageId: String,
         replyToSenderName: String,
         replyToText: String
     ) -> Unit,
+    onEditMessage: (messageId: String, newText: String, onDone: () -> Unit) -> Unit,
+    onReactMessage: (messageId: String, emoji: String) -> Unit,
+    onPinMessage: (messageId: String, pinned: Boolean?) -> Unit,
     onToggleStar: (messageId: String, currentlyStarred: Boolean) -> Unit,
     onDeleteMessage: (messageId: String, deleteForEveryone: Boolean) -> Unit,
-    onForwardMessage: (chatId: String?, peerId: String?, peerName: String?, text: String, onDone: () -> Unit) -> Unit,
+    onForwardMessageMulti: (messageId: String, targetChatIds: List<String>, targetUserIds: List<String>, onDone: () -> Unit) -> Unit,
+    onReportMessage: (messageId: String, reason: String, details: String) -> Unit,
     onSetSafety: (targetUserId: String, targetName: String, listType: String) -> Unit,
     onRemoveSafety: (targetUserId: String, targetName: String) -> Unit,
     onReportUser: (targetUserId: String, reason: String, details: String) -> Unit,
@@ -609,10 +638,16 @@ private fun ChatDetailView(
 
     var draft by remember { mutableStateOf("") }
     var showStarredOnly by remember { mutableStateOf(false) }
+    var showStarredScreen by remember { mutableStateOf(false) }
     var showEmojiBar by remember { mutableStateOf(false) }
+    var showAttachPickerSheet by remember { mutableStateOf(false) }
     var replyingToMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var selectedMessageForMenu by remember { mutableStateOf<ChatMessage?>(null) }
     var forwardingMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var editingMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var deletingMessageConfirm by remember { mutableStateOf<Pair<ChatMessage, Boolean>?>(null) }
+    var infoMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var reportingMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var showMoreMenu by remember { mutableStateOf(false) }
     var showProfileOptions by remember { mutableStateOf(false) }
     var showReportPeerDialog by remember { mutableStateOf(false) }
@@ -722,6 +757,8 @@ private fun ChatDetailView(
                         "🎤 Voice message (${duration}s)",
                         "audio",
                         url,
+                        "voice_${duration}s.m4a",
+                        "audio/mp4",
                         duration,
                         wave,
                         r?.id.orEmpty(),
@@ -771,6 +808,8 @@ private fun ChatDetailView(
                         label,
                         if (isVideo) "video" else "image",
                         url,
+                        "",
+                        if (isVideo) "video/mp4" else "image/jpeg",
                         0,
                         emptyList(),
                         r?.id.orEmpty(),
@@ -783,6 +822,60 @@ private fun ChatDetailView(
                     onShowMessage(err.localizedMessage ?: "Failed to upload media")
                 }
             )
+        }
+    }
+
+    fun uploadChatDocument(uri: Uri) {
+        val resolvedMime = context.contentResolver.getType(uri).orEmpty().ifBlank { "application/pdf" }
+        var resolvedName = "document"
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) resolvedName = c.getString(idx).orEmpty().ifBlank { "document" }
+                }
+            }
+        }
+        isUploadingMedia = true
+        scope.launch {
+            val res = CloudinaryUploader.uploadDocumentWithBackendFallback(
+                context = context,
+                docUri = uri,
+                cloudName = BuildConfig.CLOUDINARY_CLOUD_NAME,
+                uploadPreset = BuildConfig.CLOUDINARY_UPLOAD_PRESET
+            )
+            isUploadingMedia = false
+            res.fold(
+                onSuccess = { (url, uploadedName, uploadedMime) ->
+                    val finalName = uploadedName.ifBlank { resolvedName }
+                    val finalMime = uploadedMime.ifBlank { resolvedMime }
+                    val r = replyingToMessage
+                    onSend(
+                        "📄 $finalName",
+                        "document",
+                        url,
+                        finalName,
+                        finalMime,
+                        0,
+                        emptyList(),
+                        r?.id.orEmpty(),
+                        r?.senderName.orEmpty(),
+                        r?.text.orEmpty()
+                    )
+                    replyingToMessage = null
+                },
+                onFailure = { err ->
+                    onShowMessage(err.localizedMessage ?: "Failed to upload document")
+                }
+            )
+        }
+    }
+
+    val documentPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            uploadChatDocument(uri)
         }
     }
 
@@ -969,10 +1062,18 @@ private fun ChatDetailView(
                             )
                         }
                         DropdownMenuItem(
-                            text = { Text(if (showStarredOnly) "Show All Messages" else "Starred Messages") },
+                            text = { Text(strings.starredMessagesTitle) },
+                            leadingIcon = { Icon(Icons.Filled.Star, contentDescription = null, tint = WeGold) },
+                            onClick = {
+                                showMoreMenu = false
+                                showStarredScreen = true
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (showStarredOnly) "Show All Messages" else "Filter Starred Only") },
                             leadingIcon = {
                                 Icon(
-                                    imageVector = if (showStarredOnly) Icons.Filled.Chat else Icons.Filled.Star,
+                                    imageVector = if (showStarredOnly) Icons.Filled.Chat else Icons.Filled.FilterList,
                                     contentDescription = null
                                 )
                             },
@@ -991,6 +1092,74 @@ private fun ChatDetailView(
                                 }
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        // Pinned Message Bar (tap to scroll to pinned message)
+        if (thread.pinnedMessageId.isNotBlank()) {
+            Surface(
+                color = WePurple.copy(alpha = 0.11f),
+                border = BorderStroke(1.dp, WePurple.copy(alpha = 0.25f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        val targetIndex = timelineEntries.indexOfFirst { entry ->
+                            entry is ChatTimelineEntry.MessageRow && entry.message.id == thread.pinnedMessageId
+                        }
+                        if (targetIndex >= 0) {
+                            scope.launch { listState.animateScrollToItem(targetIndex) }
+                        } else {
+                            onShowMessage(strings.pinnedMessageLabel)
+                        }
+                    }
+                    .testTag("pinned_message_bar")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PushPin,
+                        contentDescription = strings.pinnedMessageLabel,
+                        tint = WePurple,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (thread.pinnedMessageSender.isNotBlank()) {
+                                "${strings.pinnedMessageLabel} • ${thread.pinnedMessageSender}"
+                            } else strings.pinnedMessageLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = WePurple,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = thread.pinnedMessageText.ifBlank { "..." },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = { onPinMessage(thread.pinnedMessageId, false) },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("unpin_bar_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = strings.unpinMessage,
+                            tint = WePurple,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
             }
@@ -1116,6 +1285,26 @@ private fun ChatDetailView(
                                         )
                                     }
 
+                                    if (msg.isForwarded && !msg.deletedForEveryone) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.Forward,
+                                                contentDescription = strings.forwarded,
+                                                tint = textColor.copy(alpha = 0.78f),
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Text(
+                                                text = strings.forwarded,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontStyle = FontStyle.Italic,
+                                                color = textColor.copy(alpha = 0.78f)
+                                            )
+                                        }
+                                    }
+
                                     // Quoted Reply Banner
                                     if (msg.replyToText.isNotBlank() && !msg.deletedForEveryone) {
                                         Row(
@@ -1151,7 +1340,7 @@ private fun ChatDetailView(
                                         }
                                     }
 
-                                    // Media / Voice Message Rendering
+                                    // Media / Voice / Document Message Rendering
                                     if (!msg.deletedForEveryone && msg.messageType == "image" && msg.mediaUrl.isNotBlank()) {
                                         val imgReq = rememberWeAppImageRequest(msg.mediaUrl)
                                         AsyncImage(
@@ -1191,6 +1380,61 @@ private fun ChatDetailView(
                                                 ) {
                                                     Icon(Icons.Filled.PlayArrow, contentDescription = "Play video", tint = Color.White)
                                                 }
+                                            }
+                                        }
+                                    } else if (!msg.deletedForEveryone && msg.messageType == "document" && msg.mediaUrl.isNotBlank()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = if (isMine) Color.Black.copy(alpha = 0.22f) else WePurple.copy(alpha = 0.10f),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    scope.launch {
+                                                        val saveRes = MediaSaveUtils.saveMediaToPhone(
+                                                            context = context,
+                                                            mediaUrl = msg.mediaUrl,
+                                                            mediaType = "document",
+                                                            fileNameHint = msg.fileName.ifBlank { "document.pdf" }
+                                                        )
+                                                        saveRes.fold(
+                                                            onSuccess = { savedName -> onShowMessage("Saved $savedName to Downloads") },
+                                                            onFailure = { err -> onShowMessage(err.localizedMessage ?: "Failed to save document") }
+                                                        )
+                                                    }
+                                                }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Description,
+                                                    contentDescription = "Document",
+                                                    tint = if (isMine) Color.White else WePurple,
+                                                    modifier = Modifier.size(28.dp)
+                                                )
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = msg.fileName.ifBlank { msg.text },
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = textColor,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = msg.mimeType.ifBlank { "Document" },
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = textColor.copy(alpha = 0.72f)
+                                                    )
+                                                }
+                                                Icon(
+                                                    imageVector = Icons.Filled.Download,
+                                                    contentDescription = strings.saveToPhone,
+                                                    tint = if (isMine) Color.White else WePurple,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
                                             }
                                         }
                                     } else if (!msg.deletedForEveryone && msg.messageType == "audio" && msg.mediaUrl.isNotBlank()) {
@@ -1276,19 +1520,60 @@ private fun ChatDetailView(
 
                                     if (msg.messageType == "text" || msg.deletedForEveryone) {
                                         Text(
-                                            text = msg.text,
+                                            text = if (msg.deletedForEveryone) strings.deletedMessageText else msg.text,
                                             color = textColor,
                                             fontStyle = if (msg.deletedForEveryone) FontStyle.Italic else FontStyle.Normal,
                                             style = MaterialTheme.typography.bodyLarge
                                         )
                                     }
 
-                                    // Timestamp + Starred + Read Checkmarks row
+                                    // Reactions Strip inside/below message bubble
+                                    if (!msg.deletedForEveryone && msg.reactions.isNotEmpty()) {
+                                        val grouped = msg.reactions.groupBy { it.emoji }
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            grouped.forEach { (emoji, list) ->
+                                                val myReact = list.any { it.userId == currentUserId }
+                                                Surface(
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    color = when {
+                                                        isMine && myReact -> Color.White.copy(alpha = 0.28f)
+                                                        isMine -> Color.Black.copy(alpha = 0.18f)
+                                                        myReact -> WePurple.copy(alpha = 0.18f)
+                                                        else -> MaterialTheme.colorScheme.surfaceVariant
+                                                    },
+                                                    border = if (myReact) BorderStroke(1.dp, if (isMine) Color.White else WePurple) else null,
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(999.dp))
+                                                        .clickable { onReactMessage(msg.id, emoji) }
+                                                ) {
+                                                    Text(
+                                                        text = if (list.size > 1) "$emoji ${list.size}" else emoji,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = textColor,
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Timestamp + Edited + Starred + Read Checkmarks row
                                     Row(
                                         modifier = Modifier.align(Alignment.End),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
+                                        if (msg.isEdited && !msg.deletedForEveryone) {
+                                            Text(
+                                                text = strings.edited,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontStyle = FontStyle.Italic,
+                                                color = textColor.copy(alpha = 0.72f)
+                                            )
+                                        }
                                         if (isStarred && !msg.deletedForEveryone) {
                                             Icon(
                                                 imageVector = Icons.Filled.Star,
@@ -1306,7 +1591,7 @@ private fun ChatDetailView(
                                             Icon(
                                                 imageVector = Icons.Filled.DoneAll,
                                                 contentDescription = "Delivered",
-                                                tint = Color.White.copy(alpha = 0.9f),
+                                                tint = if ((msg.readAt ?: 0L) > 0L) WeCyan else Color.White.copy(alpha = 0.9f),
                                                 modifier = Modifier.size(14.dp)
                                             )
                                         }
@@ -1524,11 +1809,7 @@ private fun ChatDetailView(
                                 }
 
                                 IconButton(
-                                    onClick = {
-                                        mediaPickerLauncher.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                                        )
-                                    },
+                                    onClick = { showAttachPickerSheet = true },
                                     enabled = !isUploadingMedia,
                                     modifier = Modifier
                                         .size(48.dp)
@@ -1536,7 +1817,7 @@ private fun ChatDetailView(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.AttachFile,
-                                        contentDescription = "Attach media",
+                                        contentDescription = "Attach media or document",
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
@@ -1583,6 +1864,8 @@ private fun ChatDetailView(
                                         onSend(
                                             draft,
                                             "text",
+                                            "",
+                                            "",
                                             "",
                                             0,
                                             emptyList(),
@@ -1676,21 +1959,254 @@ private fun ChatDetailView(
     selectedMessageForMenu?.let { msg ->
         val isMine = msg.senderId == currentUserId
         val isStarred = currentUserId in msg.starredBy
+        val isPinned = thread.pinnedMessageId == msg.id
         ChatMessageOptionsPinkSheet(
             message = msg,
+            currentUserId = currentUserId,
             isMine = isMine,
             isStarred = isStarred,
+            isPinned = isPinned,
+            s = strings,
             onDismiss = { selectedMessageForMenu = null },
+            onReact = { emoji -> onReactMessage(msg.id, emoji) },
             onReply = { replyingToMessage = msg },
             onCopy = {
                 clipboard.setText(AnnotatedString(msg.text))
-                onShowMessage("Message copied")
+                onShowMessage(strings.copied)
             },
             onForward = { forwardingMessage = msg },
+            onTogglePin = { onPinMessage(msg.id, !isPinned) },
             onToggleStar = { onToggleStar(msg.id, isStarred) },
-            onDeleteForMe = { onDeleteMessage(msg.id, false) },
-            onDeleteForEveryone = { onDeleteMessage(msg.id, true) }
+            onEdit = { editingMessage = msg },
+            onSaveToPhone = {
+                scope.launch {
+                    val res = MediaSaveUtils.saveMediaToPhone(
+                        context = context,
+                        mediaUrl = msg.mediaUrl,
+                        mediaType = msg.messageType,
+                        fileNameHint = msg.fileName
+                    )
+                    res.fold(
+                        onSuccess = { name -> onShowMessage("Saved $name to phone") },
+                        onFailure = { err -> onShowMessage(err.localizedMessage ?: "Failed to save media") }
+                    )
+                }
+            },
+            onDeleteForMe = { deletingMessageConfirm = msg to false },
+            onDeleteForEveryone = { deletingMessageConfirm = msg to true },
+            onReport = { reportingMessage = msg },
+            onMessageInfo = { infoMessage = msg }
         )
+    }
+
+    deletingMessageConfirm?.let { (targetMsg, forEveryone) ->
+        ConfirmActionDialog(
+            title = if (forEveryone) strings.deleteForEveryone else strings.deleteForMe,
+            message = if (forEveryone) strings.deleteForEveryoneWarning else strings.deleteForMeWarning,
+            confirmLabel = strings.confirm,
+            cancelLabel = strings.cancel,
+            isDestructive = true,
+            testTagPrefix = "confirm_delete_msg",
+            onDismiss = { deletingMessageConfirm = null },
+            onConfirm = { onDeleteMessage(targetMsg.id, forEveryone) }
+        )
+    }
+
+    editingMessage?.let { msg ->
+        EditTextItemDialog(
+            title = strings.edit,
+            initialText = msg.text,
+            placeholder = strings.typeMessage,
+            isLoading = "edit_msg_${msg.id}" in loadingActions,
+            maxChars = 1000,
+            testTagPrefix = "edit_chat_msg",
+            onDismiss = { editingMessage = null },
+            onSave = { updated ->
+                onEditMessage(msg.id, updated) {
+                    editingMessage = null
+                }
+            }
+        )
+    }
+
+    infoMessage?.let { msg ->
+        MessageInfoDialog(
+            message = msg,
+            s = strings,
+            onDismiss = { infoMessage = null }
+        )
+    }
+
+    reportingMessage?.let { targetMsg ->
+        ReportContentDialog(
+            title = strings.report,
+            onDismiss = { reportingMessage = null },
+            onSubmit = { reason, details ->
+                onReportMessage(targetMsg.id, reason, details)
+                reportingMessage = null
+            }
+        )
+    }
+
+    if (showAttachPickerSheet) {
+        ModalBottomSheet(onDismissRequest = { showAttachPickerSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 14.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Share in Chat",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = WePurple
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            showAttachPickerSheet = false
+                            mediaPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                            )
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 52.dp)
+                            .testTag("chat_attach_gallery_button")
+                    ) {
+                        Icon(Icons.Filled.PhotoLibrary, contentDescription = null, tint = WePurple)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Photo / Video")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showAttachPickerSheet = false
+                            documentPickerLauncher.launch(arrayOf("application/pdf", "text/plain"))
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 52.dp)
+                            .testTag("chat_attach_document_button")
+                    ) {
+                        Icon(Icons.Filled.Description, contentDescription = null, tint = WePurple)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Document")
+                    }
+                }
+            }
+        }
+    }
+
+    if (showStarredScreen) {
+        val starredList = remember(messages, currentUserId) {
+            messages.filter { !it.deletedForEveryone && currentUserId in it.starredBy }
+        }
+        Dialog(
+            onDismissRequest = { showStarredScreen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.background
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .navigationBarsPadding()
+                ) {
+                    Surface(color = WePurple, contentColor = Color.White, shadowElevation = 4.dp) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            IconButton(
+                                onClick = { showStarredScreen = false },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+                            }
+                            Text(
+                                text = strings.starredMessagesTitle,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    if (starredList.isEmpty()) {
+                        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                            WeAppEmptyState(
+                                icon = Icons.Filled.Star,
+                                title = strings.starredMessagesTitle,
+                                subtitle = strings.noStarredMessages
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(starredList, key = { "starred_${it.id}" }) { starredMsg ->
+                                Card(
+                                    shape = RoundedCornerShape(16.dp),
+                                    border = BorderStroke(1.dp, WePurple.copy(alpha = 0.25f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            showStarredScreen = false
+                                            val idx = timelineEntries.indexOfFirst {
+                                                it is ChatTimelineEntry.MessageRow && it.message.id == starredMsg.id
+                                            }
+                                            if (idx >= 0) {
+                                                scope.launch { listState.animateScrollToItem(idx) }
+                                            }
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "${starredMsg.senderName} • ${formatMessageClock(starredMsg.createdAt)}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = WePurple,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(
+                                                text = starredMsg.text,
+                                                style = MaterialTheme.typography.bodyMedium
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onToggleStar(starredMsg.id, true) },
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(Icons.Filled.Star, contentDescription = strings.unstarMessage, tint = WeGold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     forwardingMessage?.let { msg ->
@@ -1705,18 +2221,18 @@ private fun ChatDetailView(
         val filteredUsers = remember(publicUsers, blockedSet) {
             publicUsers.filter { it.userId !in blockedSet }
         }
-        ShareTargetPickerPinkSheet(
-            title = "Forward Message",
+        MultiSelectForwardSheet(
+            title = strings.forward,
             subtitle = msg.text.take(48),
             currentUserId = currentUserId,
             chats = filteredChats,
             publicUsers = filteredUsers,
+            isSubmitting = "forward_multi_${msg.id}" in loadingActions,
             onDismiss = { forwardingMessage = null },
-            onSelectChat = { targetChatId ->
-                onForwardMessage(targetChatId, null, null, msg.text) {}
-            },
-            onSelectUser = { peerId, peerName ->
-                onForwardMessage(null, peerId, peerName, msg.text) {}
+            onConfirmForward = { targetChatIds, targetUserIds ->
+                onForwardMessageMulti(msg.id, targetChatIds, targetUserIds) {
+                    forwardingMessage = null
+                }
             }
         )
     }

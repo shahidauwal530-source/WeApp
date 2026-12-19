@@ -92,7 +92,7 @@ router.post('/reports', requireAuth, async (req, res, next) => {
     ) {
       return;
     }
-    const targetType = ['post', 'user', 'comment', 'reel'].includes(req.body.targetType)
+    const targetType = ['post', 'user', 'comment', 'reel', 'message'].includes(req.body.targetType)
       ? req.body.targetType
       : 'post';
     const targetId = cleanString(req.body.targetId, 80);

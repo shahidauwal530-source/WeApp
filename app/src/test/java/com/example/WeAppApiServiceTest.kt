@@ -1032,4 +1032,94 @@ class WeAppApiServiceTest {
         assertTrue(CloudinaryUploader.isSafeUploadExtensionAndMime("voice.m4a", "audio/mp4", isVideo = false, isAudio = true))
         assertFalse(CloudinaryUploader.isSafeUploadExtensionAndMime("script.html", "text/html", isVideo = false, isAudio = true))
     }
+
+    @Test
+    fun `chat edit 15m window, media save check, socket action events, and ha-en localization work properly`() {
+        val now = 1_750_000_000_000L
+        val editableMsg = com.example.data.ChatMessage(
+            id = "m1",
+            chatId = "c1",
+            senderId = "u_me",
+            senderName = "Aminu",
+            text = "Sannu",
+            messageType = "text",
+            createdAt = now - (14L * 60L * 1000L)
+        )
+        assertTrue(com.example.ui.components.canEditChatMessage(editableMsg, "u_me", now))
+        assertFalse(com.example.ui.components.canEditChatMessage(editableMsg, "u_other", now))
+        assertFalse(
+            com.example.ui.components.canEditChatMessage(
+                editableMsg.copy(createdAt = now - (16L * 60L * 1000L)),
+                "u_me",
+                now
+            )
+        )
+        assertFalse(
+            com.example.ui.components.canEditChatMessage(
+                editableMsg.copy(messageType = "image", mediaUrl = "https://res.cloudinary.com/demo/image/upload/a.jpg"),
+                "u_me",
+                now
+            )
+        )
+        assertFalse(
+            com.example.ui.components.canEditChatMessage(
+                editableMsg.copy(deletedForEveryone = true),
+                "u_me",
+                now
+            )
+        )
+
+        assertFalse(com.example.ui.components.canSaveMessageMediaToPhone(editableMsg))
+        assertTrue(
+            com.example.ui.components.canSaveMessageMediaToPhone(
+                editableMsg.copy(messageType = "image", mediaUrl = "https://res.cloudinary.com/demo/image/upload/a.jpg")
+            )
+        )
+        assertTrue(
+            com.example.ui.components.canSaveMessageMediaToPhone(
+                editableMsg.copy(messageType = "video", mediaUrl = "https://res.cloudinary.com/demo/video/upload/v.mp4")
+            )
+        )
+        assertTrue(
+            com.example.ui.components.canSaveMessageMediaToPhone(
+                editableMsg.copy(messageType = "audio", mediaUrl = "https://res.cloudinary.com/demo/video/upload/a.m4a")
+            )
+        )
+        assertTrue(
+            com.example.ui.components.canSaveMessageMediaToPhone(
+                editableMsg.copy(messageType = "document", mediaUrl = "https://res.cloudinary.com/demo/raw/upload/doc.pdf")
+            )
+        )
+        assertFalse(
+            com.example.ui.components.canSaveMessageMediaToPhone(
+                editableMsg.copy(
+                    messageType = "document",
+                    mediaUrl = "https://res.cloudinary.com/demo/raw/upload/doc.pdf",
+                    deletedForEveryone = true
+                )
+            )
+        )
+
+        // Socket.IO action event frames
+        val editedEvent = WeAppSocketManager.parseSocketIoEventFrame(
+            """42["message:edited",{"chatId":"c1","messageId":"m1","text":"Updated"}]"""
+        )
+        assertEquals("message:edited", editedEvent?.first)
+        assertEquals("Updated", editedEvent?.second?.get("text"))
+
+        val deletedEvent = WeAppSocketManager.parseSocketIoEventFrame(
+            """42["message:deleted",{"chatId":"c1","messageId":"m1","text":"An goge wannan sakon"}]"""
+        )
+        assertEquals("message:deleted", deletedEvent?.first)
+        assertEquals("An goge wannan sakon", deletedEvent?.second?.get("text"))
+
+        // English & Hausa localization keys
+        val en = com.example.localization.stringsFor("en")
+        val ha = com.example.localization.stringsFor("ha")
+        assertEquals("An goge wannan sakon", en.deletedMessageText)
+        assertEquals("An goge wannan sakon", ha.deletedMessageText)
+        assertTrue(en.copied.isNotBlank())
+        assertTrue(ha.copied.isNotBlank())
+        assertTrue(ha.copyCaption != en.copyCaption || ha.deleteForEveryone != en.deleteForEveryone)
+    }
 }

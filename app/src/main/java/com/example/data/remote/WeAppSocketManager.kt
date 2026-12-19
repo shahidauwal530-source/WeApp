@@ -87,6 +87,14 @@ object WeAppSocketManager {
     private val _callSignalEvents = MutableSharedFlow<Map<String, Any?>>(extraBufferCapacity = 8)
     val callSignalEvents: SharedFlow<Map<String, Any?>> = _callSignalEvents.asSharedFlow()
 
+    data class SocketActionEvent(
+        val eventName: String,
+        val payload: Map<String, Any?>
+    )
+
+    private val _actionEvents = MutableSharedFlow<SocketActionEvent>(extraBufferCapacity = 32)
+    val actionEvents: SharedFlow<SocketActionEvent> = _actionEvents.asSharedFlow()
+
     fun buildSocketWsUrl(baseUrl: String): String {
         val normalized = normalizeApiBaseUrl(baseUrl).trimEnd('/')
         val wsBase = when {
@@ -335,10 +343,23 @@ object WeAppSocketManager {
                     _callSignalEvents.tryEmit(payload)
                 }
             }
+            "message:edited",
+            "message:deleted",
+            "message:reaction",
+            "message:pinned",
+            "post:deleted",
+            "reel:deleted",
+            "comment:deleted" -> {
+                _actionEvents.tryEmit(SocketActionEvent(eventName, payload.orEmpty()))
+                PushSyncBus.emitPushEvent(eventName)
+            }
             "chat:message:deleted",
             "chat:thread_updated",
             "live:message",
             "live:ended" -> {
+                if (eventName == "chat:message:deleted") {
+                    _actionEvents.tryEmit(SocketActionEvent("message:deleted", payload.orEmpty()))
+                }
                 PushSyncBus.emitPushEvent(eventName)
             }
         }
