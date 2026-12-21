@@ -73,6 +73,8 @@ data class PrivateUser(
     val notifSound: Boolean = true,
     val notifVibration: Boolean = true,
     val notifEmail: Boolean = false,
+    val lastSeenHomeAt: Long? = null,
+    val lastSeenVideoAt: Long? = null,
     val createdAt: Long? = null,
     val updatedAt: Long? = null
 )
@@ -296,6 +298,13 @@ data class ChatThread(
     val groupName: String = "",
     val lastMessage: String = "",
     val lastSenderId: String = "",
+    val lastMessageAt: Long? = null,
+    val unreadCount: Int = 0,
+    val isMuted: Boolean = false,
+    val isArchived: Boolean = false,
+    val peerIsOnline: Boolean = false,
+    val peerLastSeenAt: Long? = null,
+    val peerPhotoUrl: String = "",
     val typingUserIds: List<String> = emptyList(),
     val pinnedMessageId: String = "",
     val pinnedMessageText: String = "",

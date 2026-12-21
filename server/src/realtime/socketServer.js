@@ -1,10 +1,24 @@
 const { Server } = require('socket.io');
 const { authenticateTokenString } = require('../middleware/auth');
 const { cleanString, cleanBoolean } = require('../middleware/sanitize');
-const { ChatThread, LiveRoom } = require('../models');
+const { ChatThread, LiveRoom, User } = require('../models');
 const { areUsersBlocked } = require('../utils/blocks');
 
 let ioInstance = null;
+const onlineSocketsByUser = new Map();
+
+function isUserOnline(userId) {
+  if (!userId) return false;
+  const set = onlineSocketsByUser.get(String(userId));
+  return Boolean(set && set.size > 0);
+}
+
+function getOnlineUserIds() {
+  return Array.from(onlineSocketsByUser.keys()).filter((uid) => {
+    const s = onlineSocketsByUser.get(uid);
+    return s && s.size > 0;
+  });
+}
 
 function buildSocketAllowedOrigins() {
   const configured = (process.env.CORS_ORIGIN || '')
@@ -64,6 +78,40 @@ function attachSocketServer(httpServer) {
     for (const room of getUserRoomNames(uid, fbUid)) {
       socket.join(room);
     }
+
+    if (uid) {
+      const existing = onlineSocketsByUser.get(uid) || new Set();
+      const wasOffline = existing.size === 0;
+      existing.add(socket.id);
+      onlineSocketsByUser.set(uid, existing);
+      if (wasOffline) {
+        const now = new Date();
+        User.updateOne({ userId: uid }, { $set: { lastSeenAt: now } }).catch(() => {});
+        io.emit('user:presence', {
+          userId: uid,
+          isOnline: true,
+          lastSeenAt: now.getTime()
+        });
+      }
+    }
+
+    socket.on('disconnect', () => {
+      if (!uid) return;
+      const set = onlineSocketsByUser.get(uid);
+      if (set) {
+        set.delete(socket.id);
+        if (set.size === 0) {
+          onlineSocketsByUser.delete(uid);
+          const now = new Date();
+          User.updateOne({ userId: uid }, { $set: { lastSeenAt: now } }).catch(() => {});
+          io.emit('user:presence', {
+            userId: uid,
+            isOnline: false,
+            lastSeenAt: now.getTime()
+          });
+        }
+      }
+    });
 
     socket.emit('socket:ready', {
       userId: uid,
@@ -193,6 +241,8 @@ function emitBroadcast(eventName, payload) {
 module.exports = {
   attachSocketServer,
   getIo,
+  isUserOnline,
+  getOnlineUserIds,
   emitToUser,
   emitToChat,
   emitToLiveRoom,

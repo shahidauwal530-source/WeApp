@@ -92,6 +92,9 @@ const UserSchema = new Schema(
     notifSound: { type: Boolean, default: true },
     notifVibration: { type: Boolean, default: true },
     notifEmail: { type: Boolean, default: false },
+    lastSeenAt: { type: Date, default: null },
+    lastSeenHomeAt: { type: Date, default: null },
+    lastSeenVideoAt: { type: Date, default: null },
     visibility: { type: String, default: 'public' }
   },
   { timestamps: true }
@@ -204,6 +207,8 @@ function toPrivateUser(doc) {
     notifSound: doc.notifSound !== false,
     notifVibration: doc.notifVibration !== false,
     notifEmail: Boolean(doc.notifEmail),
+    lastSeenHomeAt: toMillis(doc.lastSeenHomeAt),
+    lastSeenVideoAt: toMillis(doc.lastSeenVideoAt),
     createdAt: toMillis(doc.createdAt),
     updatedAt: toMillis(doc.updatedAt)
   };

@@ -95,6 +95,12 @@ object WeAppSocketManager {
     private val _actionEvents = MutableSharedFlow<SocketActionEvent>(extraBufferCapacity = 32)
     val actionEvents: SharedFlow<SocketActionEvent> = _actionEvents.asSharedFlow()
 
+    private val _reconnectEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val reconnectEvents: SharedFlow<Unit> = _reconnectEvents.asSharedFlow()
+
+    @Volatile
+    private var hasConnectedOnce: Boolean = false
+
     fun buildSocketWsUrl(baseUrl: String): String {
         val normalized = normalizeApiBaseUrl(baseUrl).trimEnd('/')
         val wsBase = when {
@@ -159,6 +165,7 @@ object WeAppSocketManager {
         reconnectJob = null
         activeChatRoom = null
         activeLiveRoom = null
+        hasConnectedOnce = false
         _typingByChatId.value = emptyMap()
         runCatching { activeWebSocket?.close(1000, "User signed out") }
         activeWebSocket = null
@@ -270,6 +277,8 @@ object WeAppSocketManager {
                 ws.send("3")
             }
             raw.startsWith("40") -> {
+                val isReconnect = hasConnectedOnce
+                hasConnectedOnce = true
                 socketConnected = true
                 reconnectAttempt = 0
                 _isConnected.value = true
@@ -278,6 +287,9 @@ object WeAppSocketManager {
                 }
                 activeLiveRoom?.takeIf { it.isNotBlank() }?.let { rid ->
                     emitEvent("live:join", mapOf("roomId" to rid))
+                }
+                if (isReconnect) {
+                    _reconnectEvents.tryEmit(Unit)
                 }
             }
             raw.startsWith("41") -> {
@@ -312,6 +324,9 @@ object WeAppSocketManager {
                 PushSyncBus.emitPushEvent(eventName)
             }
             "chat:message" -> {
+                if (payload != null) {
+                    _actionEvents.tryEmit(SocketActionEvent(eventName, payload))
+                }
                 PushSyncBus.emitPushEvent(eventName)
                 val senderId = (payload?.get("senderId") as? String).orEmpty()
                 val senderName = (payload?.get("senderName") as? String).orEmpty().ifBlank { "New Message" }
@@ -343,6 +358,14 @@ object WeAppSocketManager {
                     _callSignalEvents.tryEmit(payload)
                 }
             }
+            "conversation:unread_updated",
+            "conversation:read",
+            "messages:read",
+            "user:presence",
+            "feed:new_post",
+            "feed:new_reel" -> {
+                _actionEvents.tryEmit(SocketActionEvent(eventName, payload.orEmpty()))
+            }
             "message:edited",
             "message:deleted",
             "message:reaction",
@@ -359,6 +382,9 @@ object WeAppSocketManager {
             "live:ended" -> {
                 if (eventName == "chat:message:deleted") {
                     _actionEvents.tryEmit(SocketActionEvent("message:deleted", payload.orEmpty()))
+                }
+                if (eventName == "chat:thread_updated" && payload != null) {
+                    _actionEvents.tryEmit(SocketActionEvent(eventName, payload))
                 }
                 PushSyncBus.emitPushEvent(eventName)
             }

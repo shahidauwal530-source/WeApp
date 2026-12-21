@@ -1,15 +1,20 @@
 const express = require('express');
-const { VideoReel, Comment, UserLike, AminciSignal, serializeEntity } = require('../models');
+const { User, VideoReel, Comment, UserLike, AminciSignal, serializeEntity } = require('../models');
 const { requireAuth, requireEmailVerified } = require('../middleware/auth');
 const { postRateLimiter, commentRateLimiter } = require('../middleware/rateLimiters');
-const { cleanString, cleanBoolean, sanitizeHttpsMediaUrl, rejectSuspiciousPayload } = require('../middleware/sanitize');
+const { cleanString, cleanInt, cleanBoolean, sanitizeHttpsMediaUrl, rejectSuspiciousPayload } = require('../middleware/sanitize');
 const { getBlockedAndMutedUserIdsFor, areUsersBlocked } = require('../utils/blocks');
 const { notifyUser } = require('../services/notificationService');
+const { emitBroadcast } = require('../realtime/socketServer');
 
 const router = express.Router();
 
 router.get('/', requireAuth, async (req, res, next) => {
   try {
+    const page = cleanInt(req.query.page, 1, 500, 1);
+    const limit = cleanInt(req.query.limit, 1, 50, 10);
+    const skip = (page - 1) * limit;
+
     const [blockedOrMuted, negativeSignals] = await Promise.all([
       getBlockedAndMutedUserIdsFor(req.userId),
       AminciSignal.find({ userId: req.userId, targetType: 'reel', signal: 'negative' }).lean()
@@ -24,7 +29,7 @@ router.get('/', requireAuth, async (req, res, next) => {
       moderationStatus: { $in: ['active', undefined, null] }
     })
       .sort({ createdAt: -1 })
-      .limit(100)
+      .limit(200)
       .lean();
 
     const filtered = docs.filter((v) => !blockedOrMuted.has(v.authorId));
@@ -37,8 +42,15 @@ router.get('/', requireAuth, async (req, res, next) => {
         preferred.push(v);
       }
     }
-    const videos = [...preferred, ...downranked].map((v) => serializeEntity(v));
-    return res.json({ videos });
+    const ranked = [...preferred, ...downranked];
+    const pageSlice = ranked.slice(skip, skip + limit);
+    const hasMore = ranked.length > skip + limit;
+
+    if (page === 1 && String(req.query.markSeen) === 'true') {
+      await User.updateOne({ userId: req.userId }, { $set: { lastSeenVideoAt: new Date() } }).catch(() => {});
+    }
+
+    return res.json({ videos: pageSlice.map((v) => serializeEntity(v)), page, limit, hasMore });
   } catch (err) {
     return next(err);
   }
@@ -67,7 +79,7 @@ router.post('/', requireAuth, requireEmailVerified, postRateLimiter, async (req,
 
     const reelMode = ['normal', 'duet', 'stitch'].includes(req.body.reelMode) ? req.body.reelMode : 'normal';
 
-    await VideoReel.create({
+    const created = await VideoReel.create({
       authorUid: req.user.firebaseUid || req.userId,
       authorId: req.userId,
       authorName: req.user.displayName,
@@ -90,6 +102,12 @@ router.post('/', requireAuth, requireEmailVerified, postRateLimiter, async (req,
       sourceAuthorName: cleanString(req.body.sourceAuthorName, 60, ''),
       allowDownload: cleanBoolean(req.body.allowDownload, true),
       visibility: 'public'
+    });
+
+    emitBroadcast('feed:new_reel', {
+      reelId: String(created._id),
+      authorId: req.userId,
+      createdAt: Date.now()
     });
 
     return res.status(201).json({ ok: true });

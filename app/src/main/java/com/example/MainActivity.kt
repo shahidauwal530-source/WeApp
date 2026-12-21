@@ -704,10 +704,24 @@ private fun MainWeAppScaffold(
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.checkPendingPaystackPayment()
                 viewModel.refreshProfileSilently()
+                viewModel.checkNewFeedCounts()
             }
         }
         appLifecycleOwner.lifecycle.addObserver(observer)
         onDispose { appLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(profile.userId) {
+        viewModel.checkNewFeedCounts()
+    }
+
+    LaunchedEffect(currentTab) {
+        val tabKey = when (currentTab) {
+            MainTab.HOME -> "home"
+            MainTab.VIDEO -> "video"
+            else -> "other"
+        }
+        viewModel.onMainTabSelected(tabKey)
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -744,6 +758,9 @@ private fun MainWeAppScaffold(
     val postsState by viewModel.postsState.collectAsStateWithLifecycle()
     val hasMorePosts by viewModel.hasMorePosts.collectAsStateWithLifecycle()
     val isLoadingMorePosts by viewModel.isLoadingMorePosts.collectAsStateWithLifecycle()
+    val isRefreshingHome by viewModel.isRefreshingHome.collectAsStateWithLifecycle()
+    val newPostsCount by viewModel.newPostsCount.collectAsStateWithLifecycle()
+    val pendingNewPostsPillCount by viewModel.pendingNewPostsPillCount.collectAsStateWithLifecycle()
     val savedPostsState by viewModel.savedPostsState.collectAsStateWithLifecycle()
     val feedFilter by viewModel.feedFilter.collectAsStateWithLifecycle()
     val likedPostIds by viewModel.likedPostIds.collectAsStateWithLifecycle()
@@ -757,6 +774,11 @@ private fun MainWeAppScaffold(
     val activeCommentPostId by viewModel.activeCommentPostId.collectAsStateWithLifecycle()
     val postComments by viewModel.postComments.collectAsStateWithLifecycle()
     val videosState by viewModel.videosState.collectAsStateWithLifecycle()
+    val hasMoreVideos by viewModel.hasMoreVideos.collectAsStateWithLifecycle()
+    val isLoadingMoreVideos by viewModel.isLoadingMoreVideos.collectAsStateWithLifecycle()
+    val isRefreshingVideos by viewModel.isRefreshingVideos.collectAsStateWithLifecycle()
+    val newReelsCount by viewModel.newReelsCount.collectAsStateWithLifecycle()
+    val pendingNewReelsPillCount by viewModel.pendingNewReelsPillCount.collectAsStateWithLifecycle()
     val savedReelsState by viewModel.savedReelsState.collectAsStateWithLifecycle()
     val likedVideoIds by viewModel.likedVideoIds.collectAsStateWithLifecycle()
     val savedReelIds by viewModel.savedReelIds.collectAsStateWithLifecycle()
@@ -765,6 +787,7 @@ private fun MainWeAppScaffold(
     val selectedGame by viewModel.selectedGame.collectAsStateWithLifecycle()
     val challengesState by viewModel.challengesState.collectAsStateWithLifecycle()
     val chatsState by viewModel.chatsState.collectAsStateWithLifecycle()
+    val totalUnreadChatCount by viewModel.totalUnreadChatCount.collectAsStateWithLifecycle()
     val activeChatId by viewModel.activeChatId.collectAsStateWithLifecycle()
     val activeChatMessages by viewModel.activeChatMessages.collectAsStateWithLifecycle()
     val marketplaceState by viewModel.marketplaceState.collectAsStateWithLifecycle()
@@ -777,14 +800,19 @@ private fun MainWeAppScaffold(
     val unreadNotificationsCount = remember(notificationsState) {
         ((notificationsState as? UiState.Success)?.data ?: emptyList()).count { !it.readFlag }
     }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val isImeVisible = androidx.compose.foundation.layout.WindowInsets.ime.getBottom(density) > 0
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
-            if (secondaryRoute == SecondaryRoute.NONE) {
+            if (secondaryRoute == SecondaryRoute.NONE && !isImeVisible) {
                 WeAppBottomBar(
                     currentTab = currentTab,
                     strings = strings,
+                    totalUnreadChatCount = totalUnreadChatCount,
+                    newHomePostsCount = newPostsCount,
+                    newVideoReelsCount = newReelsCount,
                     onSelectTab = { currentTab = it }
                 )
             }
@@ -1239,6 +1267,9 @@ private fun MainWeAppScaffold(
                             loadingActions = loadingActions,
                             hasMorePosts = hasMorePosts,
                             isLoadingMorePosts = isLoadingMorePosts,
+                            isRefreshingHome = isRefreshingHome,
+                            pendingNewPostsCount = pendingNewPostsPillCount,
+                            onRefreshHome = { viewModel.refreshHome() },
                             onLoadMorePosts = { viewModel.loadMorePosts() },
                             onSelectFeedFilter = { viewModel.selectFeedFilter(it) },
                             onCreateStatus = { mediaType, mediaUrl, text, bgColor, onDone ->
@@ -1319,6 +1350,12 @@ private fun MainWeAppScaffold(
                             batterySaver = localPrefs.batterySaver,
                             isOnWifi = isOnWifi,
                             isTabVisible = currentTab == MainTab.VIDEO && secondaryRoute == SecondaryRoute.NONE,
+                            hasMoreVideos = hasMoreVideos,
+                            isLoadingMoreVideos = isLoadingMoreVideos,
+                            isRefreshingVideos = isRefreshingVideos,
+                            pendingNewReelsCount = pendingNewReelsPillCount,
+                            onRefreshVideos = { viewModel.refreshVideos() },
+                            onLoadMoreVideos = { viewModel.loadMoreVideos() },
                             activeCommentVideoId = activeCommentVideoId,
                             videoComments = videoComments,
                             likedCommentIds = likedCommentIds,
@@ -1471,6 +1508,10 @@ private fun MainWeAppScaffold(
                             onSendCallSignal = { targetUserId, chatId, callType, action ->
                                 WeAppSocketManager.sendCallSignal(targetUserId, chatId, callType, action)
                             },
+                            onToggleMuteChat = { chatId, muted -> viewModel.toggleMuteChat(chatId, muted) },
+                            onToggleArchiveChat = { chatId, archived -> viewModel.toggleArchiveChat(chatId, archived) },
+                            onClearChatHistory = { chatId -> viewModel.clearChatHistory(chatId) },
+                            onMarkChatRead = { chatId -> viewModel.openChat(chatId) },
                             onShowMessage = { viewModel.showMessage(it) },
                             onSetTyping = { chatId, typing -> viewModel.setTyping(chatId, typing) }
                         )

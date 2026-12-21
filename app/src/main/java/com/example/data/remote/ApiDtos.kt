@@ -203,7 +203,30 @@ data class DeleteCommentResponse(
 )
 
 @Keep
-data class VideosResponse(val videos: List<VideoReel> = emptyList())
+data class VideosResponse(
+    val videos: List<VideoReel> = emptyList(),
+    val page: Int = 1,
+    val limit: Int = 10,
+    val hasMore: Boolean = false
+)
+
+@Keep
+data class NewFeedCountsResponse(
+    val newPosts: Int = 0,
+    val newReels: Int = 0
+)
+
+@Keep
+data class MarkTabSeenRequest(
+    val tab: String
+)
+
+@Keep
+data class MarkTabSeenResponse(
+    val ok: Boolean = false,
+    val lastSeenHomeAt: Long? = null,
+    val lastSeenVideoAt: Long? = null
+)
 
 @Keep
 data class VideoReelResponse(
@@ -215,7 +238,34 @@ data class VideoReelResponse(
 data class ChallengesResponse(val challenges: List<GameChallenge> = emptyList())
 
 @Keep
-data class ChatsResponse(val chats: List<ChatThread> = emptyList())
+data class ChatsResponse(
+    val chats: List<ChatThread> = emptyList(),
+    val totalUnreadCount: Int = 0
+)
+
+@Keep
+data class MarkReadResponse(
+    val ok: Boolean = false,
+    val conversationId: String = "",
+    val chatId: String = "",
+    val unreadCount: Int = 0,
+    val totalUnreadCount: Int = 0,
+    val lastReadAt: Long = 0L
+)
+
+@Keep
+data class MuteChatRequest(val muted: Boolean)
+
+@Keep
+data class ArchiveChatRequest(val archived: Boolean)
+
+@Keep
+data class ArchiveChatResponse(
+    val ok: Boolean = false,
+    val chatId: String = "",
+    val isArchived: Boolean = false,
+    val totalUnreadCount: Int = 0
+)
 
 @Keep
 data class StartChatResponse(

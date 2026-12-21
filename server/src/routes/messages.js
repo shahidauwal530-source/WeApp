@@ -3,8 +3,15 @@ const { User, ChatThread, ChatMessage, ContentReport, serializeEntity } = requir
 const { requireAuth } = require('../middleware/auth');
 const { cleanString, rejectSuspiciousPayload } = require('../middleware/sanitize');
 const { areUsersBlocked } = require('../utils/blocks');
-const { emitToChat } = require('../realtime/socketServer');
+const { emitToChat, emitToUser, isUserOnline } = require('../realtime/socketServer');
 const { notifyUsers } = require('../services/notificationService');
+const {
+  getMemberState,
+  computeUnreadCountForThread,
+  computeTotalUnreadForUser,
+  unarchiveReceiversOnNewMessage,
+  emitUnreadCountsToParticipants
+} = require('../utils/chatUnread');
 
 const router = express.Router();
 
@@ -131,8 +138,25 @@ router.delete('/:id', requireAuth, async (req, res, next) => {
       };
       emitToChat(msg.chatId, msg.participantIds, 'message:deleted', deletedPayload);
       emitToChat(msg.chatId, msg.participantIds, 'chat:message:deleted', deletedPayload);
+      const threadDoc = await ChatThread.findOne({ chatId: msg.chatId }).lean();
+      if (threadDoc) {
+        await emitUnreadCountsToParticipants(threadDoc);
+      }
     } else {
       await ChatMessage.updateOne({ _id: msg._id }, { $addToSet: { deletedFor: req.userId } });
+      const threadDoc = await ChatThread.findOne({ chatId: msg.chatId }).lean();
+      if (threadDoc) {
+        const [unreadCount, totalUnreadCount] = await Promise.all([
+          computeUnreadCountForThread(threadDoc, req.userId),
+          computeTotalUnreadForUser(req.userId)
+        ]);
+        emitToUser(req.userId, 'conversation:unread_updated', {
+          conversationId: msg.chatId,
+          chatId: msg.chatId,
+          unreadCount,
+          totalUnreadCount
+        });
+      }
     }
 
     return res.json({ ok: true, mode, message: serializeMessage(msg.toObject()) });
@@ -206,6 +230,8 @@ router.post('/:id/forward', requireAuth, async (req, res, next) => {
 
     const forwardedMessages = [];
     for (const thread of targetThreads.values()) {
+      const now = new Date();
+      const anyReceiverOnline = (thread.participantIds || []).some((pid) => pid !== req.userId && isUserOnline(pid));
       const created = await ChatMessage.create({
         chatId: thread.chatId,
         participantIds: thread.participantIds,
@@ -219,11 +245,14 @@ router.post('/:id/forward', requireAuth, async (req, res, next) => {
         audioDurationSec: sourceMsg.audioDurationSec || 0,
         waveform: Array.isArray(sourceMsg.waveform) ? sourceMsg.waveform : [],
         isForwarded: true,
-        forwardedFrom: sourceMsg.senderName || ''
+        forwardedFrom: sourceMsg.senderName || '',
+        deliveredAt: anyReceiverOnline ? now : null
       });
 
       thread.lastMessage = String(sourceMsg.text || '').slice(0, 140);
       thread.lastSenderId = req.userId;
+      thread.lastMessageAt = now;
+      await unarchiveReceiversOnNewMessage(thread, req.userId);
       await thread.save();
 
       const serialized = serializeMessage(created.toObject());
@@ -232,22 +261,31 @@ router.post('/:id/forward', requireAuth, async (req, res, next) => {
       emitToChat(thread.chatId, thread.participantIds, 'chat:message', serialized);
       emitToChat(thread.chatId, thread.participantIds, 'chat:thread_updated', {
         chatId: thread.chatId,
+        conversationId: thread.chatId,
         lastMessage: thread.lastMessage,
+        lastMessageAt: now.getTime(),
         lastSenderId: req.userId
       });
+      await emitUnreadCountsToParticipants(thread.toObject(), { excludeUserId: req.userId });
 
-      notifyUsers(
-        thread.participantIds,
-        {
-          actorId: req.userId,
-          actorName: req.user.displayName,
-          notifType: 'chat_message',
-          title: thread.isGroup ? `${req.user.displayName} in ${thread.groupName || 'Group'}` : req.user.displayName,
-          body: `Forwarded: ${String(sourceMsg.text || '').slice(0, 90)}`,
-          targetId: thread.chatId
-        },
-        req.userId
-      ).catch(() => {});
+      const unmutedRecipients = (thread.participantIds || []).filter((pid) => {
+        if (pid === req.userId) return false;
+        return !getMemberState(thread, pid).isMuted;
+      });
+      if (unmutedRecipients.length > 0) {
+        notifyUsers(
+          unmutedRecipients,
+          {
+            actorId: req.userId,
+            actorName: req.user.displayName,
+            notifType: 'chat_message',
+            title: thread.isGroup ? `${req.user.displayName} in ${thread.groupName || 'Group'}` : req.user.displayName,
+            body: `Forwarded: ${String(sourceMsg.text || '').slice(0, 90)}`,
+            targetId: thread.chatId
+          },
+          req.userId
+        ).catch(() => {});
+      }
     }
 
     return res.status(201).json({

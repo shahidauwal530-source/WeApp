@@ -5,16 +5,34 @@ const { requireAuth } = require('../middleware/auth');
 const { chatMessageRateLimiter } = require('../middleware/rateLimiters');
 const { cleanString, cleanInt, cleanBoolean, sanitizeHttpsMediaUrl, rejectSuspiciousPayload } = require('../middleware/sanitize');
 const { getBlockedUserIdsFor, areUsersBlocked } = require('../utils/blocks');
-const { emitToChat } = require('../realtime/socketServer');
+const { emitToChat, emitToUser, isUserOnline } = require('../realtime/socketServer');
 const { notifyUsers } = require('../services/notificationService');
+const {
+  toDateOrNull,
+  getMemberState,
+  computeUnreadCountForThread,
+  computeTotalUnreadForUser,
+  upsertMemberState,
+  unarchiveReceiversOnNewMessage,
+  emitUnreadCountsToParticipants
+} = require('../utils/chatUnread');
 
 const router = express.Router();
 
 const DELETED_FOR_EVERYONE_TEXT = 'An goge wannan sakon';
 
-function serializeThread(doc) {
+function serializeThread(doc, extras = {}) {
   return serializeEntity(doc, (base, raw) => {
     base.id = raw.chatId || base.id;
+    const msgAt = toDateOrNull(raw.lastMessageAt)?.getTime() || toDateOrNull(raw.updatedAt)?.getTime() || toDateOrNull(raw.createdAt)?.getTime() || null;
+    base.lastMessageAt = msgAt;
+    base.unreadCount = typeof extras.unreadCount === 'number' ? extras.unreadCount : 0;
+    base.isMuted = Boolean(extras.isMuted);
+    base.isArchived = Boolean(extras.isArchived);
+    if (typeof extras.peerIsOnline === 'boolean') base.peerIsOnline = extras.peerIsOnline;
+    if (extras.peerLastSeenAt !== undefined) base.peerLastSeenAt = extras.peerLastSeenAt;
+    if (extras.peerPhotoUrl !== undefined) base.peerPhotoUrl = extras.peerPhotoUrl;
+    delete base.memberStates;
   });
 }
 
@@ -39,15 +57,57 @@ function directChatKey(uidA, uidB) {
 router.get('/', requireAuth, async (req, res, next) => {
   try {
     const blocked = await getBlockedUserIdsFor(req.userId);
-    const docs = await ChatThread.find({ participantIds: req.userId }).sort({ updatedAt: -1 }).limit(100).lean();
-    const chats = docs
-      .filter((t) => {
-        if (t.isGroup) return true;
-        const peer = (t.participantIds || []).find((p) => p !== req.userId);
-        return !peer || !blocked.has(peer);
-      })
-      .map(serializeThread);
-    return res.json({ chats });
+    const docs = await ChatThread.find({ participantIds: req.userId })
+      .sort({ lastMessageAt: -1, updatedAt: -1 })
+      .limit(100)
+      .lean();
+
+    const visibleDocs = docs.filter((t) => {
+      if (t.isGroup) return true;
+      const peer = (t.participantIds || []).find((p) => p !== req.userId);
+      return !peer || !blocked.has(peer);
+    });
+
+    const peerIds = Array.from(
+      new Set(
+        visibleDocs
+          .filter((t) => !t.isGroup)
+          .map((t) => (t.participantIds || []).find((p) => p !== req.userId))
+          .filter(Boolean)
+      )
+    );
+    const peerUsers = peerIds.length
+      ? await User.find({ userId: { $in: peerIds } })
+          .select('userId lastSeenAt photoURL photoUrl')
+          .lean()
+      : [];
+    const peerById = new Map(peerUsers.map((u) => [u.userId, u]));
+
+    let totalUnreadCount = 0;
+    const chats = [];
+    for (const t of visibleDocs) {
+      const mState = getMemberState(t, req.userId);
+      const unreadCount = await computeUnreadCountForThread(t, req.userId);
+      if (!mState.isArchived) {
+        totalUnreadCount += unreadCount;
+      }
+      const peerId = t.isGroup ? '' : (t.participantIds || []).find((p) => p !== req.userId) || '';
+      const peerDoc = peerId ? peerById.get(peerId) : null;
+      chats.push(
+        serializeThread(t, {
+          unreadCount,
+          isMuted: mState.isMuted,
+          isArchived: mState.isArchived,
+          peerIsOnline: peerId ? isUserOnline(peerId) : false,
+          peerLastSeenAt: peerDoc ? toDateOrNull(peerDoc.lastSeenAt)?.getTime() || null : null,
+          peerPhotoUrl: peerDoc ? peerDoc.photoURL || peerDoc.photoUrl || '' : ''
+        })
+      );
+    }
+
+    chats.sort((a, b) => (b.lastMessageAt || 0) - (a.lastMessageAt || 0));
+
+    return res.json({ chats, totalUnreadCount });
   } catch (err) {
     return next(err);
   }
@@ -116,6 +176,7 @@ router.post('/group', requireAuth, async (req, res, next) => {
       return res.status(400).json({ error: 'Select at least one member for the group chat.' });
     }
 
+    const now = new Date();
     const chatId = `grp_${crypto.randomUUID()}`;
     const created = await ChatThread.create({
       chatId,
@@ -125,15 +186,144 @@ router.post('/group', requireAuth, async (req, res, next) => {
       peerId: chatId,
       peerName: groupName,
       isGroup: true,
-      groupName
+      groupName,
+      lastMessage: `${req.user.displayName} created "${groupName}"`,
+      lastSenderId: req.userId,
+      lastMessageAt: now,
+      memberStates: cleaned.map((pid) => ({
+        userId: pid,
+        lastReadAt: pid === req.userId ? now : null,
+        isMuted: false,
+        isArchived: false,
+        clearedAt: null
+      }))
+    });
+
+    // System message: never counted in unreadCount
+    await ChatMessage.create({
+      chatId,
+      participantIds: cleaned,
+      senderId: req.userId,
+      senderName: req.user.displayName,
+      text: `${req.user.displayName} created "${groupName}"`,
+      messageType: 'system'
     });
 
     emitToChat(chatId, cleaned, 'chat:thread_updated', { chatId });
 
     return res.status(201).json({
       chatId,
-      chat: serializeThread(created.toObject())
+      chat: serializeThread(created.toObject(), { unreadCount: 0, isMuted: false, isArchived: false })
     });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.patch('/:chatId/read', requireAuth, async (req, res, next) => {
+  try {
+    const chatId = cleanString(req.params.chatId, 140);
+    const thread = await ChatThread.findOne({ chatId, participantIds: req.userId });
+    if (!thread) return res.status(404).json({ error: 'Conversation not found or access denied.' });
+
+    const now = new Date();
+    await upsertMemberState(chatId, req.userId, { lastReadAt: now });
+
+    const readResult = await ChatMessage.updateMany(
+      {
+        chatId,
+        participantIds: req.userId,
+        senderId: { $ne: req.userId },
+        readAt: null
+      },
+      { $set: { readAt: now, deliveredAt: now } }
+    );
+
+    const totalUnreadCount = await computeTotalUnreadForUser(req.userId);
+    const readTimestamp = now.getTime();
+
+    // Clear badges on my other devices
+    emitToUser(req.userId, 'conversation:read', {
+      conversationId: chatId,
+      chatId,
+      userId: req.userId,
+      unreadCount: 0,
+      totalUnreadCount,
+      lastReadAt: readTimestamp
+    });
+
+    // Turn ticks blue for other chat members
+    const otherMembers = (thread.participantIds || []).filter((id) => id !== req.userId);
+    if (otherMembers.length > 0 && ((readResult?.modifiedCount || 0) > 0 || !thread.isGroup)) {
+      emitToUser(otherMembers, 'messages:read', {
+        conversationId: chatId,
+        chatId,
+        readerId: req.userId,
+        readAt: readTimestamp
+      });
+    }
+
+    return res.json({
+      ok: true,
+      conversationId: chatId,
+      chatId,
+      unreadCount: 0,
+      totalUnreadCount,
+      lastReadAt: readTimestamp
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.patch('/:chatId/mute', requireAuth, async (req, res, next) => {
+  try {
+    const chatId = cleanString(req.params.chatId, 140);
+    const muted = cleanBoolean(req.body?.muted, false);
+    const updated = await upsertMemberState(chatId, req.userId, { isMuted: muted });
+    if (!updated) return res.status(404).json({ error: 'Conversation not found or access denied.' });
+    return res.json({ ok: true, chatId, isMuted: muted });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.patch('/:chatId/archive', requireAuth, async (req, res, next) => {
+  try {
+    const chatId = cleanString(req.params.chatId, 140);
+    const archived = cleanBoolean(req.body?.archived, false);
+    const updated = await upsertMemberState(chatId, req.userId, { isArchived: archived });
+    if (!updated) return res.status(404).json({ error: 'Conversation not found or access denied.' });
+    const totalUnreadCount = await computeTotalUnreadForUser(req.userId);
+    emitToUser(req.userId, 'conversation:unread_updated', {
+      conversationId: chatId,
+      chatId,
+      unreadCount: await computeUnreadCountForThread(updated.toObject(), req.userId),
+      totalUnreadCount,
+      isArchived: archived
+    });
+    return res.json({ ok: true, chatId, isArchived: archived, totalUnreadCount });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/:chatId/clear', requireAuth, async (req, res, next) => {
+  try {
+    const chatId = cleanString(req.params.chatId, 140);
+    const now = new Date();
+    const updated = await upsertMemberState(chatId, req.userId, { clearedAt: now, lastReadAt: now });
+    if (!updated) return res.status(404).json({ error: 'Conversation not found or access denied.' });
+    const totalUnreadCount = await computeTotalUnreadForUser(req.userId);
+    emitToUser(req.userId, 'conversation:read', {
+      conversationId: chatId,
+      chatId,
+      userId: req.userId,
+      unreadCount: 0,
+      totalUnreadCount,
+      lastReadAt: now.getTime()
+    });
+    return res.json({ ok: true, chatId, unreadCount: 0, totalUnreadCount });
   } catch (err) {
     return next(err);
   }
@@ -146,7 +336,9 @@ router.get('/:chatId/messages', requireAuth, async (req, res, next) => {
     if (!thread) return res.status(404).json({ error: 'Chat thread not found or access denied.' });
 
     const now = new Date();
-    await Promise.all([
+    const mState = getMemberState(thread, req.userId);
+
+    const [, readUpdate] = await Promise.all([
       ChatMessage.updateMany(
         { chatId, participantIds: req.userId, senderId: { $ne: req.userId }, deliveredAt: null },
         { $set: { deliveredAt: now } }
@@ -154,13 +346,29 @@ router.get('/:chatId/messages', requireAuth, async (req, res, next) => {
       ChatMessage.updateMany(
         { chatId, participantIds: req.userId, senderId: { $ne: req.userId }, readAt: null },
         { $set: { readAt: now } }
-      )
+      ),
+      upsertMemberState(chatId, req.userId, { lastReadAt: now })
     ]);
 
-    const docs = await ChatMessage.find({
+    const otherMembers = (thread.participantIds || []).filter((id) => id !== req.userId);
+    if (otherMembers.length > 0 && (readUpdate?.modifiedCount || 0) > 0) {
+      emitToUser(otherMembers, 'messages:read', {
+        conversationId: chatId,
+        chatId,
+        readerId: req.userId,
+        readAt: now.getTime()
+      });
+    }
+
+    const msgQuery = {
       chatId,
       deletedFor: { $ne: req.userId }
-    })
+    };
+    if (mState.clearedAt) {
+      msgQuery.createdAt = { $gt: mState.clearedAt };
+    }
+
+    const docs = await ChatMessage.find(msgQuery)
       .sort({ createdAt: 1 })
       .limit(250)
       .lean();
@@ -184,13 +392,14 @@ router.post('/:chatId/messages', requireAuth, chatMessageRateLimiter, async (req
     }
 
     const chatId = cleanString(req.params.chatId, 140);
-    const messageType = ['text', 'audio', 'image', 'video', 'document'].includes(req.body.messageType)
+    const allowedTypes = ['text', 'audio', 'image', 'video', 'document', 'location', 'contact'];
+    const messageType = allowedTypes.includes(req.body.messageType)
       ? req.body.messageType
       : 'text';
-    const mediaUrl =
-      messageType === 'text'
-        ? ''
-        : sanitizeHttpsMediaUrl(req.body.mediaUrl, { allowDataImage: false, maxLen: 2000 });
+    const requiresMediaUrl = ['audio', 'image', 'video', 'document'].includes(messageType);
+    const mediaUrl = requiresMediaUrl
+      ? sanitizeHttpsMediaUrl(req.body.mediaUrl, { allowDataImage: false, maxLen: 2000 })
+      : sanitizeHttpsMediaUrl(req.body.mediaUrl || '', { allowDataImage: false, maxLen: 2000 }) || '';
     const rawText = cleanString(req.body.text, 1000);
     const fileName = cleanString(req.body.fileName, 140, '');
     const mimeType = cleanString(req.body.mimeType, 80, '');
@@ -199,8 +408,8 @@ router.post('/:chatId/messages', requireAuth, chatMessageRateLimiter, async (req
       ? req.body.waveform.slice(0, 48).map((v) => cleanInt(v, 5, 100, 35))
       : [];
 
-    if (messageType !== 'text' && !mediaUrl) {
-      return res.status(400).json({ error: 'Valid HTTPS Cloudinary URL is required for media, audio, or document messages.' });
+    if (requiresMediaUrl && !mediaUrl) {
+      return res.status(400).json({ error: 'Valid HTTPS URL is required for media, audio, or document messages.' });
     }
     const text =
       rawText ||
@@ -212,7 +421,11 @@ router.post('/:chatId/messages', requireAuth, chatMessageRateLimiter, async (req
             ? '🎬 Video'
             : messageType === 'document'
               ? (fileName || '📄 Document')
-              : '');
+              : messageType === 'location'
+                ? '📍 Shared location'
+                : messageType === 'contact'
+                  ? '👤 Shared contact'
+                  : '');
     if (!text) return res.status(400).json({ error: 'Message text cannot be empty.' });
 
     const thread = await ChatThread.findOne({ chatId, participantIds: req.userId });
@@ -225,6 +438,8 @@ router.post('/:chatId/messages', requireAuth, chatMessageRateLimiter, async (req
       }
     }
 
+    const now = new Date();
+    const anyReceiverOnline = (thread.participantIds || []).some((pid) => pid !== req.userId && isUserOnline(pid));
     const created = await ChatMessage.create({
       chatId,
       participantIds: thread.participantIds,
@@ -239,34 +454,57 @@ router.post('/:chatId/messages', requireAuth, chatMessageRateLimiter, async (req
       waveform,
       replyToMessageId: cleanString(req.body.replyToMessageId, 64, ''),
       replyToSenderName: cleanString(req.body.replyToSenderName, 60, ''),
-      replyToText: cleanString(req.body.replyToText, 300, '')
+      replyToText: cleanString(req.body.replyToText, 300, ''),
+      deliveredAt: anyReceiverOnline ? now : null
     });
 
     thread.lastMessage = text.slice(0, 140);
     thread.lastSenderId = req.userId;
+    thread.lastMessageAt = now;
     thread.typingUserIds = (thread.typingUserIds || []).filter((id) => id !== req.userId);
+    await unarchiveReceiversOnNewMessage(thread, req.userId);
+    // Keep sender's own lastReadAt up to date so their own message never shows unread
+    const states = Array.isArray(thread.memberStates) ? thread.memberStates : [];
+    const senderState = states.find((s) => s.userId === req.userId);
+    if (senderState) {
+      senderState.lastReadAt = now;
+    } else {
+      states.push({ userId: req.userId, lastReadAt: now, isMuted: false, isArchived: false, clearedAt: null });
+      thread.memberStates = states;
+    }
+    thread.markModified('memberStates');
     await thread.save();
 
     const serializedMsg = serializeMessage(created.toObject());
     emitToChat(chatId, thread.participantIds, 'chat:message', serializedMsg);
     emitToChat(chatId, thread.participantIds, 'chat:thread_updated', {
       chatId,
+      conversationId: chatId,
       lastMessage: thread.lastMessage,
+      lastMessageAt: now.getTime(),
       lastSenderId: req.userId
     });
+    // Emit accurate per-receiver unreadCount & totalUnreadCount
+    await emitUnreadCountsToParticipants(thread.toObject(), { excludeUserId: req.userId });
 
-    notifyUsers(
-      thread.participantIds,
-      {
-        actorId: req.userId,
-        actorName: req.user.displayName,
-        notifType: 'chat_message',
-        title: thread.isGroup ? `${req.user.displayName} in ${thread.groupName || 'Group'}` : req.user.displayName,
-        body: text.slice(0, 120),
-        targetId: chatId
-      },
-      req.userId
-    ).catch(() => {});
+    const unmutedRecipients = (thread.participantIds || []).filter((pid) => {
+      if (pid === req.userId) return false;
+      return !getMemberState(thread, pid).isMuted;
+    });
+    if (unmutedRecipients.length > 0) {
+      notifyUsers(
+        unmutedRecipients,
+        {
+          actorId: req.userId,
+          actorName: req.user.displayName,
+          notifType: 'chat_message',
+          title: thread.isGroup ? `${req.user.displayName} in ${thread.groupName || 'Group'}` : req.user.displayName,
+          body: text.slice(0, 120),
+          targetId: chatId
+        },
+        req.userId
+      ).catch(() => {});
+    }
 
     return res.status(201).json({ ok: true, message: serializedMsg });
   } catch (err) {
@@ -339,8 +577,25 @@ router.delete('/:chatId/messages/:messageId', requireAuth, async (req, res, next
       };
       emitToChat(chatId, msg.participantIds, 'chat:message:deleted', deletedPayload);
       emitToChat(chatId, msg.participantIds, 'message:deleted', deletedPayload);
+      const threadDoc = await ChatThread.findOne({ chatId }).lean();
+      if (threadDoc) {
+        await emitUnreadCountsToParticipants(threadDoc);
+      }
     } else {
       await ChatMessage.updateOne({ _id: msg._id }, { $addToSet: { deletedFor: req.userId } });
+      const threadDoc = await ChatThread.findOne({ chatId }).lean();
+      if (threadDoc) {
+        const [unreadCount, totalUnreadCount] = await Promise.all([
+          computeUnreadCountForThread(threadDoc, req.userId),
+          computeTotalUnreadForUser(req.userId)
+        ]);
+        emitToUser(req.userId, 'conversation:unread_updated', {
+          conversationId: chatId,
+          chatId,
+          unreadCount,
+          totalUnreadCount
+        });
+      }
     }
     return res.json({ ok: true });
   } catch (err) {

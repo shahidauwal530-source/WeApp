@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,6 +90,7 @@ private sealed class ReelStudioStep {
     ) : ReelStudioStep()
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VideoFeedScreen(
     currentUser: PrivateUser,
@@ -104,6 +106,12 @@ fun VideoFeedScreen(
     batterySaver: Boolean = false,
     isOnWifi: Boolean = true,
     isTabVisible: Boolean = true,
+    hasMoreVideos: Boolean = false,
+    isLoadingMoreVideos: Boolean = false,
+    isRefreshingVideos: Boolean = false,
+    pendingNewReelsCount: Int = 0,
+    onRefreshVideos: () -> Unit = {},
+    onLoadMoreVideos: () -> Unit = {},
     activeCommentVideoId: String?,
     videoComments: List<Comment>,
     likedCommentIds: Set<String> = emptySet(),
@@ -208,7 +216,14 @@ fun VideoFeedScreen(
         }
     }
 
-    Box(
+    var scrollToFirstTrigger by remember { mutableIntStateOf(0) }
+
+    PullToRefreshBox(
+        isRefreshing = isRefreshingVideos,
+        onRefresh = {
+            onRefreshVideos()
+            scrollToFirstTrigger += 1
+        },
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF06050D))
@@ -231,7 +246,9 @@ fun VideoFeedScreen(
                     WeAppEmptyState(
                         icon = Icons.Outlined.VideocamOff,
                         title = "Reels Unavailable",
-                        subtitle = videosState.message
+                        subtitle = videosState.message,
+                        actionLabel = "Retry",
+                        onAction = onRefreshVideos
                     )
                 }
             }
@@ -261,8 +278,17 @@ fun VideoFeedScreen(
                     var pausedReelId by remember { mutableStateOf<String?>(null) }
                     var manualPlayReelId by remember { mutableStateOf<String?>(null) }
 
-                    LaunchedEffect(pagerState.currentPage) {
+                    LaunchedEffect(scrollToFirstTrigger) {
+                        if (scrollToFirstTrigger > 0 && videos.isNotEmpty()) {
+                            pagerState.animateScrollToPage(0)
+                        }
+                    }
+
+                    LaunchedEffect(pagerState.currentPage, videos.size, hasMoreVideos, isLoadingMoreVideos) {
                         manualPlayReelId = null
+                        if (hasMoreVideos && !isLoadingMoreVideos && pagerState.currentPage >= (videos.size - 3).coerceAtLeast(0)) {
+                            onLoadMoreVideos()
+                        }
                     }
 
                     // Sync background music track strictly for currently active reel when playing
@@ -318,10 +344,16 @@ fun VideoFeedScreen(
 
                     VerticalPager(
                         state = pagerState,
+                        beyondViewportPageCount = 1,
                         modifier = Modifier.fillMaxSize()
                     ) { page ->
                         val reel = videos[page]
                         val isCurrentPage = pagerState.currentPage == page &&
+                            isTabVisible &&
+                            isLifecycleResumed &&
+                            studioStep == null
+                        val isPreloadNextPage = page == pagerState.currentPage + 1 &&
+                            canAutoPlay &&
                             isTabVisible &&
                             isLifecycleResumed &&
                             studioStep == null
@@ -385,7 +417,7 @@ fun VideoFeedScreen(
                                 filter = ReelFilter.fromCode(reel.filterType),
                                 isPlaying = shouldPlayThisPage,
                                 isMuted = isFeedMuted,
-                                allowAutoPreload = canAutoPlay,
+                                allowAutoPreload = isPreloadNextPage,
                                 accentTheme = reel.accentTheme,
                                 modifier = Modifier.fillMaxSize()
                             )
@@ -767,6 +799,46 @@ fun VideoFeedScreen(
                     } else {
                         Icon(Icons.Filled.VideoCall, contentDescription = strings.uploadReel)
                     }
+                }
+            }
+        }
+
+        // Floating pill when new reels arrive while already viewing Video tab
+        if (pendingNewReelsCount > 0) {
+            val pillLabel = if (pendingNewReelsCount == 1) "1 new reel" else "$pendingNewReelsCount new reels"
+            Surface(
+                color = WePurple,
+                contentColor = Color.White,
+                shape = RoundedCornerShape(999.dp),
+                shadowElevation = 8.dp,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 68.dp)
+                    .testTag("video_new_reels_pill")
+                    .minimumInteractiveComponentSize()
+                    .clickable {
+                        onRefreshVideos()
+                        scrollToFirstTrigger += 1
+                    }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ArrowUpward,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = pillLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }

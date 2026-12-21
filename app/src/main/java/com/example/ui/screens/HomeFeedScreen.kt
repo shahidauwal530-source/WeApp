@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,6 +76,9 @@ fun HomeFeedScreen(
     loadingActions: Set<String> = emptySet(),
     hasMorePosts: Boolean = false,
     isLoadingMorePosts: Boolean = false,
+    isRefreshingHome: Boolean = false,
+    pendingNewPostsCount: Int = 0,
+    onRefreshHome: () -> Unit = {},
     onLoadMorePosts: () -> Unit = {},
     onSelectFeedFilter: (GlobalFeedFilter) -> Unit,
     onCreateStatus: (mediaType: String, mediaUrl: String, text: String, backgroundColor: String, onDone: () -> Unit) -> Unit = { _, _, _, _, d -> d() },
@@ -440,12 +444,19 @@ fun HomeFeedScreen(
             }
         }
 
-        LazyColumn(
-            state = feedListState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+        PullToRefreshBox(
+            isRefreshing = isRefreshingHome,
+            onRefresh = onRefreshHome,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
         ) {
+            LazyColumn(
+                state = feedListState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
             // WhatsApp-style Status Row (My Status + Friends, 24h expiry)
             item {
                 Row(
@@ -881,10 +892,8 @@ fun HomeFeedScreen(
             // Posts Feed
             when (postsState) {
                 is UiState.Loading -> {
-                    item {
-                        Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(color = WePurple)
-                        }
+                    items(3, key = { "post_skeleton_$it" }) {
+                        HomePostSkeletonCard()
                     }
                 }
                 is UiState.Error -> {
@@ -892,7 +901,9 @@ fun HomeFeedScreen(
                         WeAppEmptyState(
                             icon = Icons.Outlined.CloudOff,
                             title = "Feed Unavailable",
-                            subtitle = postsState.message
+                            subtitle = postsState.message,
+                            actionLabel = "Retry",
+                            onAction = onRefreshHome
                         )
                     }
                 }
@@ -1021,6 +1032,45 @@ fun HomeFeedScreen(
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+
+            if (pendingNewPostsCount > 0) {
+                val pillLabel = if (pendingNewPostsCount == 1) "1 new post" else "$pendingNewPostsCount new posts"
+                Surface(
+                    color = WePurple,
+                    contentColor = Color.White,
+                    shape = RoundedCornerShape(999.dp),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 10.dp)
+                        .testTag("home_new_posts_pill")
+                        .minimumInteractiveComponentSize()
+                        .clickable {
+                            onRefreshHome()
+                            scope.launch { feedListState.animateScrollToItem(0) }
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.ArrowUpward,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = pillLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }
@@ -1960,5 +2010,88 @@ fun CommentsBottomSheet(
                 reportingComment = null
             }
         )
+    }
+}
+
+@Composable
+private fun HomePostSkeletonCard() {
+    val barColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("home_post_skeleton_card"),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(barColor)
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .width(140.dp)
+                            .height(12.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(barColor)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(90.dp)
+                            .height(10.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(barColor.copy(alpha = 0.55f))
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(12.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(barColor)
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.75f)
+                    .height(12.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(barColor.copy(alpha = 0.65f))
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(140.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(barColor.copy(alpha = 0.45f))
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                repeat(3) {
+                    Box(
+                        modifier = Modifier
+                            .width(68.dp)
+                            .height(18.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(barColor.copy(alpha = 0.5f))
+                    )
+                }
+            }
+        }
     }
 }

@@ -502,3 +502,97 @@ test('document upload validation (PDF/TXT) and Copy/Delete/Edit/Forward/React/Sa
   const usersSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/users.js'), 'utf8');
   assert.match(usersSrc, /router\.post\('\/:id\/block'/);
 });
+
+test('chat unread counts, embedded memberStates, /api/conversations alias, and presence Socket.IO events are wired', () => {
+  const indexSrc = fs.readFileSync(path.join(serverRoot, 'src/index.js'), 'utf8');
+  assert.match(indexSrc, /app\.use\('\/api\/conversations', chatRoutes\)/);
+
+  const chatModelSrc = fs.readFileSync(path.join(serverRoot, 'src/models/Chat.js'), 'utf8');
+  assert.match(chatModelSrc, /memberStates:/);
+  assert.match(chatModelSrc, /lastReadAt:/);
+  assert.match(chatModelSrc, /isMuted:/);
+  assert.match(chatModelSrc, /isArchived:/);
+  assert.match(chatModelSrc, /clearedAt:/);
+  assert.match(chatModelSrc, /'system'/);
+  assert.match(chatModelSrc, /'location'/);
+  assert.match(chatModelSrc, /'contact'/);
+
+  const userModelSrc = fs.readFileSync(path.join(serverRoot, 'src/models/User.js'), 'utf8');
+  assert.match(userModelSrc, /lastSeenAt:/);
+
+  const socketSrc = fs.readFileSync(path.join(serverRoot, 'src/realtime/socketServer.js'), 'utf8');
+  assert.match(socketSrc, /user:presence/);
+  assert.match(socketSrc, /isUserOnline/);
+
+  const chatsSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/chats.js'), 'utf8');
+  assert.match(chatsSrc, /router\.patch\('\/:chatId\/read'/);
+  assert.match(chatsSrc, /router\.patch\('\/:chatId\/mute'/);
+  assert.match(chatsSrc, /router\.patch\('\/:chatId\/archive'/);
+  assert.match(chatsSrc, /router\.post\('\/:chatId\/clear'/);
+  assert.match(chatsSrc, /totalUnreadCount/);
+  assert.match(chatsSrc, /conversation:read/);
+  assert.match(chatsSrc, /messages:read/);
+
+  const originalLoad = Module._load;
+  Module._load = function patchedLoad(request, parent, isMain) {
+    if (request === 'socket.io') return { Server: function FakeIO() {} };
+    if (request === '../realtime/socketServer') {
+      return { emitToUser() {}, isUserOnline: () => false };
+    }
+    if (request === 'mongoose') {
+      function FakeSchema() {}
+      FakeSchema.Types = { Mixed: Object };
+      FakeSchema.prototype.index = function index() {};
+      FakeSchema.prototype.pre = function pre() {};
+      return { Schema: FakeSchema, models: {}, model: () => ({}) };
+    }
+    return originalLoad.call(this, request, parent, isMain);
+  };
+  let unreadUtil;
+  try {
+    const srcRoot = path.join(serverRoot, 'src');
+    for (const key of Object.keys(require.cache)) {
+      if (key.startsWith(srcRoot)) delete require.cache[key];
+    }
+    unreadUtil = require(path.join(srcRoot, 'utils/chatUnread.js'));
+  } finally {
+    Module._load = originalLoad;
+  }
+
+  const t0 = new Date('2026-12-20T10:00:00Z');
+  const t1 = new Date('2026-12-20T10:05:00Z');
+  const thread = {
+    participantIds: ['u_a', 'u_b'],
+    memberStates: [{ userId: 'u_a', lastReadAt: t0, clearedAt: t1, isMuted: false, isArchived: false }]
+  };
+  const memberState = unreadUtil.getMemberState(thread, 'u_a');
+  assert.equal(unreadUtil.getEffectiveAfterDate(memberState).getTime(), t1.getTime());
+});
+
+test('lazy Home/Video loading metadata, /api/feed/new-counts, /api/feed/last-seen, and video pagination are wired', () => {
+  const userModelSrc = fs.readFileSync(path.join(serverRoot, 'src/models/User.js'), 'utf8');
+  assert.match(userModelSrc, /lastSeenHomeAt:\s*\{\s*type:\s*Date,\s*default:\s*null\s*\}/);
+  assert.match(userModelSrc, /lastSeenVideoAt:\s*\{\s*type:\s*Date,\s*default:\s*null\s*\}/);
+  assert.match(userModelSrc, /lastSeenHomeAt:\s*toMillis\(doc\.lastSeenHomeAt\)/);
+  assert.match(userModelSrc, /lastSeenVideoAt:\s*toMillis\(doc\.lastSeenVideoAt\)/);
+
+  const feedSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/feed.js'), 'utf8');
+  assert.match(feedSrc, /router\.get\('\/new-counts'/);
+  assert.match(feedSrc, /router\.patch\('\/last-seen'/);
+  assert.match(feedSrc, /Post\.countDocuments\(/);
+  assert.match(feedSrc, /VideoReel\.countDocuments\(/);
+  assert.match(feedSrc, /res\.json\(\{\s*newPosts,\s*newReels\s*\}\)/);
+  assert.match(feedSrc, /feed:new_post/);
+
+  const videosSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/videos.js'), 'utf8');
+  assert.match(videosSrc, /const page = cleanInt\(req\.query\.page/);
+  assert.match(videosSrc, /const limit = cleanInt\(req\.query\.limit/);
+  assert.match(videosSrc, /hasMore/);
+  assert.match(videosSrc, /lastSeenVideoAt/);
+  assert.match(videosSrc, /feed:new_reel/);
+
+  const socketSrc = fs.readFileSync(path.join(serverRoot, 'src/realtime/socketServer.js'), 'utf8');
+  assert.match(socketSrc, /emitBroadcast/);
+});
+
+

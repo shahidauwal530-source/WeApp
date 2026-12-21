@@ -210,7 +210,97 @@ router.get('/posts', requireAuth, async (req, res, next) => {
     const pageSlice = rankedDocs.slice(skip, skip + limit);
     const hasMore = rankedDocs.length > skip + limit;
 
+    if (page === 1 && String(req.query.markSeen) === 'true') {
+      const now = new Date();
+      await User.updateOne({ userId: req.userId }, { $set: { lastSeenHomeAt: now } }).catch(() => {});
+    }
+
     return res.json({ posts: pageSlice.map(serializePost), page, limit, hasMore });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+function parseTimestampQuery(raw) {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const asNum = Number(raw);
+  if (Number.isFinite(asNum) && asNum > 0) {
+    const d = new Date(asNum);
+    return Number.isFinite(d.getTime()) ? d : null;
+  }
+  const d = new Date(String(raw));
+  return Number.isFinite(d.getTime()) ? d : null;
+}
+
+router.get('/new-counts', requireAuth, async (req, res, next) => {
+  try {
+    const querySince = parseTimestampQuery(req.query.since);
+    const homeSince = req.user.lastSeenHomeAt || querySince || req.user.createdAt || null;
+    const videoSince = req.user.lastSeenVideoAt || querySince || req.user.createdAt || null;
+
+    const [blockedOrMuted, friendships] = await Promise.all([
+      getBlockedAndMutedUserIdsFor(req.userId),
+      Friendship.find({ userIds: req.userId }).select('userIds').lean()
+    ]);
+
+    const friendIds = [];
+    for (const fs of friendships) {
+      for (const id of fs.userIds || []) {
+        if (id && id !== req.userId) friendIds.push(id);
+      }
+    }
+    const excludedAuthors = Array.from(new Set([...blockedOrMuted, req.userId]));
+
+    const postFilter = {
+      visibility: 'public',
+      isDeleted: { $ne: true },
+      hiddenBy: { $ne: req.userId },
+      moderationStatus: { $in: ['active', undefined, null] },
+      authorId: { $nin: excludedAuthors },
+      $or: [
+        { privacy: { $in: ['Public', null, undefined] } },
+        { postPrivacy: 'Public' },
+        ...(friendIds.length > 0
+          ? [{ authorId: { $in: friendIds }, privacy: { $in: ['Friends Only', 'Friends'] } }]
+          : [])
+      ],
+      ...(homeSince ? { createdAt: { $gt: homeSince } } : {})
+    };
+
+    const reelFilter = {
+      visibility: 'public',
+      isDeleted: { $ne: true },
+      hiddenBy: { $ne: req.userId },
+      moderationStatus: { $in: ['active', undefined, null] },
+      authorId: { $nin: excludedAuthors },
+      ...(videoSince ? { createdAt: { $gt: videoSince } } : {})
+    };
+
+    const [newPosts, newReels] = await Promise.all([
+      Post.countDocuments(postFilter),
+      VideoReel.countDocuments(reelFilter)
+    ]);
+
+    return res.json({ newPosts, newReels });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.patch('/last-seen', requireAuth, async (req, res, next) => {
+  try {
+    const tab = cleanString(req.body?.tab, 20, '').toLowerCase();
+    if (tab !== 'home' && tab !== 'video') {
+      return res.status(400).json({ error: 'tab must be "home" or "video".' });
+    }
+    const now = new Date();
+    const update = tab === 'home' ? { lastSeenHomeAt: now } : { lastSeenVideoAt: now };
+    await User.updateOne({ userId: req.userId }, { $set: update });
+    return res.json({
+      ok: true,
+      lastSeenHomeAt: tab === 'home' ? now.getTime() : (req.user.lastSeenHomeAt ? new Date(req.user.lastSeenHomeAt).getTime() : null),
+      lastSeenVideoAt: tab === 'video' ? now.getTime() : (req.user.lastSeenVideoAt ? new Date(req.user.lastSeenVideoAt).getTime() : null)
+    });
   } catch (err) {
     return next(err);
   }
@@ -293,6 +383,14 @@ router.post('/posts', requireAuth, requireEmailVerified, postRateLimiter, async 
     }
 
     await User.updateOne({ userId: req.userId }, { $inc: { postsCount: 1, rankPoints: 2 } });
+
+    if (privacy !== 'Only Me') {
+      emitBroadcast('feed:new_post', {
+        postId: String(created._id),
+        authorId: req.userId,
+        createdAt: Date.now()
+      });
+    }
 
     return res.status(201).json({ post: serializePost(created.toObject()) });
   } catch (err) {

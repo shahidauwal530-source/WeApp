@@ -257,9 +257,14 @@ private fun SingleExoPlayerSurface(
 
     LaunchedEffect(exoPlayer, mediaItems, filter, shouldLoadStream) {
         hasError = false
-        if (!shouldLoadStream && !hasPreparedCurrentItems) {
+        if (!shouldLoadStream) {
             isBuffering = false
             exoPlayer.playWhenReady = false
+            if (hasPreparedCurrentItems) {
+                exoPlayer.stop()
+                exoPlayer.clearMediaItems()
+                hasPreparedCurrentItems = false
+            }
             return@LaunchedEffect
         }
         isBuffering = true

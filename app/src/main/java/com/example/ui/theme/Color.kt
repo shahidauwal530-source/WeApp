@@ -11,6 +11,16 @@ val WePurpleDark = Color(0xFF5B21B6)
 val WePink = Color(0xFFDB2777)
 val WePinkLight = Color(0xFFF472B6)
 
+// Chat Screen & Unread Badge Design Tokens (single source of truth)
+val ChatGradientStart = Color(0xFF7B2FF7)
+val ChatGradientEnd = Color(0xFF8E2DE2)
+val ChatAccentPink = Color(0xFFD63384)
+val ChatBackgroundLight = Color(0xFFF5F0FA)
+val ChatBackgroundDark = Color(0xFF070610)
+val ChatBubbleDark = Color(0xFF1A1829)
+val ChatTickRead = Color(0xFF53BDEB)
+val ChatUnreadGreen = Color(0xFF25D366)
+
 val WeBlue = Color(0xFF2563EB)
 val WeBlueLight = Color(0xFF60A5FA)
 val WeCyan = Color(0xFF06B6D4)
@@ -48,6 +58,22 @@ val WeBrandGradient = Brush.linearGradient(
 
 val WeVibrantGradient = Brush.linearGradient(
     colors = listOf(WePurple, WePink, WeBlue)
+)
+
+val ChatHeaderGradient = Brush.linearGradient(
+    colors = listOf(ChatGradientStart, ChatGradientEnd)
+)
+
+val ChatBubbleMineGradient = Brush.linearGradient(
+    colors = listOf(ChatGradientStart, ChatGradientEnd)
+)
+
+val ChatAvatarGradient = Brush.linearGradient(
+    colors = listOf(ChatAccentPink, ChatGradientStart)
+)
+
+val ChatGameFabGradient = Brush.linearGradient(
+    colors = listOf(ChatGradientStart, ChatAccentPink)
 )
 
 val WeGoldGradient = Brush.linearGradient(

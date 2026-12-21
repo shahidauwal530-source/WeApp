@@ -108,6 +108,7 @@ app.use('/api/status', statusRoutes);
 app.use('/api/sounds', soundRoutes);
 app.use('/api/videos', videoRoutes);
 app.use('/api/chats', chatRoutes);
+app.use('/api/conversations', chatRoutes);
 app.use('/api/messages', messageRoutes);
 app.use('/api/posts', postRoutes);
 app.use('/api/reels', reelRoutes);

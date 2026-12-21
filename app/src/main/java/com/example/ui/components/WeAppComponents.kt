@@ -592,21 +592,36 @@ fun WeAppEmptyState(
 fun WeAppBottomBar(
     currentTab: MainTab,
     strings: AppStrings,
+    totalUnreadChatCount: Int = 0,
+    newHomePostsCount: Int = 0,
+    newVideoReelsCount: Int = 0,
     onSelectTab: (MainTab) -> Unit
 ) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
-        tonalElevation = 10.dp,
-        shadowElevation = 16.dp
+    val isDark = MaterialTheme.colorScheme.background == DarkBackground
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .wrapContentHeight()
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f))
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .shadow(
+                    elevation = 16.dp,
+                    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                    ambientColor = ChatGradientStart.copy(alpha = 0.18f),
+                    spotColor = ChatGradientStart.copy(alpha = 0.18f)
+                ),
+            color = if (isDark) Color(0xFF100E1B) else Color.White,
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceAround,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -615,6 +630,8 @@ fun WeAppBottomBar(
                     selected = currentTab == MainTab.HOME,
                     selectedIcon = Icons.Filled.Home,
                     unselectedIcon = Icons.Outlined.Home,
+                    badgeCount = newHomePostsCount,
+                    badgeTestTag = "nav_home_new_badge",
                     testTag = "nav_home",
                     onClick = { onSelectTab(MainTab.HOME) }
                 )
@@ -623,67 +640,22 @@ fun WeAppBottomBar(
                     selected = currentTab == MainTab.VIDEO,
                     selectedIcon = Icons.Filled.PlayCircle,
                     unselectedIcon = Icons.Outlined.PlayCircle,
+                    badgeCount = newVideoReelsCount,
+                    badgeTestTag = "nav_video_new_badge",
                     testTag = "nav_video",
                     onClick = { onSelectTab(MainTab.VIDEO) }
                 )
 
-                // Big Center + Game Button
-                val (centerLoading, handleCenterClick) = rememberButtonTapLoader(
-                    isLoading = false,
-                    autoTapLoading = true,
-                    onClick = { onSelectTab(MainTab.GAME) }
-                )
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .testTag("nav_game_center")
-                        .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable(enabled = !centerLoading, onClick = handleCenterClick)
-                        .padding(horizontal = 4.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(52.dp)
-                            .shadow(10.dp, CircleShape, ambientColor = WePurple, spotColor = WeBlue)
-                            .clip(CircleShape)
-                            .background(WeBrandGradient)
-                            .border(
-                                width = if (currentTab == MainTab.GAME) 2.5.dp else 1.dp,
-                                color = if (currentTab == MainTab.GAME) WeCyan else Color.White.copy(alpha = 0.35f),
-                                shape = CircleShape
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (centerLoading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(22.dp),
-                                color = Color.White,
-                                strokeWidth = 2.2.dp
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Filled.SportsEsports,
-                                contentDescription = strings.tabGame,
-                                tint = Color.White,
-                                modifier = Modifier.size(26.dp)
-                            )
-                        }
-                    }
-                    Text(
-                        text = strings.tabGame,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (currentTab == MainTab.GAME) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = if (currentTab == MainTab.GAME) FontWeight.Bold else FontWeight.Medium,
-                        maxLines = 1
-                    )
-                }
+                // Spacer slot reserved for raised 60dp center Game button + label
+                Spacer(modifier = Modifier.width(72.dp).height(52.dp))
 
                 BottomNavItem(
                     label = strings.tabChat,
                     selected = currentTab == MainTab.CHAT,
                     selectedIcon = Icons.Filled.ChatBubble,
                     unselectedIcon = Icons.Outlined.ChatBubbleOutline,
+                    badgeCount = totalUnreadChatCount,
+                    badgeTestTag = "nav_chat_unread_badge",
                     testTag = "nav_chat",
                     onClick = { onSelectTab(MainTab.CHAT) }
                 )
@@ -697,6 +669,63 @@ fun WeAppBottomBar(
                 )
             }
         }
+
+        // Raised 60dp Center Game Button (purple-to-pink gradient with soft shadow)
+        val (centerLoading, handleCenterClick) = rememberButtonTapLoader(
+            isLoading = false,
+            autoTapLoading = true,
+            onClick = { onSelectTab(MainTab.GAME) }
+        )
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .offset(y = (-16).dp)
+                .testTag("nav_game_center")
+                .minimumInteractiveComponentSize()
+                .clip(RoundedCornerShape(18.dp))
+                .clickable(enabled = !centerLoading, onClick = handleCenterClick)
+                .padding(horizontal = 4.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(60.dp)
+                    .shadow(
+                        elevation = 14.dp,
+                        shape = CircleShape,
+                        ambientColor = ChatGradientStart,
+                        spotColor = ChatAccentPink
+                    )
+                    .clip(CircleShape)
+                    .background(ChatGameFabGradient),
+                contentAlignment = Alignment.Center
+            ) {
+                if (centerLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(24.dp),
+                        color = Color.White,
+                        strokeWidth = 2.4.dp
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.SportsEsports,
+                        contentDescription = strings.tabGame,
+                        tint = Color.White,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = strings.tabGame,
+                fontFamily = PoppinsFamily,
+                fontSize = 12.sp,
+                lineHeight = 14.sp,
+                color = if (currentTab == MainTab.GAME) ChatGradientStart else Color(0xFF6B7280),
+                fontWeight = if (currentTab == MainTab.GAME) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1
+            )
+        }
     }
 }
 
@@ -706,6 +735,8 @@ private fun BottomNavItem(
     selected: Boolean,
     selectedIcon: ImageVector,
     unselectedIcon: ImageVector,
+    badgeCount: Int = 0,
+    badgeTestTag: String = "nav_badge",
     testTag: String,
     onClick: () -> Unit
 ) {
@@ -715,7 +746,7 @@ private fun BottomNavItem(
         onClick = onClick
     )
     val reduceAnimations = LocalReduceAnimations.current
-    val targetPill = if (selected) WePurple.copy(alpha = 0.18f) else Color.Transparent
+    val targetPill = if (selected) ChatGradientStart.copy(alpha = 0.14f) else Color.Transparent
     val pillColor by if (reduceAnimations) {
         remember(targetPill) { mutableStateOf(targetPill) }
     } else {
@@ -724,6 +755,8 @@ private fun BottomNavItem(
             label = "nav_pill_color"
         )
     }
+    val activeTint = ChatGradientStart
+    val inactiveTint = Color(0xFF6B7280)
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
@@ -731,35 +764,63 @@ private fun BottomNavItem(
             .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(14.dp))
             .clickable(enabled = !isLoading, onClick = handleClick)
-            .padding(horizontal = 6.dp, vertical = 4.dp)
+            .padding(horizontal = 4.dp, vertical = 2.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(999.dp))
-                .background(pillColor)
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            if (isLoading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    color = MaterialTheme.colorScheme.primary,
-                    strokeWidth = 2.dp
-                )
-            } else {
-                Icon(
-                    imageVector = if (selected) selectedIcon else unselectedIcon,
-                    contentDescription = label,
-                    tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(22.dp)
-                )
+        Box(contentAlignment = Alignment.TopEnd) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(pillColor)
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        color = activeTint,
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (selected) selectedIcon else unselectedIcon,
+                        contentDescription = label,
+                        tint = if (selected) activeTint else inactiveTint,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+            if (badgeCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .offset(x = 2.dp, y = (-3).dp)
+                        .heightIn(min = 18.dp)
+                        .widthIn(min = 18.dp)
+                        .clip(CircleShape)
+                        .background(ChatUnreadGreen)
+                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                        .testTag(badgeTestTag),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = badgeCount.toString(),
+                        fontFamily = PoppinsFamily,
+                        fontSize = 10.sp,
+                        lineHeight = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
         }
         Spacer(Modifier.height(2.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            fontFamily = PoppinsFamily,
+            fontSize = 12.sp,
+            lineHeight = 14.sp,
+            color = if (selected) activeTint else inactiveTint,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis

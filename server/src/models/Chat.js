@@ -2,6 +2,17 @@ const mongoose = require('mongoose');
 
 const { Schema } = mongoose;
 
+const ChatMemberStateSchema = new Schema(
+  {
+    userId: { type: String, required: true },
+    lastReadAt: { type: Date, default: null },
+    isMuted: { type: Boolean, default: false },
+    isArchived: { type: Boolean, default: false },
+    clearedAt: { type: Date, default: null }
+  },
+  { _id: false }
+);
+
 const ChatThreadSchema = new Schema(
   {
     chatId: { type: String, required: true, unique: true, index: true },
@@ -14,6 +25,8 @@ const ChatThreadSchema = new Schema(
     groupName: { type: String, default: '' },
     lastMessage: { type: String, default: '' },
     lastSenderId: { type: String, default: '' },
+    lastMessageAt: { type: Date, default: null, index: true },
+    memberStates: { type: [ChatMemberStateSchema], default: [] },
     typingUserIds: { type: [String], default: [] },
     pinnedMessageId: { type: String, default: '' },
     pinnedMessageText: { type: String, default: '' },
@@ -38,7 +51,11 @@ const ChatMessageSchema = new Schema(
     senderId: { type: String, required: true },
     senderName: { type: String, required: true },
     text: { type: String, required: true, maxlength: 1000 },
-    messageType: { type: String, enum: ['text', 'audio', 'image', 'video', 'document'], default: 'text' },
+    messageType: {
+      type: String,
+      enum: ['text', 'audio', 'image', 'video', 'document', 'system', 'location', 'contact'],
+      default: 'text'
+    },
     mediaUrl: { type: String, default: '' },
     fileName: { type: String, default: '' },
     mimeType: { type: String, default: '' },

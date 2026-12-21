@@ -182,8 +182,19 @@ interface WeAppApiService {
     @GET("api/feed/posts")
     suspend fun getPosts(
         @Query("page") page: Int = 1,
-        @Query("limit") limit: Int = 10
+        @Query("limit") limit: Int = 10,
+        @Query("markSeen") markSeen: Boolean? = null
     ): PostsResponse
+
+    @GET("api/feed/new-counts")
+    suspend fun getNewFeedCounts(
+        @Query("since") since: Long? = null
+    ): NewFeedCountsResponse
+
+    @PATCH("api/feed/last-seen")
+    suspend fun markFeedTabSeen(
+        @Body body: MarkTabSeenRequest
+    ): MarkTabSeenResponse
 
     @POST("api/feed/posts")
     suspend fun createPost(@Body body: CreatePostRequest): PostResponse
@@ -242,7 +253,11 @@ interface WeAppApiService {
     // --- Videos ---
 
     @GET("api/videos")
-    suspend fun getVideos(): VideosResponse
+    suspend fun getVideos(
+        @Query("page") page: Int = 1,
+        @Query("limit") limit: Int = 10,
+        @Query("markSeen") markSeen: Boolean? = null
+    ): VideosResponse
 
     @POST("api/videos")
     suspend fun createVideo(@Body body: CreateVideoRequest): OkResponse
@@ -439,6 +454,28 @@ interface WeAppApiService {
         @Path("chatId") chatId: String,
         @Body body: TypingStatusRequest
     ): OkResponse
+
+    @PATCH("api/conversations/{id}/read")
+    suspend fun markConversationRead(
+        @Path("id") conversationId: String
+    ): MarkReadResponse
+
+    @PATCH("api/chats/{chatId}/mute")
+    suspend fun setChatMuted(
+        @Path("chatId") chatId: String,
+        @Body body: MuteChatRequest
+    ): OkResponse
+
+    @PATCH("api/chats/{chatId}/archive")
+    suspend fun setChatArchived(
+        @Path("chatId") chatId: String,
+        @Body body: ArchiveChatRequest
+    ): ArchiveChatResponse
+
+    @POST("api/chats/{chatId}/clear")
+    suspend fun clearChatHistory(
+        @Path("chatId") chatId: String
+    ): MarkReadResponse
 
     // --- Marketplace ---
 

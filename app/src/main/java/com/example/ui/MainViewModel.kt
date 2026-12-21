@@ -98,13 +98,21 @@ class MainViewModel(
         repository.observeStatuses().toUiStateFlow("statuses")
 
     val postsState: StateFlow<UiState<List<Post>>> =
-        repository.observePosts().toUiStateFlow("posts")
+        repository.observeHomeFeedState()
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = UiState.Loading
+            )
 
     private val _pendingPaystackRef = MutableStateFlow<String?>(null)
     val pendingPaystackRef: StateFlow<String?> = _pendingPaystackRef.asStateFlow()
 
     val hasMorePosts: StateFlow<Boolean> = repository.hasMorePosts
     val isLoadingMorePosts: StateFlow<Boolean> = repository.isLoadingMorePosts
+    val isRefreshingHome: StateFlow<Boolean> = repository.isRefreshingHome
+    val newPostsCount: StateFlow<Int> = repository.newPostsCount
+    val pendingNewPostsPillCount: StateFlow<Int> = repository.pendingNewPostsPillCount
 
     val savedPostsState: StateFlow<UiState<List<Post>>> =
         repository.observeSavedPosts().toUiStateFlow("saved_posts")
@@ -146,7 +154,18 @@ class MainViewModel(
         repository.observeSessions(currentUserId).toUiStateFlow("sessions")
 
     val videosState: StateFlow<UiState<List<VideoReel>>> =
-        repository.observeVideos().toUiStateFlow("videos")
+        repository.observeVideoFeedState()
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = UiState.Loading
+            )
+
+    val hasMoreVideos: StateFlow<Boolean> = repository.hasMoreVideos
+    val isLoadingMoreVideos: StateFlow<Boolean> = repository.isLoadingMoreVideos
+    val isRefreshingVideos: StateFlow<Boolean> = repository.isRefreshingVideos
+    val newReelsCount: StateFlow<Int> = repository.newReelsCount
+    val pendingNewReelsPillCount: StateFlow<Int> = repository.pendingNewReelsPillCount
 
     val savedReelsState: StateFlow<UiState<List<VideoReel>>> =
         repository.observeSavedReels().toUiStateFlow("saved_reels")
@@ -180,6 +199,8 @@ class MainViewModel(
                 state
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
+
+    val totalUnreadChatCount: StateFlow<Int> = repository.totalUnreadChatCount
 
     val marketplaceState: StateFlow<UiState<List<MarketplaceListing>>> =
         repository.observeMarketplace().toUiStateFlow("marketplace")
@@ -239,9 +260,47 @@ class MainViewModel(
         }
     }
 
+    fun onMainTabSelected(tabName: String) {
+        viewModelScope.launch {
+            repository.onMainTabSelected(tabName)
+        }
+    }
+
+    fun checkNewFeedCounts() {
+        viewModelScope.launch {
+            repository.checkNewFeedCounts()
+        }
+    }
+
+    fun refreshHome(onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            val res = repository.refreshHome(markSeen = true)
+            res.onFailure { err ->
+                _statusBanner.value = err.localizedMessage ?: "Failed to refresh posts"
+            }
+            onDone()
+        }
+    }
+
+    fun refreshVideos(onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            val res = repository.refreshVideos(markSeen = true)
+            res.onFailure { err ->
+                _statusBanner.value = err.localizedMessage ?: "Failed to refresh reels"
+            }
+            onDone()
+        }
+    }
+
     fun loadMorePosts() {
         viewModelScope.launch {
             repository.loadNextPostsPage()
+        }
+    }
+
+    fun loadMoreVideos() {
+        viewModelScope.launch {
+            repository.loadNextVideosPage()
         }
     }
 
@@ -264,6 +323,29 @@ class MainViewModel(
     fun openChat(chatId: String?) {
         _activeChatId.value = chatId
         WeAppSocketManager.joinChat(chatId)
+        if (chatId.isNullOrBlank()) {
+            repository.clearActiveChatSelection()
+        } else {
+            viewModelScope.launch { repository.markConversationRead(chatId) }
+        }
+    }
+
+    fun toggleMuteChat(chatId: String, muted: Boolean) {
+        launchMutation("mute_chat_$chatId", if (muted) "Notifications muted" else "Notifications unmuted") { repo ->
+            repo.setChatMuted(chatId, muted)
+        }
+    }
+
+    fun toggleArchiveChat(chatId: String, archived: Boolean) {
+        launchMutation("archive_chat_$chatId", if (archived) "Chat archived" else "Chat unarchived") { repo ->
+            repo.setChatArchived(chatId, archived)
+        }
+    }
+
+    fun clearChatHistory(chatId: String) {
+        launchMutation("clear_chat_$chatId", "Chat cleared") { repo ->
+            repo.clearChatHistory(chatId)
+        }
     }
 
     fun openLiveRoom(roomId: String?) {
