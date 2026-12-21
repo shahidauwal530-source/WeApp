@@ -475,8 +475,14 @@ router.post('/google', authLimiter, async (req, res, next) => {
     const firebaseIdToken = cleanString(req.body.firebaseIdToken, 4096);
 
     let tokenInfo = null;
+    let googleVerifyErr = null;
     if (googleIdToken) {
-      tokenInfo = await verifyGoogleIdToken(googleIdToken);
+      try {
+        tokenInfo = await verifyGoogleIdToken(googleIdToken);
+      } catch (err) {
+        googleVerifyErr = err;
+        console.warn('[GOOGLE_AUTH] Direct Google ID token check failed:', err?.message || err);
+      }
     }
 
     let fbDecoded = null;
@@ -485,7 +491,9 @@ router.post('/google', authLimiter, async (req, res, next) => {
     }
 
     if (!tokenInfo && !fbDecoded) {
-      return res.status(401).json({ error: 'Valid Google sign-in credentials are required.' });
+      return res.status(401).json({
+        error: googleVerifyErr?.message || 'Valid Google sign-in credentials are required.'
+      });
     }
 
     const googleSub = tokenInfo?.sub ? String(tokenInfo.sub) : '';
