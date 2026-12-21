@@ -158,64 +158,41 @@ fun ReelEditorPublishScreen(
 
             // Fallback to sourceUri if device lacks hardware Media3 encoder for Transformer
             val uploadTargetUri = exportedResult.getOrNull() ?: videoUri
-
-            uploadStatusText = "Uploading video..."
-            val cloudRes = CloudinaryUploader.uploadVideoWithBackendFallback(
-                context = context,
-                videoUri = uploadTargetUri,
-                cloudName = BuildConfig.CLOUDINARY_CLOUD_NAME,
-                uploadPreset = BuildConfig.CLOUDINARY_UPLOAD_PRESET,
-                onProgress = { p ->
-                    uploadProgress = 0.35f + p * 0.55f
-                    uploadStatusText = "Uploading video (${(p * 100).toInt()}%)..."
+            val clippedMs = (trimEndMs - trimStartMs).coerceAtLeast(1000L)
+            val cleanCaption = caption.trim()
+            val generatedTitle = cleanCaption.take(60).ifBlank {
+                when (reelMode) {
+                    "duet" -> "Duet with @${sourceReel?.authorName.orEmpty()}"
+                    "stitch" -> "Stitch with @${sourceReel?.authorName.orEmpty()}"
+                    else -> "WeApp Reel"
                 }
-            )
+            }
+            val musicName = if (selectedMusic.id.isNotBlank()) {
+                "${selectedMusic.title} • ${selectedMusic.artist}"
+            } else {
+                "Original Sound"
+            }
 
-            cloudRes.fold(
-                onSuccess = { secureUrl ->
-                    uploadProgress = 0.94f
-                    uploadStatusText = "Saving Reel..."
-                    val clippedMs = (trimEndMs - trimStartMs).coerceAtLeast(1000L)
-                    val cleanCaption = caption.trim()
-                    val generatedTitle = cleanCaption.take(60).ifBlank {
-                        when (reelMode) {
-                            "duet" -> "Duet with @${sourceReel?.authorName.orEmpty()}"
-                            "stitch" -> "Stitch with @${sourceReel?.authorName.orEmpty()}"
-                            else -> "WeApp Reel"
-                        }
-                    }
-                    val musicName = if (selectedMusic.id.isNotBlank()) {
-                        "${selectedMusic.title} • ${selectedMusic.artist}"
-                    } else {
-                        "Original Sound"
-                    }
-
-                    onPublishReel(
-                        generatedTitle,
-                        cleanCaption,
-                        category,
-                        formatDurationLabel(clippedMs),
-                        "purple_blue",
-                        secureUrl,
-                        selectedMusic.id,
-                        musicName,
-                        selectedFilter.code,
-                        reelMode,
-                        sourceReel?.id.orEmpty(),
-                        sourceReel?.videoUrl.orEmpty(),
-                        sourceReel?.authorName.orEmpty()
-                    ) { success ->
-                        isUploading = false
-                        if (!success) {
-                            uploadError = "Could not save reel to server. Try again."
-                        }
-                    }
-                },
-                onFailure = { err ->
-                    isUploading = false
-                    uploadError = err.localizedMessage ?: "Video upload failed. Please try again."
+            onPublishReel(
+                generatedTitle,
+                cleanCaption,
+                category,
+                formatDurationLabel(clippedMs),
+                "purple_blue",
+                uploadTargetUri.toString(),
+                selectedMusic.id,
+                musicName,
+                selectedFilter.code,
+                reelMode,
+                sourceReel?.id.orEmpty(),
+                sourceReel?.videoUrl.orEmpty(),
+                sourceReel?.authorName.orEmpty()
+            ) { success ->
+                isUploading = false
+                if (!success) {
+                    uploadError = "Could not queue reel. Try again."
                 }
-            )
+            }
         }
     }
 

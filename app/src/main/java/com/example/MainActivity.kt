@@ -565,7 +565,8 @@ private fun AuthenticatedWeApp(
                             repositoryScope.launch {
                                 prefsStore.saveAuthSession(newToken, userId)
                             }
-                        }
+                        },
+                        appContext = context.applicationContext
                     ),
                     userId
                 )
@@ -1048,6 +1049,9 @@ private fun MainWeAppScaffold(
                     onEmailVerified = { verifiedEmail, verificationProof ->
                         viewModel.markEmailVerified(verifiedEmail, verificationProof)
                     },
+                    onInstantPhotoSelected = { uri, isCover ->
+                        viewModel.updateProfileOrCoverPhotoInstant(uri, isCover)
+                    },
                     onShowMessage = { viewModel.showMessage(it) },
                     onBack = { secondaryRoute = SecondaryRoute.NONE }
                 )
@@ -1378,6 +1382,8 @@ private fun MainWeAppScaffold(
                             onCreatePost = { content, category, mediaUrl, mediaType, privacy ->
                                 viewModel.createPost(content, category, mediaUrl, mediaType, privacy)
                             },
+                            onRetryOutboxItem = { clientId -> viewModel.retryOutboxItem(clientId) },
+                            onDeleteOutboxItem = { clientId -> viewModel.deleteOutboxItem(clientId) },
                             onToggleLike = { viewModel.toggleLikePost(it) },
                             onToggleSavePost = { viewModel.toggleSavePost(it) },
                             onEditPostCaption = { postId, caption, onDone ->
@@ -1585,6 +1591,8 @@ private fun MainWeAppScaffold(
                             onDeleteMessage = { chatId, msgId, everyone ->
                                 viewModel.deleteChatMessage(chatId, msgId, everyone)
                             },
+                            onRetryMessage = { clientId -> viewModel.retryOutboxItem(clientId) },
+                            onDeleteFailedMessage = { clientId -> viewModel.deleteOutboxItem(clientId) },
                             onForwardMessageMulti = { msgId, targetChatIds, targetUserIds, onDone ->
                                 viewModel.forwardMessageMulti(msgId, targetChatIds, targetUserIds, onDone)
                             },

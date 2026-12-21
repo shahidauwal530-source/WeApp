@@ -6,8 +6,17 @@ const { cleanString, cleanInt, cleanBoolean, sanitizeHttpsMediaUrl, rejectSuspic
 const { getBlockedAndMutedUserIdsFor, areUsersBlocked } = require('../utils/blocks');
 const { notifyUser, notifyFollowersOfNewContent } = require('../services/notificationService');
 const { emitBroadcast } = require('../realtime/socketServer');
+const { buildThumbnailUrl } = require('../utils/mediaUrls');
 
 const router = express.Router();
+
+function serializeReel(doc) {
+  return serializeEntity(doc, (base, raw) => {
+    const vid = raw.videoUrl || '';
+    base.thumbnailUrl = vid ? buildThumbnailUrl(vid, 'video', raw.thumbnailUrl || '') : (raw.thumbnailUrl || '');
+    base.clientReelId = raw.clientReelId || '';
+  });
+}
 
 router.get('/', requireAuth, async (req, res, next) => {
   try {
@@ -50,7 +59,7 @@ router.get('/', requireAuth, async (req, res, next) => {
       await User.updateOne({ userId: req.userId }, { $set: { lastSeenVideoAt: new Date() } }).catch(() => {});
     }
 
-    return res.json({ videos: pageSlice.map((v) => serializeEntity(v)), page, limit, hasMore });
+    return res.json({ videos: pageSlice.map(serializeReel), page, limit, hasMore });
   } catch (err) {
     return next(err);
   }
@@ -77,32 +86,56 @@ router.post('/', requireAuth, requireEmailVerified, postRateLimiter, async (req,
       return res.status(400).json({ error: 'Video must be uploaded via Cloudinary (valid HTTPS URL required).' });
     }
 
-    const reelMode = ['normal', 'duet', 'stitch'].includes(req.body.reelMode) ? req.body.reelMode : 'normal';
+    const clientReelId = cleanString(req.body.clientReelId, 120, '');
+    if (clientReelId) {
+      const existing = await VideoReel.findOne({ authorId: req.userId, clientReelId }).lean();
+      if (existing) {
+        return res.status(200).json({ ok: true, video: serializeReel(existing), deduplicated: true });
+      }
+    }
 
-    const created = await VideoReel.create({
-      authorUid: req.user.firebaseUid || req.userId,
-      authorId: req.userId,
-      authorName: req.user.displayName,
-      authorPhotoUrl: req.user.photoUrl || req.user.photoURL || '',
-      authorCity: req.user.city || 'Global',
-      authorCountryCode: req.user.countryCode || 'US',
-      authorCountryFlag: req.user.countryFlag || '🇺🇸',
-      title,
-      caption: cleanString(req.body.caption, 5000, ''),
-      category: cleanString(req.body.category, 40, 'Trending'),
-      durationLabel: cleanString(req.body.durationLabel, 16, '0:30'),
-      accentTheme: cleanString(req.body.accentTheme, 40, 'purple_blue'),
-      videoUrl: videoUrl || null,
-      musicId: cleanString(req.body.musicId, 80, ''),
-      musicName: cleanString(req.body.musicName, 100, ''),
-      filterType: cleanString(req.body.filterType, 40, 'normal'),
-      reelMode,
-      sourceVideoId: cleanString(req.body.sourceVideoId, 64, ''),
-      sourceVideoUrl,
-      sourceAuthorName: cleanString(req.body.sourceAuthorName, 60, ''),
-      allowDownload: cleanBoolean(req.body.allowDownload, true),
-      visibility: 'public'
-    });
+    const reelMode = ['normal', 'duet', 'stitch'].includes(req.body.reelMode) ? req.body.reelMode : 'normal';
+    const thumbnailUrl = videoUrl
+      ? buildThumbnailUrl(videoUrl, 'video', sanitizeHttpsMediaUrl(req.body.thumbnailUrl || '', { allowDataImage: false, maxLen: 2000 }) || '')
+      : '';
+
+    let created;
+    try {
+      created = await VideoReel.create({
+        authorUid: req.user.firebaseUid || req.userId,
+        authorId: req.userId,
+        authorName: req.user.displayName,
+        authorPhotoUrl: req.user.photoUrl || req.user.photoURL || '',
+        authorCity: req.user.city || 'Global',
+        authorCountryCode: req.user.countryCode || 'US',
+        authorCountryFlag: req.user.countryFlag || '🇺🇸',
+        title,
+        caption: cleanString(req.body.caption, 5000, ''),
+        category: cleanString(req.body.category, 40, 'Trending'),
+        durationLabel: cleanString(req.body.durationLabel, 16, '0:30'),
+        accentTheme: cleanString(req.body.accentTheme, 40, 'purple_blue'),
+        videoUrl: videoUrl || null,
+        thumbnailUrl,
+        ...(clientReelId ? { clientReelId } : {}),
+        musicId: cleanString(req.body.musicId, 80, ''),
+        musicName: cleanString(req.body.musicName, 100, ''),
+        filterType: cleanString(req.body.filterType, 40, 'normal'),
+        reelMode,
+        sourceVideoId: cleanString(req.body.sourceVideoId, 64, ''),
+        sourceVideoUrl,
+        sourceAuthorName: cleanString(req.body.sourceAuthorName, 60, ''),
+        allowDownload: cleanBoolean(req.body.allowDownload, true),
+        visibility: 'public'
+      });
+    } catch (dupErr) {
+      if (dupErr && dupErr.code === 11000 && clientReelId) {
+        const existing = await VideoReel.findOne({ authorId: req.userId, clientReelId }).lean();
+        if (existing) {
+          return res.status(200).json({ ok: true, video: serializeReel(existing), deduplicated: true });
+        }
+      }
+      throw dupErr;
+    }
 
     emitBroadcast('feed:new_reel', {
       reelId: String(created._id),
@@ -118,7 +151,7 @@ router.post('/', requireAuth, requireEmailVerified, postRateLimiter, async (req,
       previewText: cleanString(req.body.caption, 120, '') || title
     }).catch(() => {});
 
-    return res.status(201).json({ ok: true });
+    return res.status(201).json({ ok: true, video: serializeReel(created.toObject()) });
   } catch (err) {
     return next(err);
   }
@@ -204,15 +237,35 @@ router.post('/:videoId/comments', requireAuth, commentRateLimiter, async (req, r
       return res.status(403).json({ error: 'Cannot comment on blocked user reel.' });
     }
 
-    const created = await Comment.create({
-      parentType: 'video',
-      parentId: videoId,
-      authorId: req.userId,
-      authorName: req.user.displayName,
-      text,
-      replyToCommentId: cleanString(req.body.replyToCommentId, 64, ''),
-      replyToAuthorName: cleanString(req.body.replyToAuthorName, 60, '')
-    });
+    const clientCommentId = cleanString(req.body.clientCommentId, 120, '');
+    if (clientCommentId) {
+      const existing = await Comment.findOne({ authorId: req.userId, clientCommentId }).lean();
+      if (existing) {
+        return res.status(200).json({ ok: true, comment: serializeEntity(existing), deduplicated: true });
+      }
+    }
+
+    let created;
+    try {
+      created = await Comment.create({
+        parentType: 'video',
+        parentId: videoId,
+        authorId: req.userId,
+        authorName: req.user.displayName,
+        text,
+        replyToCommentId: cleanString(req.body.replyToCommentId, 64, ''),
+        replyToAuthorName: cleanString(req.body.replyToAuthorName, 60, ''),
+        ...(clientCommentId ? { clientCommentId } : {})
+      });
+    } catch (dupErr) {
+      if (dupErr && dupErr.code === 11000 && clientCommentId) {
+        const existing = await Comment.findOne({ authorId: req.userId, clientCommentId }).lean();
+        if (existing) {
+          return res.status(200).json({ ok: true, comment: serializeEntity(existing), deduplicated: true });
+        }
+      }
+      throw dupErr;
+    }
     await VideoReel.updateOne({ _id: videoId }, { $inc: { commentsCount: 1 } });
 
     await notifyUser({

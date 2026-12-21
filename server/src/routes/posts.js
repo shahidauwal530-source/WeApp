@@ -12,6 +12,7 @@ const { requireAuth } = require('../middleware/auth');
 const { cleanString, rejectSuspiciousPayload } = require('../middleware/sanitize');
 const { detectBadLanguage, normalizePostPrivacy } = require('../utils/moderation');
 const { emitBroadcast } = require('../realtime/socketServer');
+const { buildThumbnailUrl } = require('../utils/mediaUrls');
 
 const router = express.Router();
 
@@ -20,6 +21,11 @@ function serializePost(doc) {
     base.content = raw.content || raw.text || '';
     base.mediaUrl = raw.mediaUrl || (Array.isArray(raw.images) && raw.images[0]) || '';
     base.mediaType = raw.mediaType || (base.mediaUrl ? 'image' : 'none');
+    base.thumbnailUrl =
+      base.mediaType === 'none'
+        ? ''
+        : buildThumbnailUrl(base.mediaUrl, base.mediaType, raw.thumbnailUrl || '');
+    base.clientPostId = raw.clientPostId || '';
     base.postPrivacy = normalizePostPrivacy(raw.privacy || raw.postPrivacy || 'Public');
     base.privacy = base.postPrivacy;
   });

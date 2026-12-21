@@ -261,7 +261,7 @@ interface WeAppApiService {
     ): VideosResponse
 
     @POST("api/videos")
-    suspend fun createVideo(@Body body: CreateVideoRequest): OkResponse
+    suspend fun createVideo(@Body body: CreateVideoRequest): CreateVideoResponse
 
     @POST("api/videos/{videoId}/like")
     suspend fun likeVideo(@Path("videoId") videoId: String): OkResponse

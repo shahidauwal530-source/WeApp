@@ -142,12 +142,17 @@ data class StatusItem(
     val authorPhotoUrl: String = "",
     val mediaType: String = "text", // image | video | text
     val mediaUrl: String = "",
+    val thumbnailUrl: String = "",
+    val clientStatusId: String = "",
     val text: String = "",
     val backgroundColor: String = "#7C3AED",
     val viewers: List<StatusViewer> = emptyList(),
     val viewsCount: Int = 0,
     val viewedByMe: Boolean = false,
     val expiresAtMillis: Long = 0L,
+    val localSyncState: String = "synced",
+    val uploadProgress: Float = 0f,
+    val localError: String = "",
     val createdAt: Long? = null,
     val updatedAt: Long? = null
 )
@@ -189,6 +194,8 @@ data class Post(
     val authorPlan: String = "FREE",
     val content: String = "",
     val mediaUrl: String = "",
+    val thumbnailUrl: String = "",
+    val clientPostId: String = "",
     val mediaType: String = "none",
     val category: String = "Social",
     val postPrivacy: String = "Public",
@@ -199,6 +206,9 @@ data class Post(
     val savedBy: List<String> = emptyList(),
     val isEdited: Boolean = false,
     val editedAt: Long? = null,
+    val localSyncState: String = "synced",
+    val uploadProgress: Float = 0f,
+    val localError: String = "",
     val createdAt: Long? = null,
     val updatedAt: Long? = null
 )
@@ -231,6 +241,8 @@ data class Comment(
     val reactions: List<ReactionItem> = emptyList(),
     val isEdited: Boolean = false,
     val editedAt: Long? = null,
+    val clientCommentId: String = "",
+    val localSyncState: String = "synced",
     val createdAt: Long? = null
 )
 
@@ -248,6 +260,8 @@ data class VideoReel(
     val category: String = "Trending",
     val durationLabel: String = "0:30",
     val videoUrl: String? = null,
+    val thumbnailUrl: String = "",
+    val clientReelId: String = "",
     val musicId: String = "",
     val musicName: String = "",
     val filterType: String = "normal",
@@ -264,6 +278,9 @@ data class VideoReel(
     val likesCount: Long = 0L,
     val commentsCount: Long = 0L,
     val sharesCount: Long = 0L,
+    val localSyncState: String = "synced",
+    val uploadProgress: Float = 0f,
+    val localError: String = "",
     val createdAt: Long? = null,
     val updatedAt: Long? = null
 )
@@ -343,6 +360,10 @@ data class ChatMessage(
     val forwardedFrom: String = "",
     val deliveredAt: Long? = null,
     val readAt: Long? = null,
+    val clientMessageId: String = "",
+    val localSyncState: String = "synced",
+    val uploadProgress: Float = 0f,
+    val localError: String = "",
     val createdAt: Long? = null
 )
 

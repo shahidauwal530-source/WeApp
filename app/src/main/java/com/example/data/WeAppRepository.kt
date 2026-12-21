@@ -1,5 +1,8 @@
 package com.example.data
 
+import android.content.Context
+import android.net.Uri
+import com.example.data.local.*
 import com.example.data.remote.*
 import com.example.security.FirebaseAuthSyncService
 import com.example.ui.UiState
@@ -22,13 +25,162 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import java.util.UUID
 
 class WeAppRepository(
     private val userId: String,
     initialUser: PrivateUser? = null,
-    private val onAuthTokenRotated: suspend (String) -> Unit = {}
+    private val onAuthTokenRotated: suspend (String) -> Unit = {},
+    private val appContext: Context? = null
 ) {
+    private val localCache: LocalCacheStore? = appContext?.let { LocalCacheStore(it.applicationContext) }
+    private val postPayloadAdapter by lazy { ApiClient.moshi.adapter(PostOutboxPayload::class.java) }
+    private val reelPayloadAdapter by lazy { ApiClient.moshi.adapter(ReelOutboxPayload::class.java) }
+    private val statusPayloadAdapter by lazy { ApiClient.moshi.adapter(StatusOutboxPayload::class.java) }
+    private val messagePayloadAdapter by lazy { ApiClient.moshi.adapter(MessageOutboxPayload::class.java) }
+    private val photoPayloadAdapter by lazy { ApiClient.moshi.adapter(PhotoUpdateOutboxPayload::class.java) }
+    @Volatile private var cacheHydrated = false
+
     private fun api(): WeAppApiService = ApiClient.service()
+
+    private fun isLocalUriString(value: String): Boolean {
+        val trimmed = value.trim()
+        return trimmed.startsWith("content://") || trimmed.startsWith("file://") || trimmed.startsWith("/")
+    }
+
+    private fun parseLocalUri(value: String): Uri {
+        val trimmed = value.trim()
+        return if (trimmed.startsWith("/")) Uri.fromFile(java.io.File(trimmed)) else Uri.parse(trimmed)
+    }
+
+    private fun mergeUnsyncedPosts(serverPosts: List<Post>): List<Post> {
+        val serverClientIds = serverPosts.mapNotNull { it.clientPostId.takeIf(String::isNotBlank) }.toSet()
+        val serverIds = serverPosts.map { it.id }.toSet()
+        val pendingLocal = _posts.value.filter { local ->
+            local.localSyncState != LocalSyncState.SYNCED &&
+                local.id !in serverIds &&
+                (local.clientPostId.isBlank() || local.clientPostId !in serverClientIds)
+        }
+        return pendingLocal + serverPosts
+    }
+
+    private fun mergeUnsyncedReels(serverReels: List<VideoReel>): List<VideoReel> {
+        val serverClientIds = serverReels.mapNotNull { it.clientReelId.takeIf(String::isNotBlank) }.toSet()
+        val serverIds = serverReels.map { it.id }.toSet()
+        val pendingLocal = _videos.value.filter { local ->
+            local.localSyncState != LocalSyncState.SYNCED &&
+                local.id !in serverIds &&
+                (local.clientReelId.isBlank() || local.clientReelId !in serverClientIds)
+        }
+        return pendingLocal + serverReels
+    }
+
+    private fun mergeUnsyncedStatuses(serverStatuses: List<StatusItem>): List<StatusItem> {
+        val serverClientIds = serverStatuses.mapNotNull { it.clientStatusId.takeIf(String::isNotBlank) }.toSet()
+        val serverIds = serverStatuses.map { it.id }.toSet()
+        val pendingLocal = _statuses.value.filter { local ->
+            local.localSyncState != LocalSyncState.SYNCED &&
+                local.id !in serverIds &&
+                (local.clientStatusId.isBlank() || local.clientStatusId !in serverClientIds)
+        }
+        return pendingLocal + serverStatuses
+    }
+
+    private fun mergeUnsyncedMessages(chatId: String, serverMessages: List<ChatMessage>): List<ChatMessage> {
+        val serverClientIds = serverMessages.mapNotNull { it.clientMessageId.takeIf(String::isNotBlank) }.toSet()
+        val serverIds = serverMessages.map { it.id }.toSet()
+        val currentForChat = if (_activeChatMessagesChatId.value == chatId) _activeChatMessages.value else emptyList()
+        val pendingLocal = currentForChat.filter { local ->
+            local.localSyncState != LocalSyncState.SYNCED &&
+                local.id !in serverIds &&
+                (local.clientMessageId.isBlank() || local.clientMessageId !in serverClientIds)
+        }
+        return (serverMessages + pendingLocal).sortedBy { it.createdAt ?: 0L }
+    }
+
+    suspend fun hydrateCacheIfNeeded() {
+        if (cacheHydrated) return
+        val cache = localCache ?: return
+        cacheHydrated = true
+        runCatching {
+            val cachedPosts = cache.loadPosts()
+            if (cachedPosts.isNotEmpty() && _posts.value.isEmpty()) {
+                _posts.value = cachedPosts
+            }
+            val cachedReels = cache.loadReels()
+            if (cachedReels.isNotEmpty() && _videos.value.isEmpty()) {
+                _videos.value = cachedReels
+            }
+            val cachedStatuses = cache.loadStatuses()
+            if (cachedStatuses.isNotEmpty() && _statuses.value.isEmpty()) {
+                _statuses.value = cachedStatuses
+            }
+            val cachedThreads = cache.loadChatThreads()
+            if (cachedThreads.isNotEmpty() && _chats.value.isEmpty()) {
+                _chats.value = cachedThreads
+            }
+        }
+    }
+
+    suspend fun retryOutboxItem(clientId: String): Result<Unit> {
+        val cache = localCache ?: return Result.failure(IllegalStateException("Local storage unavailable"))
+        val ctx = appContext ?: return Result.failure(IllegalStateException("Context unavailable"))
+        return runCatching {
+            val existing = cache.outboxDao.findByClientId(clientId)
+                ?: throw IllegalStateException("Item is no longer in queue")
+            cache.outboxDao.updateState(clientId, OutboxStatus.QUEUED, 0.05f, 0, "")
+            when (existing.actionType) {
+                OutboxActionType.CREATE_POST -> {
+                    cache.updatePostSync(clientId, LocalSyncState.POSTING, 0.05f, "")
+                    _posts.value = _posts.value.map {
+                        if (it.id == clientId || it.clientPostId == clientId) {
+                            it.copy(localSyncState = LocalSyncState.POSTING, uploadProgress = 0.05f, localError = "")
+                        } else it
+                    }
+                }
+                OutboxActionType.CREATE_REEL -> {
+                    cache.updateReelSync(clientId, LocalSyncState.POSTING, 0.05f, "")
+                    _videos.value = _videos.value.map {
+                        if (it.id == clientId || it.clientReelId == clientId) {
+                            it.copy(localSyncState = LocalSyncState.POSTING, uploadProgress = 0.05f, localError = "")
+                        } else it
+                    }
+                }
+                OutboxActionType.SEND_MESSAGE -> {
+                    cache.updateMessageSync(clientId, LocalSyncState.SENDING, 0.05f, "")
+                    _activeChatMessages.value = _activeChatMessages.value.map {
+                        if (it.id == clientId || it.clientMessageId == clientId) {
+                            it.copy(localSyncState = LocalSyncState.SENDING, uploadProgress = 0.05f, localError = "")
+                        } else it
+                    }
+                }
+            }
+            OutboxSyncWorker.enqueue(ctx, replace = true)
+        }
+    }
+
+    suspend fun deleteOutboxItem(clientId: String): Result<Unit> {
+        val cache = localCache ?: return Result.failure(IllegalStateException("Local storage unavailable"))
+        return runCatching {
+            val existing = cache.outboxDao.findByClientId(clientId)
+            if (existing != null) {
+                OutboxMediaStore.deleteLocalFiles(existing.localMediaPath, existing.localThumbPath)
+                cache.outboxDao.deleteByClientId(clientId)
+            }
+            cache.deletePost(clientId)
+            cache.deleteReel(clientId)
+            cache.deleteStatus(clientId)
+            cache.deleteMessage(clientId)
+            _posts.value = _posts.value.filterNot { it.id == clientId || it.clientPostId == clientId }
+            _videos.value = _videos.value.filterNot { it.id == clientId || it.clientReelId == clientId }
+            _statuses.value = _statuses.value.filterNot { it.id == clientId || it.clientStatusId == clientId }
+            _activeChatMessages.value = _activeChatMessages.value.filterNot { it.id == clientId || it.clientMessageId == clientId }
+        }
+    }
+
+    suspend fun clearLocalCacheOnSignOut() {
+        localCache?.clearAllOnSignOut()
+    }
 
     private val _privateUser = MutableStateFlow(initialUser)
     private val _publicUsers = MutableStateFlow<List<PublicUser>>(emptyList())
@@ -186,14 +338,15 @@ class WeAppRepository(
     }
 
     suspend fun ensureHomeLoaded(): Result<Unit> {
+        hydrateCacheIfNeeded()
         if (homeLoadedOnce || _homeLoadStatus.value == TabLoadStatus.LOADING) {
             return Result.success(Unit)
         }
-        return fetchHomePageOne(isRefresh = false, markSeen = true)
+        return fetchHomePageOne(isRefresh = _posts.value.isNotEmpty(), markSeen = true)
     }
 
     suspend fun refreshHome(markSeen: Boolean = true): Result<Unit> {
-        return fetchHomePageOne(isRefresh = homeLoadedOnce, markSeen = markSeen)
+        return fetchHomePageOne(isRefresh = homeLoadedOnce || _posts.value.isNotEmpty(), markSeen = markSeen)
     }
 
     private suspend fun fetchHomePageOne(isRefresh: Boolean, markSeen: Boolean): Result<Unit> {
@@ -208,11 +361,18 @@ class WeAppRepository(
                 coroutineScope {
                     launch { ensureFeedPrefsLoaded() }
                     launch { runCatching { _stories.value = api().getStories().stories } }
-                    launch { runCatching { _statuses.value = api().getStatusFeed().statuses } }
+                    launch {
+                        runCatching {
+                            val freshStatuses = api().getStatusFeed().statuses
+                            _statuses.value = mergeUnsyncedStatuses(freshStatuses)
+                            localCache?.saveServerStatuses(freshStatuses)
+                        }
+                    }
                     api().getPosts(page = 1, limit = FEED_PAGE_SIZE, markSeen = markSeen)
                 }
             }
-            _posts.value = res.posts
+            _posts.value = mergeUnsyncedPosts(res.posts)
+            localCache?.saveServerPosts(res.posts, replaceSynced = true)
             currentFeedPage = 1
             _hasMorePosts.value = res.hasMore
             homeLoadedOnce = true
@@ -255,8 +415,9 @@ class WeAppRepository(
                 api().getPosts(page = nextPage, limit = FEED_PAGE_SIZE)
             }
             val existingIds = _posts.value.map { it.id }.toSet()
-            val merged = _posts.value + res.posts.filter { it.id !in existingIds }
-            _posts.value = merged
+            val newPosts = res.posts.filter { it.id !in existingIds }
+            _posts.value = _posts.value + newPosts
+            localCache?.saveServerPosts(res.posts, replaceSynced = false)
             if (res.posts.isNotEmpty()) {
                 currentFeedPage = nextPage
             }
@@ -275,14 +436,15 @@ class WeAppRepository(
     }
 
     suspend fun ensureVideosLoaded(): Result<Unit> {
+        hydrateCacheIfNeeded()
         if (videosLoadedOnce || _videoLoadStatus.value == TabLoadStatus.LOADING) {
             return Result.success(Unit)
         }
-        return fetchVideosPageOne(isRefresh = false, markSeen = true)
+        return fetchVideosPageOne(isRefresh = _videos.value.isNotEmpty(), markSeen = true)
     }
 
     suspend fun refreshVideos(markSeen: Boolean = true): Result<Unit> {
-        return fetchVideosPageOne(isRefresh = videosLoadedOnce, markSeen = markSeen)
+        return fetchVideosPageOne(isRefresh = videosLoadedOnce || _videos.value.isNotEmpty(), markSeen = markSeen)
     }
 
     private suspend fun fetchVideosPageOne(isRefresh: Boolean, markSeen: Boolean): Result<Unit> {
@@ -299,7 +461,8 @@ class WeAppRepository(
                     api().getVideos(page = 1, limit = FEED_PAGE_SIZE, markSeen = markSeen)
                 }
             }
-            _videos.value = res.videos
+            _videos.value = mergeUnsyncedReels(res.videos)
+            localCache?.saveServerReels(res.videos, replaceSynced = true)
             currentVideoPage = 1
             _hasMoreVideos.value = res.hasMore
             videosLoadedOnce = true
@@ -344,6 +507,7 @@ class WeAppRepository(
             val existingIds = _videos.value.map { it.id }.toSet()
             val merged = _videos.value + res.videos.filter { it.id !in existingIds }
             _videos.value = merged
+            localCache?.saveServerReels(res.videos, replaceSynced = false)
             if (res.videos.isNotEmpty()) {
                 currentVideoPage = nextPage
             }
@@ -414,12 +578,20 @@ class WeAppRepository(
     @OptIn(ExperimentalCoroutinesApi::class)
     fun observePrivateUser(requestedUserId: String): Flow<PrivateUser?> = flow {
         check(userId == requestedUserId) { "Refusing cross-user private profile read." }
+        hydrateCacheIfNeeded()
+        appContext?.let { OutboxSyncWorker.enqueue(it) }
         val needsInitialLoad = _privateUser.value == null
         if (needsInitialLoad) {
             val firstResult = refreshAll()
             firstResult.exceptionOrNull()?.let { throw it }
         }
         coroutineScope {
+            val outboxJob = launch {
+                OutboxEventBus.events.collect { ev ->
+                    handleOutboxEvent(ev)
+                }
+            }
+
             val pushSyncJob = launch {
                 PushSyncBus.events.collect {
                     val mode = EfficiencyPolicy.backgroundSyncMode(
@@ -442,6 +614,7 @@ class WeAppRepository(
 
             val socketReconnectJob = launch {
                 WeAppSocketManager.reconnectEvents.collect {
+                    appContext?.let { OutboxSyncWorker.enqueue(it) }
                     retryPendingReads()
                     runCatching {
                         val chatsRes = api().getChats()
@@ -493,10 +666,114 @@ class WeAppRepository(
             try {
                 _privateUser.collect { emit(it) }
             } finally {
+                outboxJob.cancel()
                 pushSyncJob.cancel()
                 socketActionJob.cancel()
                 socketReconnectJob.cancel()
                 adaptiveSyncJob.cancel()
+            }
+        }
+    }
+
+    private fun handleOutboxEvent(ev: OutboxSyncEvent) {
+        when (ev) {
+            is OutboxSyncEvent.Progress -> {
+                when (ev.actionType) {
+                    OutboxActionType.CREATE_POST -> {
+                        _posts.value = _posts.value.map { p ->
+                            if (p.id == ev.clientId || p.clientPostId == ev.clientId) {
+                                p.copy(localSyncState = LocalSyncState.POSTING, uploadProgress = ev.progress, localError = "")
+                            } else p
+                        }
+                    }
+                    OutboxActionType.CREATE_REEL -> {
+                        _videos.value = _videos.value.map { v ->
+                            if (v.id == ev.clientId || v.clientReelId == ev.clientId) {
+                                v.copy(localSyncState = LocalSyncState.POSTING, uploadProgress = ev.progress, localError = "")
+                            } else v
+                        }
+                    }
+                    OutboxActionType.SEND_MESSAGE -> {
+                        if (_activeChatMessagesChatId.value == ev.chatId) {
+                            _activeChatMessages.value = _activeChatMessages.value.map { m ->
+                                if (m.id == ev.clientId || m.clientMessageId == ev.clientId) {
+                                    m.copy(localSyncState = LocalSyncState.SENDING, uploadProgress = ev.progress, localError = "")
+                                } else m
+                            }
+                        }
+                    }
+                }
+            }
+            is OutboxSyncEvent.PostSynced -> {
+                val synced = ev.post.copy(localSyncState = LocalSyncState.SYNCED, uploadProgress = 0f, localError = "")
+                val replaced = _posts.value.map { p ->
+                    if (p.id == ev.clientPostId || p.clientPostId == ev.clientPostId) synced else p
+                }
+                _posts.value = if (replaced.any { it.id == synced.id }) replaced else listOf(synced) + replaced
+            }
+            is OutboxSyncEvent.ReelSynced -> {
+                val synced = ev.reel.copy(localSyncState = LocalSyncState.SYNCED, uploadProgress = 0f, localError = "")
+                val replaced = _videos.value.map { v ->
+                    if (v.id == ev.clientReelId || v.clientReelId == ev.clientReelId) synced else v
+                }
+                _videos.value = if (replaced.any { it.id == synced.id }) replaced else listOf(synced) + replaced
+            }
+            is OutboxSyncEvent.StatusSynced -> {
+                val synced = ev.status.copy(localSyncState = LocalSyncState.SYNCED, uploadProgress = 0f, localError = "")
+                val replaced = _statuses.value.map { s ->
+                    if (s.id == ev.clientStatusId || s.clientStatusId == ev.clientStatusId) synced else s
+                }
+                _statuses.value = if (replaced.any { it.id == synced.id }) replaced else listOf(synced) + replaced
+            }
+            is OutboxSyncEvent.MessageSynced -> {
+                val synced = ev.message.copy(localSyncState = LocalSyncState.SYNCED, uploadProgress = 0f, localError = "")
+                if (_activeChatMessagesChatId.value == ev.chatId) {
+                    val existing = _activeChatMessages.value.filterNot {
+                        it.id == ev.clientMessageId || it.clientMessageId == ev.clientMessageId || it.id == synced.id
+                    }
+                    _activeChatMessages.value = (existing + synced).sortedBy { it.createdAt ?: 0L }
+                }
+                _chats.value = _chats.value.map { t ->
+                    if (t.id == ev.chatId) {
+                        t.copy(
+                            lastMessage = synced.text,
+                            lastSenderId = synced.senderId,
+                            lastMessageAt = synced.createdAt ?: System.currentTimeMillis()
+                        )
+                    } else t
+                }.sortedByDescending { it.lastMessageAt ?: it.updatedAt ?: 0L }
+            }
+            is OutboxSyncEvent.PhotoSynced -> {
+                _privateUser.value = _privateUser.value?.let { me ->
+                    if (ev.isCover) me.copy(coverPhotoUrl = ev.url) else me.copy(photoUrl = ev.url)
+                }
+            }
+            is OutboxSyncEvent.Failed -> {
+                when (ev.actionType) {
+                    OutboxActionType.CREATE_POST -> {
+                        _posts.value = _posts.value.map { p ->
+                            if (p.id == ev.clientId || p.clientPostId == ev.clientId) {
+                                p.copy(localSyncState = LocalSyncState.FAILED, uploadProgress = 0f, localError = ev.error)
+                            } else p
+                        }
+                    }
+                    OutboxActionType.CREATE_REEL -> {
+                        _videos.value = _videos.value.map { v ->
+                            if (v.id == ev.clientId || v.clientReelId == ev.clientId) {
+                                v.copy(localSyncState = LocalSyncState.FAILED, uploadProgress = 0f, localError = ev.error)
+                            } else v
+                        }
+                    }
+                    OutboxActionType.SEND_MESSAGE -> {
+                        if (_activeChatMessagesChatId.value == ev.chatId) {
+                            _activeChatMessages.value = _activeChatMessages.value.map { m ->
+                                if (m.id == ev.clientId || m.clientMessageId == ev.clientId) {
+                                    m.copy(localSyncState = LocalSyncState.FAILED, uploadProgress = 0f, localError = ev.error)
+                                } else m
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -794,6 +1071,11 @@ class WeAppRepository(
             if (openChatId != null && t.id == openChatId) t.copy(unreadCount = 0) else t
         }.sortedByDescending { it.lastMessageAt ?: it.updatedAt ?: 0L }
         _chats.value = sorted
+        localCache?.let { cache ->
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                runCatching { cache.saveChatThreads(sorted) }
+            }
+        }
         val openUnreadSubtraction = if (openChatId != null) {
             chats.firstOrNull { it.id == openChatId && !it.isArchived }?.unreadCount ?: 0
         } else 0
@@ -839,7 +1121,7 @@ class WeAppRepository(
         _homeErrorMessage
     ) { posts, status, err ->
         when {
-            homeLoadedOnce || status == TabLoadStatus.LOADED -> UiState.Success(posts)
+            posts.isNotEmpty() || homeLoadedOnce || status == TabLoadStatus.LOADED -> UiState.Success(posts)
             status == TabLoadStatus.ERROR -> UiState.Error(err ?: "Unable to load posts")
             else -> UiState.Loading
         }
@@ -851,7 +1133,7 @@ class WeAppRepository(
         _videoErrorMessage
     ) { videos, status, err ->
         when {
-            videosLoadedOnce || status == TabLoadStatus.LOADED -> UiState.Success(videos)
+            videos.isNotEmpty() || videosLoadedOnce || status == TabLoadStatus.LOADED -> UiState.Success(videos)
             status == TabLoadStatus.ERROR -> UiState.Error(err ?: "Unable to load reels")
             else -> UiState.Loading
         }
@@ -950,7 +1232,9 @@ class WeAppRepository(
     fun observeChatMessages(chatId: String, requestedUserId: String): Flow<List<ChatMessage>> = flow {
         if (_activeChatMessagesChatId.value != chatId) {
             _activeChatMessagesChatId.value = chatId
-            _activeChatMessages.value = emptyList()
+            // Show cached messages from Room instantly instead of blank/spinner
+            val cached = localCache?.loadChatMessages(chatId).orEmpty()
+            _activeChatMessages.value = cached
         }
         coroutineScope {
             val fetcher = launch {
@@ -958,7 +1242,8 @@ class WeAppRepository(
                     runCatching { api().getChatMessages(chatId).messages }
                         .onSuccess { fetched ->
                             if (_activeChatMessagesChatId.value == chatId) {
-                                _activeChatMessages.value = fetched
+                                _activeChatMessages.value = mergeUnsyncedMessages(chatId, fetched)
+                                localCache?.saveServerChatMessages(chatId, fetched)
                             }
                         }
                 }
@@ -1516,25 +1801,121 @@ class WeAppRepository(
 
     // --- WhatsApp-style 24h Status, Legacy Stories & Posts ---
 
+    suspend fun updateProfileOrCoverPhotoInstant(imageUri: Uri, isCover: Boolean): Result<Unit> {
+        val ctx = appContext ?: return Result.failure(IllegalStateException("Context unavailable"))
+        val cache = localCache ?: return Result.failure(IllegalStateException("Local storage unavailable"))
+        val clientId = UUID.randomUUID().toString()
+        val prepared = OutboxMediaStore.prepareImageForOutbox(ctx, imageUri, clientId)
+            ?: return Result.failure(IllegalStateException("Unable to read selected photo."))
+        val localUriStr = Uri.fromFile(java.io.File(prepared.localMediaPath)).toString()
+        _privateUser.value = _privateUser.value?.let { me ->
+            if (isCover) me.copy(coverPhotoUrl = localUriStr) else me.copy(photoUrl = localUriStr)
+        }
+        val payload = PhotoUpdateOutboxPayload(clientId = clientId, isCover = isCover)
+        cache.outboxDao.upsert(
+            OutboxActionEntity(
+                clientId = clientId,
+                actionType = if (isCover) OutboxActionType.UPDATE_COVER_PHOTO else OutboxActionType.UPDATE_PROFILE_PHOTO,
+                payloadJson = photoPayloadAdapter.toJson(payload),
+                localMediaPath = prepared.localMediaPath,
+                localThumbPath = prepared.localThumbPath,
+                mediaType = "image",
+                status = OutboxStatus.QUEUED,
+                progress = 0.05f
+            )
+        )
+        OutboxSyncWorker.enqueue(ctx)
+        return Result.success(Unit)
+    }
+
     suspend fun createStatus(
         mediaType: String,
         mediaUrl: String = "",
         text: String = "",
         backgroundColor: String = "#7C3AED"
-    ): Result<Unit> = runApiMutation {
+    ): Result<Unit> {
         val safeType = if (mediaType in listOf("image", "video", "text")) mediaType else "text"
-        val created = api().createStatus(
-            CreateStatusRequest(
+        val cleanText = text.trim().take(500)
+        val trimmedMedia = mediaUrl.trim()
+        val ctx = appContext
+        val cache = localCache
+        if (ctx != null && cache != null) {
+            val clientStatusId = UUID.randomUUID().toString()
+            var localMediaPath = ""
+            var localThumbPath = ""
+            var remoteMediaUrl = ""
+            if (safeType != "text" && trimmedMedia.isNotBlank()) {
+                if (isLocalUriString(trimmedMedia)) {
+                    val prepared = if (safeType == "video") {
+                        OutboxMediaStore.prepareVideoForOutbox(ctx, parseLocalUri(trimmedMedia), clientStatusId)
+                    } else {
+                        OutboxMediaStore.prepareImageForOutbox(ctx, parseLocalUri(trimmedMedia), clientStatusId)
+                    } ?: return Result.failure(IllegalStateException("Unable to read status media."))
+                    localMediaPath = prepared.localMediaPath
+                    localThumbPath = prepared.localThumbPath
+                } else {
+                    remoteMediaUrl = trimmedMedia
+                }
+            }
+            val now = System.currentTimeMillis()
+            val me = _privateUser.value
+            val optimisticMedia = if (localMediaPath.isNotBlank()) Uri.fromFile(java.io.File(localMediaPath)).toString() else remoteMediaUrl
+            val optimisticThumb = if (localThumbPath.isNotBlank()) Uri.fromFile(java.io.File(localThumbPath)).toString() else optimisticMedia
+            val optimistic = StatusItem(
+                id = clientStatusId,
+                authorId = userId,
+                authorName = me?.displayName?.ifBlank { me.username }.orEmpty().ifBlank { "Me" },
+                authorPhotoUrl = me?.photoUrl.orEmpty(),
                 mediaType = safeType,
-                mediaUrl = mediaUrl.trim(),
-                text = text.trim().take(500),
-                backgroundColor = backgroundColor
+                mediaUrl = optimisticMedia,
+                thumbnailUrl = optimisticThumb,
+                clientStatusId = clientStatusId,
+                text = cleanText,
+                backgroundColor = backgroundColor,
+                expiresAtMillis = now + 24 * 60 * 60 * 1000L,
+                localSyncState = LocalSyncState.POSTING,
+                uploadProgress = if (localMediaPath.isNotBlank()) 0.08f else 0.5f,
+                createdAt = now
             )
-        ).status
-        if (created != null) {
-            _statuses.value = listOf(created) + _statuses.value.filterNot { it.id == created.id }
+            _statuses.value = listOf(optimistic) + _statuses.value.filterNot { it.id == clientStatusId }
+            cache.upsertLocalStatus(optimistic, LocalSyncState.POSTING, optimistic.uploadProgress, localMediaPath, localThumbPath)
+            val payload = StatusOutboxPayload(
+                clientStatusId = clientStatusId,
+                mediaType = safeType,
+                text = cleanText,
+                backgroundColor = backgroundColor,
+                remoteMediaUrl = remoteMediaUrl
+            )
+            cache.outboxDao.upsert(
+                OutboxActionEntity(
+                    clientId = clientStatusId,
+                    actionType = OutboxActionType.CREATE_STATUS,
+                    payloadJson = statusPayloadAdapter.toJson(payload),
+                    localMediaPath = localMediaPath,
+                    localThumbPath = localThumbPath,
+                    mediaType = safeType,
+                    status = OutboxStatus.QUEUED,
+                    progress = optimistic.uploadProgress,
+                    createdAt = now
+                )
+            )
+            OutboxSyncWorker.enqueue(ctx)
+            return Result.success(Unit)
         }
-        runCatching { _statuses.value = api().getStatusFeed().statuses }
+        return runApiMutation {
+            val created = api().createStatus(
+                CreateStatusRequest(
+                    mediaType = safeType,
+                    mediaUrl = trimmedMedia,
+                    text = cleanText,
+                    backgroundColor = backgroundColor
+                )
+            ).status
+            if (created != null) {
+                _statuses.value = listOf(created) + _statuses.value.filterNot { it.id == created.id }
+            }
+            runCatching { _statuses.value = api().getStatusFeed().statuses }
+        }
     }
 
     suspend fun markStatusViewed(statusId: String): Result<Unit> = runApiMutation {
@@ -1570,46 +1951,128 @@ class WeAppRepository(
         mediaUrl: String = "",
         mediaType: String = "none",
         privacy: String = "Public"
-    ): Result<Unit> = runApiMutation {
+    ): Result<Unit> {
         val cleanContent = content.trim().take(5000)
         val cleanCat = category.trim().ifBlank { "Social" }.take(40)
         val cleanMediaUrl = mediaUrl.trim()
         val safeMediaType = if (cleanMediaUrl.isNotEmpty() && mediaType in listOf("image", "video")) mediaType else "none"
         val safePrivacy = if (privacy in listOf("Public", "Friends Only", "Only Me")) privacy else "Public"
-        require(cleanContent.isNotEmpty() || cleanMediaUrl.isNotEmpty()) { "Post content or media cannot be empty" }
-        api().createPost(
-            CreatePostRequest(
+        if (cleanContent.isEmpty() && cleanMediaUrl.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Post content or media cannot be empty"))
+        }
+
+        val ctx = appContext
+        val cache = localCache
+        if (ctx != null && cache != null) {
+            val clientPostId = UUID.randomUUID().toString()
+            var localMediaPath = ""
+            var localThumbPath = ""
+            var remoteMediaUrl = ""
+            if (safeMediaType != "none" && cleanMediaUrl.isNotEmpty()) {
+                if (isLocalUriString(cleanMediaUrl)) {
+                    val prepared = if (safeMediaType == "video") {
+                        OutboxMediaStore.prepareVideoForOutbox(ctx, parseLocalUri(cleanMediaUrl), clientPostId)
+                    } else {
+                        OutboxMediaStore.prepareImageForOutbox(ctx, parseLocalUri(cleanMediaUrl), clientPostId)
+                    } ?: return Result.failure(IllegalStateException("Unable to prepare selected media."))
+                    localMediaPath = prepared.localMediaPath
+                    localThumbPath = prepared.localThumbPath
+                } else {
+                    remoteMediaUrl = cleanMediaUrl
+                }
+            }
+            val now = System.currentTimeMillis()
+            val me = _privateUser.value
+            val optimisticMedia = if (localMediaPath.isNotBlank()) Uri.fromFile(java.io.File(localMediaPath)).toString() else remoteMediaUrl
+            val optimisticThumb = if (localThumbPath.isNotBlank()) Uri.fromFile(java.io.File(localThumbPath)).toString() else optimisticMedia
+            val optimistic = Post(
+                id = clientPostId,
+                authorId = userId,
+                authorName = me?.displayName?.ifBlank { me.username }.orEmpty().ifBlank { "Me" },
+                authorCity = me?.city.orEmpty(),
+                authorCountryCode = me?.countryCode.orEmpty().ifBlank { "US" },
+                authorCountryFlag = me?.countryFlag.orEmpty().ifBlank { "🇺🇸" },
+                authorPlan = me?.plan.orEmpty().ifBlank { "FREE" },
+                content = cleanContent,
+                mediaUrl = optimisticMedia,
+                thumbnailUrl = optimisticThumb,
+                clientPostId = clientPostId,
+                mediaType = safeMediaType,
+                category = cleanCat,
+                postPrivacy = safePrivacy,
+                localSyncState = LocalSyncState.POSTING,
+                uploadProgress = if (localMediaPath.isNotBlank()) 0.08f else 0.5f,
+                createdAt = now
+            )
+            _posts.value = listOf(optimistic) + _posts.value.filterNot { it.id == clientPostId }
+            cache.upsertLocalPost(optimistic, LocalSyncState.POSTING, optimistic.uploadProgress, localMediaPath, localThumbPath)
+            val payload = PostOutboxPayload(
+                clientPostId = clientPostId,
                 content = cleanContent,
                 category = cleanCat,
-                mediaUrl = if (safeMediaType == "none") "" else cleanMediaUrl,
                 mediaType = safeMediaType,
-                privacy = safePrivacy
+                privacy = safePrivacy,
+                remoteMediaUrl = remoteMediaUrl
             )
-        ).post?.let { created ->
-            _posts.value = listOf(created) + _posts.value.filterNot { it.id == created.id }
+            cache.outboxDao.upsert(
+                OutboxActionEntity(
+                    clientId = clientPostId,
+                    actionType = OutboxActionType.CREATE_POST,
+                    payloadJson = postPayloadAdapter.toJson(payload),
+                    localMediaPath = localMediaPath,
+                    localThumbPath = localThumbPath,
+                    mediaType = safeMediaType,
+                    status = OutboxStatus.QUEUED,
+                    progress = optimistic.uploadProgress,
+                    createdAt = now
+                )
+            )
+            OutboxSyncWorker.enqueue(ctx)
+            return Result.success(Unit)
         }
-        safeRefreshFeed()
-        runCatching { _walletTransactions.value = api().getWalletTransactions().transactions }
+
+        return runApiMutation {
+            api().createPost(
+                CreatePostRequest(
+                    content = cleanContent,
+                    category = cleanCat,
+                    mediaUrl = if (safeMediaType == "none") "" else cleanMediaUrl,
+                    mediaType = safeMediaType,
+                    privacy = safePrivacy
+                )
+            ).post?.let { created ->
+                _posts.value = listOf(created) + _posts.value.filterNot { it.id == created.id }
+            }
+            safeRefreshFeed()
+            runCatching { _walletTransactions.value = api().getWalletTransactions().transactions }
+        }
     }
 
-    suspend fun toggleLikePost(postId: String, currentlyLiked: Boolean): Result<Unit> = runApiMutation {
-        val res = if (currentlyLiked) api().unlikePost(postId) else api().likePost(postId)
-        _likedPostIds.value = if (res.liked) {
-            _likedPostIds.value + postId
-        } else {
-            _likedPostIds.value - postId
+    suspend fun toggleLikePost(postId: String, currentlyLiked: Boolean): Result<Unit> {
+        val prevLiked = _likedPostIds.value
+        val prevPosts = _posts.value
+        val prevSaved = _savedPosts.value
+        val nextLiked = !currentlyLiked
+        val delta = if (nextLiked) 1L else -1L
+        _likedPostIds.value = if (nextLiked) prevLiked + postId else prevLiked - postId
+        _posts.value = prevPosts.map { post ->
+            if (post.id == postId) post.copy(likesCount = (post.likesCount + delta).coerceAtLeast(0L)) else post
         }
-        _posts.value = _posts.value.map { post ->
-            if (post.id == postId) {
-                val delta = if (res.liked && !currentlyLiked) 1L else if (!res.liked && currentlyLiked) -1L else 0L
-                post.copy(likesCount = (post.likesCount + delta).coerceAtLeast(0L))
-            } else post
+        _savedPosts.value = prevSaved.map { post ->
+            if (post.id == postId) post.copy(likesCount = (post.likesCount + delta).coerceAtLeast(0L)) else post
         }
-        _savedPosts.value = _savedPosts.value.map { post ->
-            if (post.id == postId) {
-                val delta = if (res.liked && !currentlyLiked) 1L else if (!res.liked && currentlyLiked) -1L else 0L
-                post.copy(likesCount = (post.likesCount + delta).coerceAtLeast(0L))
-            } else post
+        return try {
+            val res = if (currentlyLiked) api().unlikePost(postId) else api().likePost(postId)
+            _likedPostIds.value = if (res.liked) _likedPostIds.value + postId else _likedPostIds.value - postId
+            _isServerReachable.value = true
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _likedPostIds.value = prevLiked
+            _posts.value = prevPosts
+            _savedPosts.value = prevSaved
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
         }
     }
 
@@ -1705,32 +2168,72 @@ class WeAppRepository(
         text: String,
         replyToCommentId: String = "",
         replyToAuthorName: String = ""
-    ): Result<Unit> = runApiMutation {
+    ): Result<Unit> {
         val cleanText = text.trim().take(1000)
-        require(cleanText.isNotEmpty()) { "Comment cannot be empty" }
-        val res = api().addPostComment(
-            postId,
-            CreateCommentRequest(
-                text = cleanText,
-                replyToCommentId = replyToCommentId.trim().take(64),
-                replyToAuthorName = replyToAuthorName.trim().take(60)
-            )
+        if (cleanText.isEmpty()) return Result.failure(IllegalArgumentException("Comment cannot be empty"))
+        val clientCommentId = UUID.randomUUID().toString()
+        val me = _privateUser.value
+        val optimistic = Comment(
+            id = clientCommentId,
+            parentType = "post",
+            parentId = postId,
+            authorId = userId,
+            authorName = me?.displayName?.ifBlank { me.username }.orEmpty().ifBlank { "Me" },
+            text = cleanText,
+            replyToCommentId = replyToCommentId.trim().take(64),
+            replyToAuthorName = replyToAuthorName.trim().take(60),
+            clientCommentId = clientCommentId,
+            localSyncState = LocalSyncState.SENDING,
+            createdAt = System.currentTimeMillis()
         )
-        res.comment?.let { created ->
-            _postComments.value = _postComments.value + created
-        }
+        _postComments.value = _postComments.value + optimistic
         _posts.value = _posts.value.map { if (it.id == postId) it.copy(commentsCount = it.commentsCount + 1L) else it }
-        detailRefreshSignal.tryEmit(Unit)
+        return try {
+            val res = api().addPostComment(
+                postId,
+                CreateCommentRequest(
+                    text = cleanText,
+                    replyToCommentId = replyToCommentId.trim().take(64),
+                    replyToAuthorName = replyToAuthorName.trim().take(60),
+                    clientCommentId = clientCommentId
+                )
+            )
+            res.comment?.let { created ->
+                val synced = created.copy(localSyncState = LocalSyncState.SYNCED)
+                _postComments.value = _postComments.value.map {
+                    if (it.id == clientCommentId || it.clientCommentId == clientCommentId) synced else it
+                }
+            }
+            detailRefreshSignal.tryEmit(Unit)
+            _isServerReachable.value = true
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _postComments.value = _postComments.value.filterNot { it.id == clientCommentId }
+            _posts.value = _posts.value.map {
+                if (it.id == postId) it.copy(commentsCount = (it.commentsCount - 1L).coerceAtLeast(0L)) else it
+            }
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
+        }
     }
 
-    suspend fun toggleLikeComment(commentId: String, currentlyLiked: Boolean): Result<Unit> = runApiMutation {
-        val res = if (currentlyLiked) api().unlikeComment(commentId) else api().likeComment(commentId)
-        _likedCommentIds.value = if (res.liked) {
-            _likedCommentIds.value + commentId
-        } else {
-            _likedCommentIds.value - commentId
+    suspend fun toggleLikeComment(commentId: String, currentlyLiked: Boolean): Result<Unit> {
+        val prevLiked = _likedCommentIds.value
+        val nextLiked = !currentlyLiked
+        _likedCommentIds.value = if (nextLiked) prevLiked + commentId else prevLiked - commentId
+        return try {
+            val res = if (currentlyLiked) api().unlikeComment(commentId) else api().likeComment(commentId)
+            _likedCommentIds.value = if (res.liked) _likedCommentIds.value + commentId else _likedCommentIds.value - commentId
+            detailRefreshSignal.tryEmit(Unit)
+            _isServerReachable.value = true
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _likedCommentIds.value = prevLiked
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
         }
-        detailRefreshSignal.tryEmit(Unit)
     }
 
     suspend fun editComment(commentId: String, newText: String): Result<Unit> {
@@ -1862,19 +2365,29 @@ class WeAppRepository(
         targetUserId: String,
         targetName: String,
         currentlyFollowing: Boolean
-    ): Result<Unit> = runApiMutation {
-        if (userId == targetUserId) return@runApiMutation
-        if (currentlyFollowing) {
-            api().unfollowUser(targetUserId)
-            _followingIds.value = _followingIds.value - targetUserId
-        } else {
-            api().followUser(targetUserId, FollowUserRequest(targetName.take(50)))
-            _followingIds.value = _followingIds.value + targetUserId
-        }
-        runCatching {
-            _privateUser.value = api().getMe().user
-            _publicUsers.value = api().getPublicUsers().users.filter { it.accountStatus != "deactivated" }
-            _notifications.value = api().getNotifications().notifications
+    ): Result<Unit> {
+        if (userId == targetUserId) return Result.success(Unit)
+        val prevFollowing = _followingIds.value
+        val nextFollowing = !currentlyFollowing
+        _followingIds.value = if (nextFollowing) prevFollowing + targetUserId else prevFollowing - targetUserId
+        return try {
+            if (currentlyFollowing) {
+                api().unfollowUser(targetUserId)
+            } else {
+                api().followUser(targetUserId, FollowUserRequest(targetName.take(50)))
+            }
+            _isServerReachable.value = true
+            runCatching {
+                _privateUser.value = api().getMe().user
+                _publicUsers.value = api().getPublicUsers().users.filter { it.accountStatus != "deactivated" }
+                _notifications.value = api().getNotifications().notifications
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _followingIds.value = prevFollowing
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
         }
     }
 
@@ -1894,57 +2407,154 @@ class WeAppRepository(
         sourceVideoId: String = "",
         sourceVideoUrl: String = "",
         sourceAuthorName: String = ""
-    ): Result<Unit> = runApiMutation {
+    ): Result<Unit> {
         val cleanCaption = caption.trim().take(5000)
         val cleanTitle = title.trim().ifBlank { cleanCaption.take(60).ifBlank { "WeApp Reel" } }.take(120)
-        require(cleanTitle.isNotEmpty()) { "Reel caption or title required" }
-        api().createVideo(
-            CreateVideoRequest(
+        if (cleanTitle.isEmpty()) return Result.failure(IllegalArgumentException("Reel caption or title required"))
+        val cleanVideoUrl = videoUrl?.trim().orEmpty()
+        val ctx = appContext
+        val cache = localCache
+
+        if (ctx != null && cache != null) {
+            val clientReelId = UUID.randomUUID().toString()
+            var localMediaPath = ""
+            var localThumbPath = ""
+            var remoteVideoUrl = ""
+            if (cleanVideoUrl.isNotEmpty()) {
+                if (isLocalUriString(cleanVideoUrl)) {
+                    val prepared = OutboxMediaStore.prepareVideoForOutbox(ctx, parseLocalUri(cleanVideoUrl), clientReelId)
+                        ?: return Result.failure(IllegalStateException("Unable to read selected video."))
+                    localMediaPath = prepared.localMediaPath
+                    localThumbPath = prepared.localThumbPath
+                } else {
+                    remoteVideoUrl = cleanVideoUrl
+                }
+            }
+            val now = System.currentTimeMillis()
+            val me = _privateUser.value
+            val optimisticUrl = if (localMediaPath.isNotBlank()) Uri.fromFile(java.io.File(localMediaPath)).toString() else remoteVideoUrl.ifBlank { null }
+            val optimisticThumb = if (localThumbPath.isNotBlank()) Uri.fromFile(java.io.File(localThumbPath)).toString() else ""
+            val optimistic = VideoReel(
+                id = clientReelId,
+                authorId = userId,
+                authorName = me?.displayName?.ifBlank { me.username }.orEmpty().ifBlank { "Me" },
+                authorPhotoUrl = me?.photoUrl.orEmpty(),
+                authorCity = me?.city.orEmpty(),
+                authorCountryCode = me?.countryCode.orEmpty().ifBlank { "US" },
+                authorCountryFlag = me?.countryFlag.orEmpty().ifBlank { "🇺🇸" },
                 title = cleanTitle,
                 caption = cleanCaption,
                 category = category.trim().ifBlank { "Trending" }.take(40),
                 durationLabel = durationLabel.trim().ifBlank { "0:15" }.take(15),
-                accentTheme = accentTheme.ifBlank { "purple_blue" }.take(30),
-                videoUrl = videoUrl?.trim()?.takeIf { it.isNotEmpty() },
+                videoUrl = optimisticUrl,
+                thumbnailUrl = optimisticThumb,
+                clientReelId = clientReelId,
                 musicId = musicId.trim().take(64),
                 musicName = musicName.trim().take(120),
                 filterType = filterType.trim().ifBlank { "normal" }.take(24),
                 reelMode = reelMode.trim().ifBlank { "normal" }.take(20),
                 sourceVideoId = sourceVideoId.trim().take(64),
                 sourceVideoUrl = sourceVideoUrl.trim().take(1000),
-                sourceAuthorName = sourceAuthorName.trim().take(80)
+                sourceAuthorName = sourceAuthorName.trim().take(80),
+                accentTheme = accentTheme.ifBlank { "purple_blue" }.take(30),
+                localSyncState = LocalSyncState.POSTING,
+                uploadProgress = if (localMediaPath.isNotBlank()) 0.08f else 0.5f,
+                createdAt = now
             )
-        )
-        if (videosLoadedOnce) {
-            runCatching {
-                val res = withTimeout(FEED_REQUEST_TIMEOUT_MS) {
-                    api().getVideos(page = 1, limit = FEED_PAGE_SIZE, markSeen = true)
-                }
-                _videos.value = res.videos
-                currentVideoPage = 1
-                _hasMoreVideos.value = res.hasMore
-            }
+            _videos.value = listOf(optimistic) + _videos.value.filterNot { it.id == clientReelId }
+            cache.upsertLocalReel(optimistic, LocalSyncState.POSTING, optimistic.uploadProgress, localMediaPath, localThumbPath)
+            val payload = ReelOutboxPayload(
+                clientReelId = clientReelId,
+                title = cleanTitle,
+                caption = cleanCaption,
+                category = optimistic.category,
+                durationLabel = optimistic.durationLabel,
+                accentTheme = optimistic.accentTheme,
+                musicId = optimistic.musicId,
+                musicName = optimistic.musicName,
+                filterType = optimistic.filterType,
+                reelMode = optimistic.reelMode,
+                sourceVideoId = optimistic.sourceVideoId,
+                sourceVideoUrl = optimistic.sourceVideoUrl,
+                sourceAuthorName = optimistic.sourceAuthorName,
+                remoteVideoUrl = remoteVideoUrl
+            )
+            cache.outboxDao.upsert(
+                OutboxActionEntity(
+                    clientId = clientReelId,
+                    actionType = OutboxActionType.CREATE_REEL,
+                    payloadJson = reelPayloadAdapter.toJson(payload),
+                    localMediaPath = localMediaPath,
+                    localThumbPath = localThumbPath,
+                    mediaType = "video",
+                    status = OutboxStatus.QUEUED,
+                    progress = optimistic.uploadProgress,
+                    createdAt = now
+                )
+            )
+            OutboxSyncWorker.enqueue(ctx)
+            return Result.success(Unit)
         }
-        runCatching {
-            _privateUser.value = api().getMe().user
-            _walletTransactions.value = api().getWalletTransactions().transactions
+
+        return runApiMutation {
+            api().createVideo(
+                CreateVideoRequest(
+                    title = cleanTitle,
+                    caption = cleanCaption,
+                    category = category.trim().ifBlank { "Trending" }.take(40),
+                    durationLabel = durationLabel.trim().ifBlank { "0:15" }.take(15),
+                    accentTheme = accentTheme.ifBlank { "purple_blue" }.take(30),
+                    videoUrl = cleanVideoUrl.takeIf { it.isNotEmpty() },
+                    musicId = musicId.trim().take(64),
+                    musicName = musicName.trim().take(120),
+                    filterType = filterType.trim().ifBlank { "normal" }.take(24),
+                    reelMode = reelMode.trim().ifBlank { "normal" }.take(20),
+                    sourceVideoId = sourceVideoId.trim().take(64),
+                    sourceVideoUrl = sourceVideoUrl.trim().take(1000),
+                    sourceAuthorName = sourceAuthorName.trim().take(80)
+                )
+            )
+            if (videosLoadedOnce) {
+                runCatching {
+                    val res = withTimeout(FEED_REQUEST_TIMEOUT_MS) {
+                        api().getVideos(page = 1, limit = FEED_PAGE_SIZE, markSeen = true)
+                    }
+                    _videos.value = res.videos
+                    currentVideoPage = 1
+                    _hasMoreVideos.value = res.hasMore
+                }
+            }
+            runCatching {
+                _privateUser.value = api().getMe().user
+                _walletTransactions.value = api().getWalletTransactions().transactions
+            }
         }
     }
 
-    suspend fun toggleLikeVideo(videoId: String, currentlyLiked: Boolean): Result<Unit> = runApiMutation {
-        if (currentlyLiked) {
-            api().unlikeVideo(videoId)
-            _likedVideoIds.value = _likedVideoIds.value - videoId
-        } else {
-            api().likeVideo(videoId)
-            _likedVideoIds.value = _likedVideoIds.value + videoId
-        }
-        val delta = if (currentlyLiked) -1L else 1L
-        _videos.value = _videos.value.map { item ->
+    suspend fun toggleLikeVideo(videoId: String, currentlyLiked: Boolean): Result<Unit> {
+        val prevLiked = _likedVideoIds.value
+        val prevVideos = _videos.value
+        val prevSaved = _savedReels.value
+        val nextLiked = !currentlyLiked
+        val delta = if (nextLiked) 1L else -1L
+        _likedVideoIds.value = if (nextLiked) prevLiked + videoId else prevLiked - videoId
+        _videos.value = prevVideos.map { item ->
             if (item.id == videoId) item.copy(likesCount = (item.likesCount + delta).coerceAtLeast(0L)) else item
         }
-        _savedReels.value = _savedReels.value.map { item ->
+        _savedReels.value = prevSaved.map { item ->
             if (item.id == videoId) item.copy(likesCount = (item.likesCount + delta).coerceAtLeast(0L)) else item
+        }
+        return try {
+            if (currentlyLiked) api().unlikeVideo(videoId) else api().likeVideo(videoId)
+            _isServerReachable.value = true
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _likedVideoIds.value = prevLiked
+            _videos.value = prevVideos
+            _savedReels.value = prevSaved
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
         }
     }
 
@@ -1953,24 +2563,56 @@ class WeAppRepository(
         text: String,
         replyToCommentId: String = "",
         replyToAuthorName: String = ""
-    ): Result<Unit> = runApiMutation {
+    ): Result<Unit> {
         val cleanText = text.trim().take(1000)
-        require(cleanText.isNotEmpty()) { "Comment cannot be empty" }
-        api().addVideoComment(
-            videoId,
-            CreateCommentRequest(
-                text = cleanText,
-                replyToCommentId = replyToCommentId.trim().take(64),
-                replyToAuthorName = replyToAuthorName.trim().take(60)
-            )
+        if (cleanText.isEmpty()) return Result.failure(IllegalArgumentException("Comment cannot be empty"))
+        val clientCommentId = UUID.randomUUID().toString()
+        val me = _privateUser.value
+        val optimistic = Comment(
+            id = clientCommentId,
+            parentType = "video",
+            parentId = videoId,
+            authorId = userId,
+            authorName = me?.displayName?.ifBlank { me.username }.orEmpty().ifBlank { "Me" },
+            text = cleanText,
+            replyToCommentId = replyToCommentId.trim().take(64),
+            replyToAuthorName = replyToAuthorName.trim().take(60),
+            clientCommentId = clientCommentId,
+            localSyncState = LocalSyncState.SENDING,
+            createdAt = System.currentTimeMillis()
         )
-        runCatching { _videoComments.value = api().getVideoComments(videoId).comments }
-        detailRefreshSignal.tryEmit(Unit)
+        _videoComments.value = _videoComments.value + optimistic
         _videos.value = _videos.value.map { item ->
             if (item.id == videoId) item.copy(commentsCount = item.commentsCount + 1L) else item
         }
         _savedReels.value = _savedReels.value.map { item ->
             if (item.id == videoId) item.copy(commentsCount = item.commentsCount + 1L) else item
+        }
+        return try {
+            api().addVideoComment(
+                videoId,
+                CreateCommentRequest(
+                    text = cleanText,
+                    replyToCommentId = replyToCommentId.trim().take(64),
+                    replyToAuthorName = replyToAuthorName.trim().take(60),
+                    clientCommentId = clientCommentId
+                )
+            )
+            runCatching { _videoComments.value = api().getVideoComments(videoId).comments }
+            detailRefreshSignal.tryEmit(Unit)
+            _isServerReachable.value = true
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _videoComments.value = _videoComments.value.filterNot { it.id == clientCommentId }
+            _videos.value = _videos.value.map { item ->
+                if (item.id == videoId) item.copy(commentsCount = (item.commentsCount - 1L).coerceAtLeast(0L)) else item
+            }
+            _savedReels.value = _savedReels.value.map { item ->
+                if (item.id == videoId) item.copy(commentsCount = (item.commentsCount - 1L).coerceAtLeast(0L)) else item
+            }
+            Result.failure(IllegalStateException(ApiClient.parseErrorMessage(e), e))
         }
     }
 
@@ -2153,10 +2795,11 @@ class WeAppRepository(
         replyToMessageId: String = "",
         replyToSenderName: String = "",
         replyToText: String = ""
-    ): Result<Unit> = runApiMutation {
+    ): Result<Unit> {
         val safeType = if (messageType in listOf("text", "audio", "image", "video", "document")) messageType else "text"
         val cleanFileName = fileName.trim().take(160)
         val cleanMime = mimeType.trim().take(120)
+        val cleanMediaUrl = mediaUrl.trim()
         val cleanText = text.trim().take(1000).ifBlank {
             when (safeType) {
                 "audio" -> "🎤 Voice message"
@@ -2166,29 +2809,130 @@ class WeAppRepository(
                 else -> ""
             }
         }
-        require(cleanText.isNotEmpty() || mediaUrl.isNotBlank()) { "Message cannot be empty" }
-        val sent = api().sendChatMessage(
-            chatId = chatId,
-            body = SendMessageRequest(
+        if (cleanText.isEmpty() && cleanMediaUrl.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Message cannot be empty"))
+        }
+
+        val ctx = appContext
+        val cache = localCache
+        if (ctx != null && cache != null) {
+            val clientMessageId = UUID.randomUUID().toString()
+            var localMediaPath = ""
+            var localThumbPath = ""
+            var remoteMediaUrl = ""
+            if (safeType != "text" && cleanMediaUrl.isNotEmpty()) {
+                if (isLocalUriString(cleanMediaUrl)) {
+                    val prepared = when (safeType) {
+                        "video" -> OutboxMediaStore.prepareVideoForOutbox(ctx, parseLocalUri(cleanMediaUrl), clientMessageId)
+                        "image" -> OutboxMediaStore.prepareImageForOutbox(ctx, parseLocalUri(cleanMediaUrl), clientMessageId)
+                        else -> {
+                            val dir = java.io.File(ctx.filesDir, "outbox").apply { mkdirs() }
+                            val ext = if (safeType == "audio") "m4a" else "bin"
+                            val outFile = java.io.File(dir, "msg_${clientMessageId}.$ext")
+                            runCatching {
+                                val srcUri = parseLocalUri(cleanMediaUrl)
+                                if (srcUri.scheme == "file" && !srcUri.path.isNullOrBlank()) {
+                                    java.io.File(srcUri.path!!).copyTo(outFile, overwrite = true)
+                                } else {
+                                    ctx.contentResolver.openInputStream(srcUri)?.use { input ->
+                                        java.io.FileOutputStream(outFile).use { output -> input.copyTo(output) }
+                                    } ?: return@runCatching null
+                                }
+                                PreparedOutboxMedia(outFile.absolutePath, "", cleanMime)
+                            }.getOrNull()
+                        }
+                    } ?: return Result.failure(IllegalStateException("Unable to read selected attachment."))
+                    localMediaPath = prepared.localMediaPath
+                    localThumbPath = prepared.localThumbPath
+                } else {
+                    remoteMediaUrl = cleanMediaUrl
+                }
+            }
+            val now = System.currentTimeMillis()
+            val me = _privateUser.value
+            val optimisticMedia = if (localMediaPath.isNotBlank()) Uri.fromFile(java.io.File(localMediaPath)).toString() else remoteMediaUrl
+            val optimistic = ChatMessage(
+                id = clientMessageId,
+                chatId = chatId,
+                senderId = userId,
+                senderName = me?.displayName?.ifBlank { me.username }.orEmpty().ifBlank { "Me" },
                 text = cleanText,
                 messageType = safeType,
-                mediaUrl = mediaUrl.trim(),
+                mediaUrl = optimisticMedia,
                 fileName = cleanFileName,
                 mimeType = cleanMime,
                 audioDurationSec = audioDurationSec.coerceIn(0, 600),
                 waveform = waveform.take(48),
                 replyToMessageId = replyToMessageId.trim().take(64),
                 replyToSenderName = replyToSenderName.trim().take(60),
-                replyToText = replyToText.trim().take(240)
+                replyToText = replyToText.trim().take(240),
+                clientMessageId = clientMessageId,
+                localSyncState = LocalSyncState.SENDING,
+                uploadProgress = if (localMediaPath.isNotBlank()) 0.08f else 0.5f,
+                createdAt = now
             )
-        ).message
-        if (sent != null && _activeChatMessagesChatId.value == chatId) {
-            _activeChatMessages.value = _activeChatMessages.value.filterNot { it.id == sent.id } + sent
+            if (_activeChatMessagesChatId.value == chatId) {
+                _activeChatMessages.value = _activeChatMessages.value + optimistic
+            }
+            _chats.value = _chats.value.map { t ->
+                if (t.id == chatId) t.copy(lastMessage = cleanText, lastSenderId = userId, lastMessageAt = now) else t
+            }.sortedByDescending { it.lastMessageAt ?: it.updatedAt ?: 0L }
+            cache.upsertLocalMessage(optimistic, LocalSyncState.SENDING, optimistic.uploadProgress, localMediaPath)
+            val payload = MessageOutboxPayload(
+                clientMessageId = clientMessageId,
+                chatId = chatId,
+                text = cleanText,
+                messageType = safeType,
+                fileName = cleanFileName,
+                mimeType = cleanMime,
+                audioDurationSec = audioDurationSec.coerceIn(0, 600),
+                waveform = waveform.take(48),
+                replyToMessageId = replyToMessageId.trim().take(64),
+                replyToSenderName = replyToSenderName.trim().take(60),
+                replyToText = replyToText.trim().take(240),
+                remoteMediaUrl = remoteMediaUrl
+            )
+            cache.outboxDao.upsert(
+                OutboxActionEntity(
+                    clientId = clientMessageId,
+                    actionType = OutboxActionType.SEND_MESSAGE,
+                    payloadJson = messagePayloadAdapter.toJson(payload),
+                    localMediaPath = localMediaPath,
+                    localThumbPath = localThumbPath,
+                    mediaType = safeType,
+                    status = OutboxStatus.QUEUED,
+                    progress = optimistic.uploadProgress,
+                    createdAt = now
+                )
+            )
+            OutboxSyncWorker.enqueue(ctx)
+            return Result.success(Unit)
         }
-        detailRefreshSignal.tryEmit(Unit)
-        runCatching {
-            val chatsRes = api().getChats()
-            applyChatsSnapshot(chatsRes.chats, chatsRes.totalUnreadCount)
+
+        return runApiMutation {
+            val sent = api().sendChatMessage(
+                chatId = chatId,
+                body = SendMessageRequest(
+                    text = cleanText,
+                    messageType = safeType,
+                    mediaUrl = cleanMediaUrl,
+                    fileName = cleanFileName,
+                    mimeType = cleanMime,
+                    audioDurationSec = audioDurationSec.coerceIn(0, 600),
+                    waveform = waveform.take(48),
+                    replyToMessageId = replyToMessageId.trim().take(64),
+                    replyToSenderName = replyToSenderName.trim().take(60),
+                    replyToText = replyToText.trim().take(240)
+                )
+            ).message
+            if (sent != null && _activeChatMessagesChatId.value == chatId) {
+                _activeChatMessages.value = _activeChatMessages.value.filterNot { it.id == sent.id } + sent
+            }
+            detailRefreshSignal.tryEmit(Unit)
+            runCatching {
+                val chatsRes = api().getChats()
+                applyChatsSnapshot(chatsRes.chats, chatsRes.totalUnreadCount)
+            }
         }
     }
 

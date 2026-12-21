@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -60,6 +61,7 @@ fun EditProfileScreen(
         coverPhotoUrl: String
     ) -> Unit,
     onEmailVerified: (email: String, verificationProof: String) -> Unit = { _, _ -> },
+    onInstantPhotoSelected: (uri: Uri, isCover: Boolean) -> Unit = { _, _ -> },
     onShowMessage: (String) -> Unit,
     onBack: () -> Unit
 ) {
@@ -96,25 +98,9 @@ fun EditProfileScreen(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            uploadingMedia = true
-            scope.launch {
-                val result = CloudinaryUploader.uploadImageWithBackendFallback(
-                    context = context,
-                    imageUri = uri,
-                    cloudName = BuildConfig.CLOUDINARY_CLOUD_NAME,
-                    uploadPreset = BuildConfig.CLOUDINARY_UPLOAD_PRESET
-                )
-                uploadingMedia = false
-                result.fold(
-                    onSuccess = { url ->
-                        photoUrl = url
-                        onShowMessage("Profile photo uploaded! Tap Save Changes.")
-                    },
-                    onFailure = { e ->
-                        onShowMessage(e.localizedMessage ?: "Unable to process selected image")
-                    }
-                )
-            }
+            photoUrl = uri.toString()
+            onInstantPhotoSelected(uri, false)
+            onShowMessage("Profile photo updated — syncing in background.")
         }
     }
 
@@ -122,25 +108,9 @@ fun EditProfileScreen(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            uploadingMedia = true
-            scope.launch {
-                val result = CloudinaryUploader.uploadImageWithBackendFallback(
-                    context = context,
-                    imageUri = uri,
-                    cloudName = BuildConfig.CLOUDINARY_CLOUD_NAME,
-                    uploadPreset = BuildConfig.CLOUDINARY_UPLOAD_PRESET
-                )
-                uploadingMedia = false
-                result.fold(
-                    onSuccess = { url ->
-                        coverPhotoUrl = url
-                        onShowMessage("Cover photo uploaded! Tap Save Changes.")
-                    },
-                    onFailure = { e ->
-                        onShowMessage(e.localizedMessage ?: "Unable to process selected image")
-                    }
-                )
-            }
+            coverPhotoUrl = uri.toString()
+            onInstantPhotoSelected(uri, true)
+            onShowMessage("Cover photo updated — syncing in background.")
         }
     }
 

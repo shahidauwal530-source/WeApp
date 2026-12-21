@@ -694,22 +694,15 @@ class MainViewModel(
         backgroundColor: String = "#7C3AED",
         onDone: () -> Unit = {}
     ) {
-        if (ACTION_CREATE_STORY in _loadingActions.value) return
         viewModelScope.launch {
-            beginAction(ACTION_CREATE_STORY)
-            try {
-                repository.createStatus(mediaType, mediaUrl, text, backgroundColor).fold(
-                    onSuccess = {
-                        _statusBanner.value = "Status shared! Visible for 24 hours."
-                        onDone()
-                    },
-                    onFailure = { err ->
-                        _statusBanner.value = err.localizedMessage ?: "Failed to post status"
-                    }
-                )
-            } finally {
-                endAction(ACTION_CREATE_STORY)
-            }
+            repository.createStatus(mediaType, mediaUrl, text, backgroundColor).fold(
+                onSuccess = {
+                    onDone()
+                },
+                onFailure = { err ->
+                    _statusBanner.value = err.localizedMessage ?: "Failed to post status"
+                }
+            )
         }
     }
 
@@ -760,14 +753,45 @@ class MainViewModel(
         mediaUrl: String = "",
         mediaType: String = "none",
         privacy: String = "Public"
-    ) =
-        launchMutation(ACTION_CREATE_POST, "Post published! +10 Coins") { repo ->
-            repo.createPost(content, category, mediaUrl, mediaType, privacy)
+    ) {
+        viewModelScope.launch {
+            repository.createPost(content, category, mediaUrl, mediaType, privacy).onFailure { err ->
+                _statusBanner.value = err.localizedMessage ?: "Failed to queue post"
+            }
         }
+    }
+
+    fun retryOutboxItem(clientId: String) {
+        viewModelScope.launch {
+            repository.retryOutboxItem(clientId).onFailure { err ->
+                _statusBanner.value = err.localizedMessage ?: "Unable to retry upload"
+            }
+        }
+    }
+
+    fun deleteOutboxItem(clientId: String) {
+        viewModelScope.launch {
+            repository.deleteOutboxItem(clientId).onFailure { err ->
+                _statusBanner.value = err.localizedMessage ?: "Unable to remove failed item"
+            }
+        }
+    }
+
+    fun updateProfileOrCoverPhotoInstant(imageUri: android.net.Uri, isCover: Boolean) {
+        viewModelScope.launch {
+            repository.updateProfileOrCoverPhotoInstant(imageUri, isCover).onFailure { err ->
+                _statusBanner.value = err.localizedMessage ?: "Unable to update photo"
+            }
+        }
+    }
 
     fun toggleLikePost(postId: String) {
         val liked = postId in likedPostIds.value
-        launchMutation("like_post_$postId") { repo -> repo.toggleLikePost(postId, liked) }
+        viewModelScope.launch {
+            repository.toggleLikePost(postId, liked).onFailure { err ->
+                _statusBanner.value = err.localizedMessage ?: "Could not update like"
+            }
+        }
     }
 
     fun toggleSavePost(postId: String) {
@@ -811,13 +835,21 @@ class MainViewModel(
         text: String,
         replyToCommentId: String = "",
         replyToAuthorName: String = ""
-    ) = launchMutation("comment_post_$postId") { repo ->
-        repo.addPostComment(postId, text, replyToCommentId, replyToAuthorName)
+    ) {
+        viewModelScope.launch {
+            repository.addPostComment(postId, text, replyToCommentId, replyToAuthorName).onFailure { err ->
+                _statusBanner.value = err.localizedMessage ?: "Comment failed to send"
+            }
+        }
     }
 
     fun toggleLikeComment(commentId: String) {
         val liked = commentId in likedCommentIds.value
-        launchMutation("like_comment_$commentId") { repo -> repo.toggleLikeComment(commentId, liked) }
+        viewModelScope.launch {
+            repository.toggleLikeComment(commentId, liked).onFailure { err ->
+                _statusBanner.value = err.localizedMessage ?: "Could not update like"
+            }
+        }
     }
 
     fun editComment(commentId: String, newText: String, onDone: () -> Unit = {}) {
@@ -902,7 +934,11 @@ class MainViewModel(
 
     fun toggleFollow(targetUserId: String, targetName: String) {
         val following = targetUserId in followingIds.value
-        launchMutation("follow_$targetUserId") { repo -> repo.toggleFollowUser(targetUserId, targetName, following) }
+        viewModelScope.launch {
+            repository.toggleFollowUser(targetUserId, targetName, following).onFailure { err ->
+                _statusBanner.value = err.localizedMessage ?: "Could not update follow"
+            }
+        }
     }
 
     fun createVideoReel(
@@ -921,44 +957,41 @@ class MainViewModel(
         sourceAuthorName: String = "",
         onDone: (Boolean) -> Unit = {}
     ) {
-        if (ACTION_CREATE_VIDEO in _loadingActions.value) return
         viewModelScope.launch {
-            beginAction(ACTION_CREATE_VIDEO)
-            try {
-                val res = repository.createVideoReel(
-                    title = title,
-                    caption = caption,
-                    category = category,
-                    durationLabel = durationLabel,
-                    accentTheme = accentTheme,
-                    videoUrl = videoUrl,
-                    musicId = musicId,
-                    musicName = musicName,
-                    filterType = filterType,
-                    reelMode = reelMode,
-                    sourceVideoId = sourceVideoId,
-                    sourceVideoUrl = sourceVideoUrl,
-                    sourceAuthorName = sourceAuthorName
-                )
-                res.fold(
-                    onSuccess = {
-                        _statusBanner.value = "Reel posted! +15 Coins"
-                        onDone(true)
-                    },
-                    onFailure = { error ->
-                        _statusBanner.value = error.localizedMessage ?: "Failed to post reel"
-                        onDone(false)
-                    }
-                )
-            } finally {
-                endAction(ACTION_CREATE_VIDEO)
-            }
+            val res = repository.createVideoReel(
+                title = title,
+                caption = caption,
+                category = category,
+                durationLabel = durationLabel,
+                accentTheme = accentTheme,
+                videoUrl = videoUrl,
+                musicId = musicId,
+                musicName = musicName,
+                filterType = filterType,
+                reelMode = reelMode,
+                sourceVideoId = sourceVideoId,
+                sourceVideoUrl = sourceVideoUrl,
+                sourceAuthorName = sourceAuthorName
+            )
+            res.fold(
+                onSuccess = {
+                    onDone(true)
+                },
+                onFailure = { error ->
+                    _statusBanner.value = error.localizedMessage ?: "Failed to queue reel"
+                    onDone(false)
+                }
+            )
         }
     }
 
     fun toggleLikeVideo(videoId: String) {
         val liked = videoId in likedVideoIds.value
-        launchMutation("like_video_$videoId") { repo -> repo.toggleLikeVideo(videoId, liked) }
+        viewModelScope.launch {
+            repository.toggleLikeVideo(videoId, liked).onFailure { err ->
+                _statusBanner.value = err.localizedMessage ?: "Could not update like"
+            }
+        }
     }
 
     fun toggleSaveReel(reelId: String) {
@@ -1003,8 +1036,12 @@ class MainViewModel(
         text: String,
         replyToCommentId: String = "",
         replyToAuthorName: String = ""
-    ) = launchMutation("comment_video_$videoId") { repo ->
-        repo.addVideoComment(videoId, text, replyToCommentId, replyToAuthorName)
+    ) {
+        viewModelScope.launch {
+            repository.addVideoComment(videoId, text, replyToCommentId, replyToAuthorName).onFailure { err ->
+                _statusBanner.value = err.localizedMessage ?: "Comment failed to send"
+            }
+        }
     }
 
     fun shareVideo(videoId: String) =
@@ -1133,20 +1170,24 @@ class MainViewModel(
         replyToMessageId: String = "",
         replyToSenderName: String = "",
         replyToText: String = ""
-    ) = launchMutation(ACTION_SEND_CHAT) { repo ->
-        repo.sendChatMessage(
-            chatId = chatId,
-            text = text,
-            messageType = messageType,
-            mediaUrl = mediaUrl,
-            fileName = fileName,
-            mimeType = mimeType,
-            audioDurationSec = audioDurationSec,
-            waveform = waveform,
-            replyToMessageId = replyToMessageId,
-            replyToSenderName = replyToSenderName,
-            replyToText = replyToText
-        )
+    ) {
+        viewModelScope.launch {
+            repository.sendChatMessage(
+                chatId = chatId,
+                text = text,
+                messageType = messageType,
+                mediaUrl = mediaUrl,
+                fileName = fileName,
+                mimeType = mimeType,
+                audioDurationSec = audioDurationSec,
+                waveform = waveform,
+                replyToMessageId = replyToMessageId,
+                replyToSenderName = replyToSenderName,
+                replyToText = replyToText
+            ).onFailure { err ->
+                _statusBanner.value = err.localizedMessage ?: "Failed to queue message"
+            }
+        }
     }
 
     fun editChatMessage(

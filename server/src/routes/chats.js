@@ -38,6 +38,7 @@ function serializeThread(doc, extras = {}) {
 
 function serializeMessage(doc) {
   return serializeEntity(doc, (base, raw) => {
+    base.clientMessageId = raw.clientMessageId || '';
     if (raw.deletedForEveryone) {
       base.text = DELETED_FOR_EVERYONE_TEXT;
       base.mediaUrl = '';
@@ -438,25 +439,45 @@ router.post('/:chatId/messages', requireAuth, chatMessageRateLimiter, async (req
       }
     }
 
+    const clientMessageId = cleanString(req.body.clientMessageId, 120, '');
+    if (clientMessageId) {
+      const existingMsg = await ChatMessage.findOne({ senderId: req.userId, clientMessageId }).lean();
+      if (existingMsg) {
+        return res.status(200).json({ ok: true, message: serializeMessage(existingMsg), deduplicated: true });
+      }
+    }
+
     const now = new Date();
     const anyReceiverOnline = (thread.participantIds || []).some((pid) => pid !== req.userId && isUserOnline(pid));
-    const created = await ChatMessage.create({
-      chatId,
-      participantIds: thread.participantIds,
-      senderId: req.userId,
-      senderName: req.user.displayName,
-      text,
-      messageType,
-      mediaUrl,
-      fileName,
-      mimeType,
-      audioDurationSec,
-      waveform,
-      replyToMessageId: cleanString(req.body.replyToMessageId, 64, ''),
-      replyToSenderName: cleanString(req.body.replyToSenderName, 60, ''),
-      replyToText: cleanString(req.body.replyToText, 300, ''),
-      deliveredAt: anyReceiverOnline ? now : null
-    });
+    let created;
+    try {
+      created = await ChatMessage.create({
+        chatId,
+        participantIds: thread.participantIds,
+        senderId: req.userId,
+        senderName: req.user.displayName,
+        text,
+        messageType,
+        mediaUrl,
+        fileName,
+        mimeType,
+        audioDurationSec,
+        waveform,
+        replyToMessageId: cleanString(req.body.replyToMessageId, 64, ''),
+        replyToSenderName: cleanString(req.body.replyToSenderName, 60, ''),
+        replyToText: cleanString(req.body.replyToText, 300, ''),
+        deliveredAt: anyReceiverOnline ? now : null,
+        ...(clientMessageId ? { clientMessageId } : {})
+      });
+    } catch (dupErr) {
+      if (dupErr && dupErr.code === 11000 && clientMessageId) {
+        const existingMsg = await ChatMessage.findOne({ senderId: req.userId, clientMessageId }).lean();
+        if (existingMsg) {
+          return res.status(200).json({ ok: true, message: serializeMessage(existingMsg), deduplicated: true });
+        }
+      }
+      throw dupErr;
+    }
 
     thread.lastMessage = text.slice(0, 140);
     thread.lastSenderId = req.userId;

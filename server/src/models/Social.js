@@ -21,6 +21,8 @@ const StatusSchema = new Schema(
     authorPhotoUrl: { type: String, default: '' },
     mediaType: { type: String, enum: ['image', 'video', 'text'], default: 'text' },
     mediaUrl: { type: String, default: '' },
+    thumbnailUrl: { type: String, default: '' },
+    clientStatusId: { type: String, default: undefined },
     text: { type: String, default: '', maxlength: 500 },
     backgroundColor: { type: String, default: '#7C3AED' },
     viewers: { type: [Schema.Types.Mixed], default: [] },
@@ -33,6 +35,10 @@ const StatusSchema = new Schema(
   { timestamps: true }
 );
 StatusSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+StatusSchema.index(
+  { authorId: 1, clientStatusId: 1 },
+  { unique: true, partialFilterExpression: { clientStatusId: { $type: 'string', $gt: '' } } }
+);
 
 const PostSchema = new Schema(
   {
@@ -48,6 +54,8 @@ const PostSchema = new Schema(
     content: { type: String, default: '', maxlength: 5000 },
     images: { type: [String], default: [] },
     mediaUrl: { type: String, default: '' },
+    thumbnailUrl: { type: String, default: '' },
+    clientPostId: { type: String, default: undefined },
     mediaType: { type: String, enum: ['none', 'image', 'video'], default: 'none' },
     category: { type: String, default: 'Social' },
     postPrivacy: { type: String, default: 'Public' },
@@ -69,6 +77,10 @@ const PostSchema = new Schema(
   },
   { timestamps: true }
 );
+PostSchema.index(
+  { authorId: 1, clientPostId: 1 },
+  { unique: true, partialFilterExpression: { clientPostId: { $type: 'string', $gt: '' } } }
+);
 
 const VideoReelSchema = new Schema(
   {
@@ -85,6 +97,7 @@ const VideoReelSchema = new Schema(
     durationLabel: { type: String, default: '0:30' },
     videoUrl: { type: String, default: null },
     thumbnailUrl: { type: String, default: '' },
+    clientReelId: { type: String, default: undefined },
     musicId: { type: String, default: '' },
     musicName: { type: String, default: '' },
     filterType: { type: String, default: 'normal' },
@@ -111,6 +124,10 @@ const VideoReelSchema = new Schema(
     views: { type: Number, default: 0, min: 0 }
   },
   { timestamps: true }
+);
+VideoReelSchema.index(
+  { authorId: 1, clientReelId: 1 },
+  { unique: true, partialFilterExpression: { clientReelId: { $type: 'string', $gt: '' } } }
 );
 
 const SoundSchema = new Schema(
@@ -168,9 +185,14 @@ const CommentSchema = new Schema(
     isEdited: { type: Boolean, default: false },
     editedAt: { type: Date, default: null },
     isDeleted: { type: Boolean, default: false, index: true },
-    deletedAt: { type: Date, default: null }
+    deletedAt: { type: Date, default: null },
+    clientCommentId: { type: String, default: undefined }
   },
   { timestamps: true }
+);
+CommentSchema.index(
+  { authorId: 1, clientCommentId: 1 },
+  { unique: true, partialFilterExpression: { clientCommentId: { $type: 'string', $gt: '' } } }
 );
 
 const UserLikeSchema = new Schema(

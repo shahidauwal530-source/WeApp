@@ -27,6 +27,7 @@ const { detectBadLanguage, normalizePostPrivacy } = require('../utils/moderation
 const { destroyCloudinaryMedia } = require('../config/cloudinary');
 const { notifyUser, notifyFollowersOfNewContent } = require('../services/notificationService');
 const { emitBroadcast } = require('../realtime/socketServer');
+const { buildThumbnailUrl } = require('../utils/mediaUrls');
 
 const router = express.Router();
 
@@ -35,6 +36,11 @@ function serializePost(doc) {
     base.content = raw.content || raw.text || '';
     base.mediaUrl = raw.mediaUrl || (Array.isArray(raw.images) && raw.images[0]) || '';
     base.mediaType = raw.mediaType || (base.mediaUrl ? 'image' : 'none');
+    base.thumbnailUrl =
+      base.mediaType === 'none'
+        ? ''
+        : buildThumbnailUrl(base.mediaUrl, base.mediaType, raw.thumbnailUrl || '');
+    base.clientPostId = raw.clientPostId || '';
     base.postPrivacy = normalizePostPrivacy(raw.privacy || raw.postPrivacy || 'Public');
     base.privacy = base.postPrivacy;
   });
@@ -342,30 +348,55 @@ router.post('/posts', requireAuth, requireEmailVerified, postRateLimiter, async 
       return res.status(400).json({ error: 'Post content or media is required.' });
     }
 
+    const clientPostId = cleanString(req.body.clientPostId, 120, '');
+    if (clientPostId) {
+      const existing = await Post.findOne({ authorId: req.userId, clientPostId }).lean();
+      if (existing) {
+        return res.status(200).json({ post: serializePost(existing), deduplicated: true });
+      }
+    }
+
     const privacy = normalizePostPrivacy(req.body.privacy || req.body.postPrivacy || req.user.privacyPosts || 'Public');
     const modCheck = detectBadLanguage(content);
+    const thumbnailUrl =
+      mediaType === 'none'
+        ? ''
+        : buildThumbnailUrl(mediaUrl, mediaType, sanitizeHttpsMediaUrl(req.body.thumbnailUrl || '', { allowDataImage: false, maxLen: 2000 }) || '');
 
-    const created = await Post.create({
-      authorUid: req.user.firebaseUid || req.userId,
-      authorId: req.userId,
-      authorName: req.user.displayName,
-      authorPhotoUrl: req.user.photoUrl || req.user.photoURL || '',
-      authorCity: req.user.city || 'Global',
-      authorCountryCode: req.user.countryCode || 'US',
-      authorCountryFlag: req.user.countryFlag || '🇺🇸',
-      authorPlan: req.user.plan || 'FREE',
-      text: content,
-      content,
-      images: mediaType === 'image' && mediaUrl ? [mediaUrl] : [],
-      mediaUrl,
-      mediaType,
-      category: cleanString(req.body.category, 40, 'Social'),
-      postPrivacy: privacy,
-      privacy,
-      visibility: modCheck.flagged ? 'hidden' : 'public',
-      moderationStatus: modCheck.flagged ? 'hidden_moderation' : 'active',
-      moderationReason: modCheck.flagged ? `Flagged terms: ${modCheck.matchedTerms.join(', ')}` : ''
-    });
+    let created;
+    try {
+      created = await Post.create({
+        authorUid: req.user.firebaseUid || req.userId,
+        authorId: req.userId,
+        authorName: req.user.displayName,
+        authorPhotoUrl: req.user.photoUrl || req.user.photoURL || '',
+        authorCity: req.user.city || 'Global',
+        authorCountryCode: req.user.countryCode || 'US',
+        authorCountryFlag: req.user.countryFlag || '🇺🇸',
+        authorPlan: req.user.plan || 'FREE',
+        text: content,
+        content,
+        images: mediaType === 'image' && mediaUrl ? [mediaUrl] : [],
+        mediaUrl,
+        thumbnailUrl,
+        ...(clientPostId ? { clientPostId } : {}),
+        mediaType,
+        category: cleanString(req.body.category, 40, 'Social'),
+        postPrivacy: privacy,
+        privacy,
+        visibility: modCheck.flagged ? 'hidden' : 'public',
+        moderationStatus: modCheck.flagged ? 'hidden_moderation' : 'active',
+        moderationReason: modCheck.flagged ? `Flagged terms: ${modCheck.matchedTerms.join(', ')}` : ''
+      });
+    } catch (dupErr) {
+      if (dupErr && dupErr.code === 11000 && clientPostId) {
+        const existing = await Post.findOne({ authorId: req.userId, clientPostId }).lean();
+        if (existing) {
+          return res.status(200).json({ post: serializePost(existing), deduplicated: true });
+        }
+      }
+      throw dupErr;
+    }
 
     if (modCheck.flagged) {
       await ContentReport.create({
@@ -601,15 +632,35 @@ router.post('/posts/:postId/comments', requireAuth, commentRateLimiter, async (r
       return res.status(403).json({ error: 'Cannot comment on blocked user post.' });
     }
 
-    const created = await Comment.create({
-      parentType: 'post',
-      parentId: postId,
-      authorId: req.userId,
-      authorName: req.user.displayName,
-      text,
-      replyToCommentId: cleanString(req.body.replyToCommentId, 64, ''),
-      replyToAuthorName: cleanString(req.body.replyToAuthorName, 60, '')
-    });
+    const clientCommentId = cleanString(req.body.clientCommentId, 120, '');
+    if (clientCommentId) {
+      const existing = await Comment.findOne({ authorId: req.userId, clientCommentId }).lean();
+      if (existing) {
+        return res.status(200).json({ comment: serializeEntity(existing), deduplicated: true });
+      }
+    }
+
+    let created;
+    try {
+      created = await Comment.create({
+        parentType: 'post',
+        parentId: postId,
+        authorId: req.userId,
+        authorName: req.user.displayName,
+        text,
+        replyToCommentId: cleanString(req.body.replyToCommentId, 64, ''),
+        replyToAuthorName: cleanString(req.body.replyToAuthorName, 60, ''),
+        ...(clientCommentId ? { clientCommentId } : {})
+      });
+    } catch (dupErr) {
+      if (dupErr && dupErr.code === 11000 && clientCommentId) {
+        const existing = await Comment.findOne({ authorId: req.userId, clientCommentId }).lean();
+        if (existing) {
+          return res.status(200).json({ comment: serializeEntity(existing), deduplicated: true });
+        }
+      }
+      throw dupErr;
+    }
     await Post.updateOne({ _id: postId }, { $inc: { commentsCount: 1 } });
 
     await notifyUser({

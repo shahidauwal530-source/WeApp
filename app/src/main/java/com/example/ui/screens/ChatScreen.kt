@@ -232,6 +232,8 @@ fun ChatScreen(
     onPinMessage: (chatId: String, messageId: String, pinned: Boolean?) -> Unit = { _, _, _ -> },
     onToggleStarMessage: (chatId: String, messageId: String, currentlyStarred: Boolean) -> Unit = { _, _, _ -> },
     onDeleteMessage: (chatId: String, messageId: String, deleteForEveryone: Boolean) -> Unit = { _, _, _ -> },
+    onRetryMessage: (String) -> Unit = {},
+    onDeleteFailedMessage: (String) -> Unit = {},
     onForwardMessageMulti: (messageId: String, targetChatIds: List<String>, targetUserIds: List<String>, onDone: () -> Unit) -> Unit = { _, _, _, d -> d() },
     onReportMessage: (messageId: String, reason: String, details: String) -> Unit = { _, _, _ -> },
     onSetSafety: (targetUserId: String, targetName: String, listType: String) -> Unit = { _, _, _ -> },
@@ -313,6 +315,8 @@ fun ChatScreen(
             onDeleteMessage = { messageId, deleteForEveryone ->
                 onDeleteMessage(activeThread.id, messageId, deleteForEveryone)
             },
+            onRetryMessage = onRetryMessage,
+            onDeleteFailedMessage = onDeleteFailedMessage,
             onForwardMessageMulti = onForwardMessageMulti,
             onReportMessage = onReportMessage,
             onSetSafety = onSetSafety,
@@ -921,6 +925,8 @@ private fun ChatDetailView(
     onPinMessage: (messageId: String, pinned: Boolean?) -> Unit,
     onToggleStar: (messageId: String, currentlyStarred: Boolean) -> Unit,
     onDeleteMessage: (messageId: String, deleteForEveryone: Boolean) -> Unit,
+    onRetryMessage: (String) -> Unit = {},
+    onDeleteFailedMessage: (String) -> Unit = {},
     onForwardMessageMulti: (messageId: String, targetChatIds: List<String>, targetUserIds: List<String>, onDone: () -> Unit) -> Unit,
     onReportMessage: (messageId: String, reason: String, details: String) -> Unit,
     onSetSafety: (targetUserId: String, targetName: String, listType: String) -> Unit,
@@ -1114,47 +1120,21 @@ private fun ChatDetailView(
     }
 
     fun uploadChatMedia(uri: Uri, isVideo: Boolean) {
-        isUploadingMedia = true
-        scope.launch {
-            val res = if (isVideo) {
-                CloudinaryUploader.uploadVideoWithBackendFallback(
-                    context = context,
-                    videoUri = uri,
-                    cloudName = BuildConfig.CLOUDINARY_CLOUD_NAME,
-                    uploadPreset = BuildConfig.CLOUDINARY_UPLOAD_PRESET
-                )
-            } else {
-                CloudinaryUploader.uploadImageWithBackendFallback(
-                    context = context,
-                    imageUri = uri,
-                    cloudName = BuildConfig.CLOUDINARY_CLOUD_NAME,
-                    uploadPreset = BuildConfig.CLOUDINARY_UPLOAD_PRESET
-                )
-            }
-            isUploadingMedia = false
-            res.fold(
-                onSuccess = { url ->
-                    val r = replyingToMessage
-                    val label = if (isVideo) "🎥 Video" else "📷 Photo"
-                    onSend(
-                        label,
-                        if (isVideo) "video" else "image",
-                        url,
-                        "",
-                        if (isVideo) "video/mp4" else "image/jpeg",
-                        0,
-                        emptyList(),
-                        r?.id.orEmpty(),
-                        r?.senderName.orEmpty(),
-                        r?.text.orEmpty()
-                    )
-                    replyingToMessage = null
-                },
-                onFailure = { err ->
-                    onShowMessage(err.localizedMessage ?: "Failed to upload media")
-                }
-            )
-        }
+        val r = replyingToMessage
+        val label = if (isVideo) "🎥 Video" else "📷 Photo"
+        onSend(
+            label,
+            if (isVideo) "video" else "image",
+            uri.toString(),
+            "",
+            if (isVideo) "video/mp4" else "image/jpeg",
+            0,
+            emptyList(),
+            r?.id.orEmpty(),
+            r?.senderName.orEmpty(),
+            r?.text.orEmpty()
+        )
+        replyingToMessage = null
     }
 
     fun uploadChatDocument(uri: Uri) {
@@ -2285,18 +2265,38 @@ private fun ChatDetailView(
                                                         color = textColor.copy(alpha = 0.70f)
                                                     )
                                                     if (isMine && !msg.deletedForEveryone) {
-                                                        val isRead = (msg.readAt ?: 0L) > 0L
-                                                        val isDelivered = isRead || (msg.deliveredAt ?: 0L) > 0L
-                                                        Icon(
-                                                            imageVector = if (isDelivered) Icons.Filled.DoneAll else Icons.Filled.Done,
-                                                            contentDescription = when {
-                                                                isRead -> "Read"
-                                                                isDelivered -> "Delivered"
-                                                                else -> "Sent"
-                                                            },
-                                                            tint = if (isRead) ChatTickRead else Color.White.copy(alpha = 0.70f),
-                                                            modifier = Modifier.size(15.dp)
-                                                        )
+                                                        when (msg.localSyncState) {
+                                                            "sending", "posting" -> Icon(
+                                                                imageVector = Icons.Filled.Schedule,
+                                                                contentDescription = "Sending",
+                                                                tint = Color.White.copy(alpha = 0.70f),
+                                                                modifier = Modifier.size(14.dp)
+                                                            )
+                                                            "failed" -> Icon(
+                                                                imageVector = Icons.Filled.ErrorOutline,
+                                                                contentDescription = "Failed, tap to retry",
+                                                                tint = Color(0xFFFF6B6B),
+                                                                modifier = Modifier
+                                                                    .size(15.dp)
+                                                                    .clickable {
+                                                                        onRetryMessage(msg.clientMessageId.ifBlank { msg.id })
+                                                                    }
+                                                            )
+                                                            else -> {
+                                                                val isRead = (msg.readAt ?: 0L) > 0L
+                                                                val isDelivered = isRead || (msg.deliveredAt ?: 0L) > 0L
+                                                                Icon(
+                                                                    imageVector = if (isDelivered) Icons.Filled.DoneAll else Icons.Filled.Done,
+                                                                    contentDescription = when {
+                                                                        isRead -> "Read"
+                                                                        isDelivered -> "Delivered"
+                                                                        else -> "Sent"
+                                                                    },
+                                                                    tint = if (isRead) ChatTickRead else Color.White.copy(alpha = 0.70f),
+                                                                    modifier = Modifier.size(15.dp)
+                                                                )
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }

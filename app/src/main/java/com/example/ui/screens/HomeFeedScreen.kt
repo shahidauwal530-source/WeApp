@@ -91,6 +91,8 @@ fun HomeFeedScreen(
     onDeleteStatus: (String) -> Unit = {},
     onReplyToStatus: (authorId: String, authorName: String, replyText: String) -> Unit = { _, _, _ -> },
     onCreatePost: (content: String, category: String, mediaUrl: String, mediaType: String, privacy: String) -> Unit,
+    onRetryOutboxItem: (String) -> Unit = {},
+    onDeleteOutboxItem: (String) -> Unit = {},
     onToggleLike: (String) -> Unit,
     onToggleSavePost: (String) -> Unit = {},
     onEditPostCaption: (postId: String, newCaption: String, onDone: () -> Unit) -> Unit = { _, _, d -> d() },
@@ -168,55 +170,21 @@ fun HomeFeedScreen(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            isProcessingMedia = true
+            isProcessingMedia = false
             videoUploadProgress = 0f
             previewVideoUri = null
-            scope.launch {
-                val resolved = CloudinaryUploader.uploadImageWithBackendFallback(
-                    context = context,
-                    imageUri = uri,
-                    cloudName = BuildConfig.CLOUDINARY_CLOUD_NAME,
-                    uploadPreset = BuildConfig.CLOUDINARY_UPLOAD_PRESET
-                ).getOrNull()
-                isProcessingMedia = false
-                if (!resolved.isNullOrBlank()) {
-                    selectedMediaUrl = resolved
-                    selectedMediaType = "image"
-                } else {
-                    onShowMessage("Unable to process selected photo")
-                }
-            }
+            selectedMediaUrl = uri.toString()
+            selectedMediaType = "image"
         }
     }
 
     fun uploadSelectedVideo(uri: Uri) {
         showVideoPickerSheet = false
+        isProcessingMedia = false
         previewVideoUri = uri.toString()
-        isProcessingMedia = true
-        videoUploadProgress = 0.08f
-        scope.launch {
-            val res = CloudinaryUploader.uploadVideoWithBackendFallback(
-                context = context,
-                videoUri = uri,
-                cloudName = BuildConfig.CLOUDINARY_CLOUD_NAME,
-                uploadPreset = BuildConfig.CLOUDINARY_UPLOAD_PRESET,
-                onProgress = { videoUploadProgress = it }
-            )
-            isProcessingMedia = false
-            res.fold(
-                onSuccess = { url ->
-                    selectedMediaUrl = url
-                    selectedMediaType = "video"
-                    previewVideoUri = null
-                    videoUploadProgress = 0f
-                },
-                onFailure = { err ->
-                    previewVideoUri = null
-                    videoUploadProgress = 0f
-                    onShowMessage(err.localizedMessage ?: "Unable to upload selected video")
-                }
-            )
-        }
+        selectedMediaUrl = uri.toString()
+        selectedMediaType = "video"
+        videoUploadProgress = 0f
     }
 
     val videoGalleryLauncher = rememberLauncherForActivityResult(
@@ -881,7 +849,9 @@ fun HomeFeedScreen(
                                 onHide = { onHidePost(post.id) },
                                 onReport = { reportingPostId = post.id },
                                 onBlockUser = { onBlockUser(post.authorId, post.authorName) },
-                                onAuthorClick = { onOpenUserProfile(post.authorId) }
+                                onAuthorClick = { onOpenUserProfile(post.authorId) },
+                                onRetryUpload = { onRetryOutboxItem(post.clientPostId.ifBlank { post.id }) },
+                                onDeleteFailedUpload = { onDeleteOutboxItem(post.clientPostId.ifBlank { post.id }) }
                             )
                         }
                         item(key = "feed_pagination_footer") {
@@ -1568,7 +1538,9 @@ fun PostCard(
     onHide: () -> Unit = {},
     onReport: () -> Unit = {},
     onBlockUser: () -> Unit = {},
-    onAuthorClick: () -> Unit = {}
+    onAuthorClick: () -> Unit = {},
+    onRetryUpload: () -> Unit = {},
+    onDeleteFailedUpload: () -> Unit = {}
 ) {
     val timeLabel = remember(post.createdAt) { GlobalFormatters.formatRelativeTime(post.createdAt) }
     var showOptionsSheet by remember { mutableStateOf(false) }
@@ -1760,6 +1732,95 @@ fun PostCard(
                 )
             }
 
+            if (post.localSyncState == "posting" || post.localSyncState == "sending") {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Schedule,
+                            contentDescription = "Posting",
+                            tint = WeEmerald,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Posting...",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = WeEmerald,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    if (post.uploadProgress > 0f && post.mediaType != "none") {
+                        LinearProgressIndicator(
+                            progress = { post.uploadProgress.coerceIn(0.05f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(999.dp)),
+                            color = WeEmerald,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant
+                        )
+                    }
+                }
+            } else if (post.localSyncState == "failed") {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.ErrorOutline,
+                                contentDescription = "Upload failed",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = post.localError.ifBlank { "Upload failed" },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(
+                                onClick = onRetryUpload,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("retry_post_${post.id}")
+                            ) {
+                                Text("Retry", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                            }
+                            TextButton(
+                                onClick = onDeleteFailedUpload,
+                                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("delete_failed_post_${post.id}")
+                            ) {
+                                Text("Delete", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
+            }
+
             if (post.mediaType == "image" && post.mediaUrl.isNotBlank()) {
                 val autoDownloadEnabled = LocalAutoDownloadEnabled.current
                 var manualImageLoad by remember(post.id, post.mediaUrl) { mutableStateOf(false) }
@@ -1810,7 +1871,8 @@ fun PostCard(
                 } else {
                     val imageRequest = rememberWeAppImageRequest(
                         rawUrl = post.mediaUrl,
-                        manualLoadOverride = manualImageLoad
+                        manualLoadOverride = manualImageLoad,
+                        thumbnailUrl = post.thumbnailUrl
                     )
                     AsyncImage(
                         model = imageRequest,
@@ -2091,11 +2153,15 @@ fun CommentsBottomSheet(
                                 Text(comment.text, style = MaterialTheme.typography.bodyMedium)
                                 Text(
                                     text = buildString {
-                                        append(GlobalFormatters.formatRelativeTime(comment.createdAt))
-                                        if (comment.isEdited) append(" • ${strings.edited}")
+                                        if (comment.localSyncState == "sending") {
+                                            append("Sending...")
+                                        } else {
+                                            append(GlobalFormatters.formatRelativeTime(comment.createdAt))
+                                            if (comment.isEdited) append(" • ${strings.edited}")
+                                        }
                                     },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (comment.localSyncState == "sending") WeEmerald else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 if (groupedReactions.isNotEmpty()) {
                                     LazyRow(

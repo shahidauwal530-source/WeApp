@@ -76,9 +76,14 @@ const ChatMessageSchema = new Schema(
     isForwarded: { type: Boolean, default: false },
     forwardedFrom: { type: String, default: '' },
     deliveredAt: { type: Date, default: null },
-    readAt: { type: Date, default: null }
+    readAt: { type: Date, default: null },
+    clientMessageId: { type: String, default: undefined }
   },
   { timestamps: true }
+);
+ChatMessageSchema.index(
+  { senderId: 1, clientMessageId: 1 },
+  { unique: true, partialFilterExpression: { clientMessageId: { $type: 'string', $gt: '' } } }
 );
 
 module.exports = {

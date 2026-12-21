@@ -67,6 +67,13 @@ data class UserResponse(val user: PrivateUser? = null)
 data class OkResponse(val ok: Boolean = false)
 
 @Keep
+data class CreateVideoResponse(
+    val ok: Boolean = false,
+    val video: com.example.data.VideoReel? = null,
+    val deduplicated: Boolean = false
+)
+
+@Keep
 data class TokenActionResponse(
     val ok: Boolean = false,
     val token: String = ""
@@ -632,6 +639,8 @@ data class CreateStoryRequest(val caption: String, val accentStyle: String)
 data class CreateStatusRequest(
     val mediaType: String = "text", // image | video | text
     val mediaUrl: String = "",
+    val thumbnailUrl: String = "",
+    val clientStatusId: String = "",
     val text: String = "",
     val backgroundColor: String = "#7C3AED"
 )
@@ -641,6 +650,8 @@ data class CreatePostRequest(
     val content: String,
     val category: String,
     val mediaUrl: String = "",
+    val thumbnailUrl: String = "",
+    val clientPostId: String = "",
     val mediaType: String = "none",
     val privacy: String = "Public"
 )
@@ -658,7 +669,8 @@ data class EditReelRequest(
 data class CreateCommentRequest(
     val text: String,
     val replyToCommentId: String = "",
-    val replyToAuthorName: String = ""
+    val replyToAuthorName: String = "",
+    val clientCommentId: String = ""
 )
 
 @Keep
@@ -704,6 +716,8 @@ data class CreateVideoRequest(
     val durationLabel: String,
     val accentTheme: String,
     val videoUrl: String? = null,
+    val thumbnailUrl: String = "",
+    val clientReelId: String = "",
     val musicId: String = "",
     val musicName: String = "",
     val filterType: String = "normal",
@@ -742,7 +756,8 @@ data class SendMessageRequest(
     val waveform: List<Int> = emptyList(),
     val replyToMessageId: String = "",
     val replyToSenderName: String = "",
-    val replyToText: String = ""
+    val replyToText: String = "",
+    val clientMessageId: String = ""
 )
 
 @Keep
