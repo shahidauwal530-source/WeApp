@@ -1137,7 +1137,8 @@ class WeAppRepository(
         notifPush: Boolean,
         notifSound: Boolean,
         notifVibration: Boolean,
-        notifEmail: Boolean
+        notifEmail: Boolean,
+        notifFollowingPosts: Boolean = false
     ): Result<Unit> = runApiMutation {
         val res = api().updateNotifications(
             UpdateNotificationsRequest(
@@ -1151,7 +1152,8 @@ class WeAppRepository(
                 notifPush = notifPush,
                 notifSound = notifSound,
                 notifVibration = notifVibration,
-                notifEmail = notifEmail
+                notifEmail = notifEmail,
+                notifFollowingPosts = notifFollowingPosts
             )
         )
         res.user?.let { _privateUser.value = it }

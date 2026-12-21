@@ -775,6 +775,7 @@ router.post('/sync-user', verifyFirebaseToken, async (req, res, next) => {
         photoUrl,
         language: ['en', 'ha'].includes(req.body.language) ? req.body.language : 'en',
         fcmToken: cleanString(req.body.fcmToken, 512, ''),
+        fcmTokens: req.body.fcmToken ? [cleanString(req.body.fcmToken, 512, '')].filter(Boolean) : [],
         registrationIp: getClientIp(req),
         lastIp: getClientIp(req),
         coins: 50,
@@ -791,7 +792,20 @@ router.post('/sync-user', verifyFirebaseToken, async (req, res, next) => {
         user.photoURL = photoUrl;
       }
       if (req.body.fcmToken) {
-        user.fcmToken = cleanString(req.body.fcmToken, 512, user.fcmToken);
+        const cleanTok = cleanString(req.body.fcmToken, 512, '');
+        if (cleanTok) {
+          user.fcmToken = cleanTok;
+          const prev = Array.isArray(user.fcmTokens) ? user.fcmTokens : [];
+          if (!prev.includes(cleanTok)) user.fcmTokens = [...prev, cleanTok];
+          await User.updateMany(
+            { userId: { $ne: user.userId }, fcmTokens: cleanTok },
+            { $pull: { fcmTokens: cleanTok } }
+          ).catch(() => {});
+          await User.updateMany(
+            { userId: { $ne: user.userId }, fcmToken: cleanTok },
+            { $set: { fcmToken: '' } }
+          ).catch(() => {});
+        }
       }
       user.lastIp = getClientIp(req);
       await user.save();
@@ -814,16 +828,26 @@ router.post('/logout', requireAuth, async (req, res, next) => {
   try {
     const allDevices = Boolean(req.body?.allDevices);
     const deviceKey = cleanString(req.body?.deviceKey || req.clientDeviceKey, 80);
+    const fcmToken = cleanString(req.body?.fcmToken, 512, '');
 
     if (req.authTokenPayload) {
       await revokeJwtToken(req.authTokenPayload);
     }
 
     if (allDevices) {
-      await User.updateOne({ userId: req.userId }, { $inc: { tokenVersion: 1 } });
+      await User.updateOne(
+        { userId: req.userId },
+        { $inc: { tokenVersion: 1 }, $set: { fcmToken: '', fcmTokens: [] } }
+      );
       await LoginSession.updateMany({ userId: req.userId }, { $set: { activeFlag: false } });
-    } else if (deviceKey) {
-      await LoginSession.updateMany({ userId: req.userId, deviceKey }, { $set: { activeFlag: false } });
+    } else {
+      if (fcmToken) {
+        await User.updateOne({ userId: req.userId }, { $pull: { fcmTokens: fcmToken } });
+        await User.updateOne({ userId: req.userId, fcmToken }, { $set: { fcmToken: '' } });
+      }
+      if (deviceKey) {
+        await LoginSession.updateMany({ userId: req.userId, deviceKey }, { $set: { activeFlag: false } });
+      }
     }
 
     return res.json({ ok: true });

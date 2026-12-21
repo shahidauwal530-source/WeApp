@@ -41,13 +41,20 @@ import com.example.data.remote.ApiClient
 import com.example.data.remote.LogoutRequest
 import com.example.data.remote.WeAppSocketManager
 import com.example.localization.stringsFor
+import android.Manifest
+import android.os.Build
 import com.example.notifications.FcmTokenRegistrar
+import com.example.notifications.InAppNotificationBus
+import com.example.notifications.InAppPushBanner
+import com.example.notifications.PushDeepLink
+import com.example.notifications.WeAppFirebaseMessagingService
 import com.example.permissions.WeAppPermissions
 import com.example.security.FirebaseAuthSyncService
 import com.example.security.GoogleAuthService
 import com.example.ui.FindFriendViewModel
 import com.example.ui.MainViewModel
 import com.example.ui.UiState
+import com.example.ui.components.InAppPushBannerOverlay
 import com.example.ui.components.MainTab
 import com.example.ui.components.WeAppBottomBar
 import com.example.ui.components.WeAppButton
@@ -104,9 +111,17 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         runCatching { Coil.setImageLoader(WeAppImageLoader.get(applicationContext)) }
         runCatching { enableEdgeToEdge() }
+        FcmTokenRegistrar.ensureChannels(applicationContext)
+        InAppNotificationBus.emitDeepLink(WeAppFirebaseMessagingService.parseDeepLink(intent))
         setContent {
             WeAppRoot()
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        InAppNotificationBus.emitDeepLink(WeAppFirebaseMessagingService.parseDeepLink(intent))
     }
 }
 
@@ -223,6 +238,8 @@ fun WeAppRoot() {
 
     fun handleSignOut(errorMessage: String? = null, infoMessage: String? = null) {
         val hadSession = activeSession != null
+        val knownFcmToken = localPrefs.fcmToken.trim()
+        InAppNotificationBus.activeChatId = null
         WeAppSocketManager.disconnect()
         activeSession = null
         requireLockCheckOnLoad = false
@@ -242,10 +259,12 @@ fun WeAppRoot() {
                         ApiClient.service().logout(
                             LogoutRequest(
                                 deviceKey = ApiClient.currentDeviceKey(),
-                                allDevices = false
+                                allDevices = false,
+                                fcmToken = knownFcmToken
                             )
                         )
                     }
+                    FcmTokenRegistrar.unregisterCurrentToken(context, prefsStore, knownFcmToken)
                 }
             }
             ApiClient.setAuthToken(null)
@@ -803,6 +822,82 @@ private fun MainWeAppScaffold(
     val density = androidx.compose.ui.platform.LocalDensity.current
     val isImeVisible = androidx.compose.foundation.layout.WindowInsets.ime.getBottom(density) > 0
 
+    // Keep activeChatId synced so neither FCM nor Socket.IO shows a banner for the open chat
+    DisposableEffect(activeChatId, currentTab, secondaryRoute) {
+        InAppNotificationBus.activeChatId =
+            if (secondaryRoute == SecondaryRoute.NONE && currentTab == MainTab.CHAT) activeChatId else null
+        onDispose {
+            InAppNotificationBus.activeChatId = null
+        }
+    }
+
+    // Ask notification permission gracefully on sign-in (Android 13+)
+    val pushPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        FcmTokenRegistrar.registerIfFirebaseAvailable(context, prefsStore, scope)
+    }
+    LaunchedEffect(profile.userId) {
+        if (profile.userId.isNotBlank()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                !WeAppPermissions.checkStatuses(context).notificationsGranted
+            ) {
+                runCatching { pushPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+            }
+            FcmTokenRegistrar.registerIfFirebaseAvailable(context, prefsStore, scope)
+        }
+    }
+
+    // Deep-link router for notification taps (works from closed, background, and in-app banner)
+    fun navigateToDeepLink(link: PushDeepLink) {
+        if (!link.isValid) return
+        when (link.type) {
+            "chat", "message" -> {
+                secondaryRoute = SecondaryRoute.NONE
+                currentTab = MainTab.CHAT
+                viewModel.openChat(link.resolvedId)
+            }
+            "post", "like_post", "comment_post", "following_post" -> {
+                secondaryRoute = SecondaryRoute.NONE
+                currentTab = MainTab.HOME
+                viewModel.openPostComments(link.resolvedId)
+            }
+            "reel", "video", "like_reel", "comment_reel", "following_reel" -> {
+                secondaryRoute = SecondaryRoute.NONE
+                currentTab = MainTab.VIDEO
+                viewModel.openVideoComments(link.resolvedId)
+            }
+            "profile", "follow" -> {
+                openUserProfile(link.resolvedId)
+            }
+        }
+    }
+
+    val pendingDeepLink by InAppNotificationBus.pendingDeepLink.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingDeepLink, profile.userId) {
+        val link = pendingDeepLink ?: return@LaunchedEffect
+        if (profile.userId.isBlank()) return@LaunchedEffect
+        InAppNotificationBus.consumeDeepLink()
+        navigateToDeepLink(link)
+    }
+
+    var activeInAppBanner by remember { mutableStateOf<InAppPushBanner?>(null) }
+    LaunchedEffect(Unit) {
+        InAppNotificationBus.banners.collect { banner ->
+            val viewingSameChat = (banner.deepLink.type == "chat" || banner.deepLink.type == "message") &&
+                banner.deepLink.resolvedId == InAppNotificationBus.activeChatId
+            if (!viewingSameChat) {
+                activeInAppBanner = banner
+            }
+        }
+    }
+    LaunchedEffect(activeInAppBanner?.id) {
+        if (activeInAppBanner != null) {
+            delay(4_200L)
+            activeInAppBanner = null
+        }
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
@@ -1049,10 +1144,10 @@ private fun MainWeAppScaffold(
                     currentUser = profile,
                     strings = strings,
                     loadingActions = loadingActions,
-                    onSaveNotificationSettings = { likes, comments, follows, messages, challenges, live, friendRequests, push, sound, vibration, email ->
+                    onSaveNotificationSettings = { likes, comments, follows, messages, challenges, live, friendRequests, push, sound, vibration, email, followingPosts ->
                         viewModel.updateNotificationSettings(
                             likes, comments, follows, messages, challenges, live,
-                            friendRequests, push, sound, vibration, email,
+                            friendRequests, push, sound, vibration, email, followingPosts,
                             onDone = { secondaryRoute = SecondaryRoute.SETTINGS }
                         )
                     },
@@ -1570,6 +1665,16 @@ private fun MainWeAppScaffold(
                     }
                 }
             }
+
+            InAppPushBannerOverlay(
+                banner = activeInAppBanner,
+                onClick = { banner ->
+                    activeInAppBanner = null
+                    navigateToDeepLink(banner.deepLink)
+                },
+                onDismiss = { activeInAppBanner = null },
+                modifier = Modifier.align(Alignment.TopCenter)
+            )
         }
     }
 }

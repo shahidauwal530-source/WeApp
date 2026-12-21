@@ -507,6 +507,7 @@ class MainViewModel(
         notifSound: Boolean,
         notifVibration: Boolean,
         notifEmail: Boolean,
+        notifFollowingPosts: Boolean = false,
         onDone: () -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -514,7 +515,8 @@ class MainViewModel(
             try {
                 val res = repository.updateNotificationSettings(
                     notifLikes, notifComments, notifFollows, notifMessages, notifChallenges,
-                    notifLive, notifFriendRequests, notifPush, notifSound, notifVibration, notifEmail
+                    notifLive, notifFriendRequests, notifPush, notifSound, notifVibration, notifEmail,
+                    notifFollowingPosts
                 )
                 res.fold(
                     onSuccess = {

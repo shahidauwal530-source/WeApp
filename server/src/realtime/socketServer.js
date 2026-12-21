@@ -6,11 +6,23 @@ const { areUsersBlocked } = require('../utils/blocks');
 
 let ioInstance = null;
 const onlineSocketsByUser = new Map();
+const activeChatBySocket = new Map();
 
 function isUserOnline(userId) {
   if (!userId) return false;
   const set = onlineSocketsByUser.get(String(userId));
   return Boolean(set && set.size > 0);
+}
+
+function isUserViewingChat(userId, chatId) {
+  if (!userId || !chatId) return false;
+  const set = onlineSocketsByUser.get(String(userId));
+  if (!set || set.size === 0) return false;
+  const target = String(chatId);
+  for (const socketId of set) {
+    if (activeChatBySocket.get(socketId) === target) return true;
+  }
+  return false;
 }
 
 function getOnlineUserIds() {
@@ -96,6 +108,7 @@ function attachSocketServer(httpServer) {
     }
 
     socket.on('disconnect', () => {
+      activeChatBySocket.delete(socket.id);
       if (!uid) return;
       const set = onlineSocketsByUser.get(uid);
       if (set) {
@@ -131,6 +144,7 @@ function attachSocketServer(httpServer) {
           }
         }
         await socket.join(`chat:${chatId}`);
+        activeChatBySocket.set(socket.id, chatId);
         return ack?.({ ok: true, chatId });
       } catch (_) {
         return ack?.({ ok: false, error: 'Unable to join chat room' });
@@ -139,6 +153,9 @@ function attachSocketServer(httpServer) {
 
     socket.on('chat:leave', async (payload = {}) => {
       const chatId = cleanString(payload?.chatId, 140);
+      if (!chatId || activeChatBySocket.get(socket.id) === chatId) {
+        activeChatBySocket.delete(socket.id);
+      }
       if (chatId) await socket.leave(`chat:${chatId}`);
     });
 
@@ -242,6 +259,7 @@ module.exports = {
   attachSocketServer,
   getIo,
   isUserOnline,
+  isUserViewingChat,
   getOnlineUserIds,
   emitToUser,
   emitToChat,

@@ -4,6 +4,7 @@ import okhttp3.ResponseBody
 import retrofit2.http.Body
 import retrofit2.http.DELETE
 import retrofit2.http.GET
+import retrofit2.http.HTTP
 import retrofit2.http.Header
 import retrofit2.http.PATCH
 import retrofit2.http.POST
@@ -594,6 +595,9 @@ interface WeAppApiService {
 
     @PUT("api/safety/push-token")
     suspend fun registerPushToken(@Body body: RegisterPushTokenRequest): OkResponse
+
+    @HTTP(method = "DELETE", path = "api/safety/push-token", hasBody = true)
+    suspend fun removePushToken(@Body body: RegisterPushTokenRequest): OkResponse
 
     // --- Media Upload ---
 

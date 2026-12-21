@@ -25,7 +25,7 @@ const {
 const { getBlockedAndMutedUserIdsFor, areUsersBlocked } = require('../utils/blocks');
 const { detectBadLanguage, normalizePostPrivacy } = require('../utils/moderation');
 const { destroyCloudinaryMedia } = require('../config/cloudinary');
-const { notifyUser } = require('../services/notificationService');
+const { notifyUser, notifyFollowersOfNewContent } = require('../services/notificationService');
 const { emitBroadcast } = require('../realtime/socketServer');
 
 const router = express.Router();
@@ -390,6 +390,14 @@ router.post('/posts', requireAuth, requireEmailVerified, postRateLimiter, async 
         authorId: req.userId,
         createdAt: Date.now()
       });
+      notifyFollowersOfNewContent({
+        authorId: req.userId,
+        authorName: req.user.displayName,
+        avatarUrl: req.user.photoUrl || req.user.photoURL || '',
+        kind: 'post',
+        targetId: String(created._id),
+        previewText: content || 'Shared a new photo or video'
+      }).catch(() => {});
     }
 
     return res.status(201).json({ post: serializePost(created.toObject()) });
@@ -533,6 +541,7 @@ router.post('/posts/:postId/like', requireAuth, async (req, res, next) => {
         receiverId: post.authorId,
         actorId: req.userId,
         actorName: req.user.displayName,
+        avatarUrl: req.user.photoUrl || req.user.photoURL || '',
         notifType: 'like',
         title: `${req.user.displayName} liked your post`,
         body: (post.content || 'View your post on WeApp').slice(0, 80),
@@ -607,6 +616,7 @@ router.post('/posts/:postId/comments', requireAuth, commentRateLimiter, async (r
       receiverId: post.authorId,
       actorId: req.userId,
       actorName: req.user.displayName,
+      avatarUrl: req.user.photoUrl || req.user.photoURL || '',
       notifType: 'comment',
       title: `${req.user.displayName} commented on your post`,
       body: text.slice(0, 90),

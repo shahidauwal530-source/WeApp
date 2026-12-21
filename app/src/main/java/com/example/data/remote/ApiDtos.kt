@@ -443,7 +443,8 @@ data class VerifyTwoFactorRequest(
 @Keep
 data class LogoutRequest(
     val deviceKey: String,
-    val allDevices: Boolean = false
+    val allDevices: Boolean = false,
+    val fcmToken: String = ""
 )
 
 @Keep
@@ -588,7 +589,8 @@ data class UpdateNotificationsRequest(
     val notifPush: Boolean,
     val notifSound: Boolean,
     val notifVibration: Boolean,
-    val notifEmail: Boolean
+    val notifEmail: Boolean,
+    val notifFollowingPosts: Boolean = false
 )
 
 @Keep

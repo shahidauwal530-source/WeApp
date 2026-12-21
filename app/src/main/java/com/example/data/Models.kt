@@ -73,6 +73,7 @@ data class PrivateUser(
     val notifSound: Boolean = true,
     val notifVibration: Boolean = true,
     val notifEmail: Boolean = false,
+    val notifFollowingPosts: Boolean = false,
     val lastSeenHomeAt: Long? = null,
     val lastSeenVideoAt: Long? = null,
     val createdAt: Long? = null,

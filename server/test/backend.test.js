@@ -595,4 +595,92 @@ test('lazy Home/Video loading metadata, /api/feed/new-counts, /api/feed/last-see
   assert.match(socketSrc, /emitBroadcast/);
 });
 
+test('FCM multi-device tokens, logout cleanup, active-chat suppression, channels, #7B2FF7 accent, and follower opt-in work cleanly', () => {
+  const userModelSrc = fs.readFileSync(path.join(serverRoot, 'src/models/User.js'), 'utf8');
+  assert.match(userModelSrc, /fcmTokens:\s*\{\s*type:\s*\[String\],\s*default:\s*\[\]\s*\}/);
+  assert.match(userModelSrc, /notifFollowingPosts:\s*\{\s*type:\s*Boolean,\s*default:\s*false\s*\}/);
 
+  const safetySrc = fs.readFileSync(path.join(serverRoot, 'src/routes/safety.js'), 'utf8');
+  assert.match(safetySrc, /router\.put\('\/push-token'/);
+  assert.match(safetySrc, /router\.post\('\/push-token'/);
+  assert.match(safetySrc, /router\.delete\('\/push-token'/);
+  assert.match(safetySrc, /\$addToSet:\s*\{\s*fcmTokens:\s*fcmToken\s*\}/);
+
+  const authSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/auth.js'), 'utf8');
+  assert.match(authSrc, /\$pull:\s*\{\s*fcmTokens:\s*fcmToken\s*\}/);
+
+  const socketSrc = fs.readFileSync(path.join(serverRoot, 'src/realtime/socketServer.js'), 'utf8');
+  assert.match(socketSrc, /isUserViewingChat/);
+
+  const usersSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/users.js'), 'utf8');
+  assert.match(usersSrc, /notifFollowingPosts/);
+
+  const chatsSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/chats.js'), 'utf8');
+  assert.match(chatsSrc, /skipIfViewingChat:\s*true/);
+  assert.match(chatsSrc, /isChatMuted/);
+
+  const feedSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/feed.js'), 'utf8');
+  assert.match(feedSrc, /notifyFollowersOfNewContent/);
+
+  const videosSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/videos.js'), 'utf8');
+  assert.match(videosSrc, /notifyFollowersOfNewContent/);
+
+  // Unit-test notificationService helpers directly with mocked Mongoose/Firebase
+  const originalLoad = Module._load;
+  Module._load = function mockedLoad(request, parent, isMain) {
+    if (request === '../config/firebase') return { admin: null, hasServiceAccount: false };
+    if (request === '../models') {
+      return { User: {}, UserFollow: {}, UserNotification: {}, serializeEntity: (x) => x };
+    }
+    if (request === '../utils/blocks') return { areUsersBlocked: async () => false };
+    if (request === '../realtime/socketServer') {
+      return { emitToUser() {}, isUserViewingChat: () => false };
+    }
+    return originalLoad.call(this, request, parent, isMain);
+  };
+  let notifSvc;
+  try {
+    const svcPath = path.join(serverRoot, 'src/services/notificationService.js');
+    delete require.cache[svcPath];
+    notifSvc = require(svcPath);
+  } finally {
+    Module._load = originalLoad;
+  }
+
+  assert.equal(notifSvc.ANDROID_ACCENT_COLOR, '#7B2FF7');
+  assert.equal(notifSvc.resolveChannelId('chat_message'), 'weapp_messages');
+  assert.equal(notifSvc.resolveChannelId('follow'), 'weapp_follows');
+  assert.equal(notifSvc.resolveChannelId('like'), 'weapp_likes_comments');
+  assert.equal(notifSvc.resolveChannelId('reel_comment'), 'weapp_likes_comments');
+
+  assert.equal(notifSvc.resolvePayloadType('chat_message'), 'chat');
+  assert.equal(notifSvc.resolvePayloadType('like'), 'post');
+  assert.equal(notifSvc.resolvePayloadType('reel_comment'), 'reel');
+  assert.equal(notifSvc.resolvePayloadType('follow'), 'profile');
+
+  assert.equal(notifSvc.isInvalidFcmTokenError({ code: 'messaging/registration-token-not-registered' }), true);
+  assert.equal(notifSvc.isInvalidFcmTokenError({ code: 'messaging/invalid-registration-token' }), true);
+  assert.equal(notifSvc.isInvalidFcmTokenError({ code: 'messaging/server-unavailable' }), false);
+
+  assert.equal(notifSvc.shouldDeliverCategory({ notifFollowingPosts: false }, 'following_post'), false);
+  assert.equal(notifSvc.shouldDeliverCategory({ notifFollowingPosts: true }, 'following_post'), true);
+  assert.equal(notifSvc.shouldDeliverCategory({ notifFollowingPosts: true }, 'following_reel'), true);
+
+  const chatData = notifSvc.buildFcmDataMap({
+    payloadType: 'chat',
+    notifType: 'chat_message',
+    targetId: 'chat_42',
+    notificationId: 'n_1',
+    title: 'Amina',
+    body: 'Hello!',
+    avatarUrl: 'https://example.com/a.jpg',
+    badge: 5,
+    isMuted: false,
+    channelId: 'weapp_messages'
+  });
+  assert.equal(chatData.type, 'chat');
+  assert.equal(chatData.conversationId, 'chat_42');
+  assert.equal(chatData.badge, '5');
+  assert.equal(chatData.channelId, 'weapp_messages');
+  assert.equal(chatData.muted, 'false');
+});

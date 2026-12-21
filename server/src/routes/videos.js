@@ -4,7 +4,7 @@ const { requireAuth, requireEmailVerified } = require('../middleware/auth');
 const { postRateLimiter, commentRateLimiter } = require('../middleware/rateLimiters');
 const { cleanString, cleanInt, cleanBoolean, sanitizeHttpsMediaUrl, rejectSuspiciousPayload } = require('../middleware/sanitize');
 const { getBlockedAndMutedUserIdsFor, areUsersBlocked } = require('../utils/blocks');
-const { notifyUser } = require('../services/notificationService');
+const { notifyUser, notifyFollowersOfNewContent } = require('../services/notificationService');
 const { emitBroadcast } = require('../realtime/socketServer');
 
 const router = express.Router();
@@ -109,6 +109,14 @@ router.post('/', requireAuth, requireEmailVerified, postRateLimiter, async (req,
       authorId: req.userId,
       createdAt: Date.now()
     });
+    notifyFollowersOfNewContent({
+      authorId: req.userId,
+      authorName: req.user.displayName,
+      avatarUrl: req.user.photoUrl || req.user.photoURL || '',
+      kind: 'reel',
+      targetId: String(created._id),
+      previewText: cleanString(req.body.caption, 120, '') || title
+    }).catch(() => {});
 
     return res.status(201).json({ ok: true });
   } catch (err) {
@@ -136,6 +144,7 @@ router.post('/:videoId/like', requireAuth, async (req, res, next) => {
         receiverId: video.authorId,
         actorId: req.userId,
         actorName: req.user.displayName,
+        avatarUrl: req.user.photoUrl || req.user.photoURL || '',
         notifType: 'reel_like',
         title: `${req.user.displayName} liked your reel`,
         body: video.title,
@@ -210,6 +219,7 @@ router.post('/:videoId/comments', requireAuth, commentRateLimiter, async (req, r
       receiverId: video.authorId,
       actorId: req.userId,
       actorName: req.user.displayName,
+      avatarUrl: req.user.photoUrl || req.user.photoURL || '',
       notifType: 'reel_comment',
       title: `${req.user.displayName} commented on your reel`,
       body: text.slice(0, 90),

@@ -1,13 +1,36 @@
-const { User, UserNotification, serializeEntity } = require('../models');
+const { User, UserFollow, UserNotification, serializeEntity } = require('../models');
 const { admin, hasServiceAccount } = require('../config/firebase');
 const { areUsersBlocked } = require('../utils/blocks');
-const { emitToUser } = require('../realtime/socketServer');
+const { emitToUser, isUserViewingChat } = require('../realtime/socketServer');
+
+const ANDROID_ACCENT_COLOR = '#7B2FF7';
+
+const CHANNEL_MESSAGES = 'weapp_messages';
+const CHANNEL_LIKES_COMMENTS = 'weapp_likes_comments';
+const CHANNEL_FOLLOWS = 'weapp_follows';
+
+function resolveChannelId(notifType) {
+  if (notifType === 'chat_message' || notifType === 'chat') return CHANNEL_MESSAGES;
+  if (notifType === 'follow' || notifType === 'friend_request' || notifType === 'friend_accepted') {
+    return CHANNEL_FOLLOWS;
+  }
+  return CHANNEL_LIKES_COMMENTS;
+}
+
+function resolvePayloadType(notifType) {
+  if (notifType === 'chat_message' || notifType === 'chat') return 'chat';
+  if (notifType === 'reel_like' || notifType === 'reel_comment' || notifType === 'following_reel') return 'reel';
+  if (notifType === 'like' || notifType === 'comment' || notifType === 'following_post') return 'post';
+  if (notifType === 'follow' || notifType === 'friend_request' || notifType === 'friend_accepted') return 'profile';
+  return String(notifType || 'general');
+}
 
 function shouldDeliverCategory(user, notifType) {
   if (!user) return true;
   if (notifType === 'like' || notifType === 'reel_like') return user.notifLikes !== false;
   if (notifType === 'comment' || notifType === 'reel_comment') return user.notifComments !== false;
   if (notifType === 'follow') return user.notifFollows !== false;
+  if (notifType === 'following_post' || notifType === 'following_reel') return Boolean(user.notifFollowingPosts);
   if (notifType === 'chat_message' || notifType === 'chat') return user.notifMessages !== false;
   if (notifType === 'challenge') return user.notifChallenges !== false;
   if (notifType === 'live') return user.notifLive !== false;
@@ -15,54 +38,168 @@ function shouldDeliverCategory(user, notifType) {
   return true;
 }
 
-async function sendOptionalFcm(fcmToken, title, body, dataMap) {
-  if (!fcmToken) return { sent: false };
+function isInvalidFcmTokenError(err) {
+  const code = String(err?.code || err?.errorInfo?.code || '').toLowerCase();
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    code.includes('registration-token-not-registered') ||
+    code.includes('invalid-registration-token') ||
+    code.includes('invalid-argument') && msg.includes('registration token') ||
+    msg.includes('requested entity was not found') ||
+    msg.includes('notregistered')
+  );
+}
+
+async function removeInvalidFcmToken(userId, badToken) {
+  if (!userId || !badToken) return;
   try {
-    if (hasServiceAccount) {
-      await admin.messaging().send({
-        token: fcmToken,
-        notification: { title, body },
-        data: dataMap,
-        android: { priority: 'high' }
-      });
-      return { sent: true, provider: 'firebase-admin' };
-    }
-    const legacyKey = (process.env.FCM_SERVER_KEY || '').trim();
-    if (legacyKey && typeof fetch === 'function') {
-      const resp = await fetch('https://fcm.googleapis.com/fcm/send', {
-        method: 'POST',
-        signal: AbortSignal.timeout(10000),
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `key=${legacyKey}`
-        },
-        body: JSON.stringify({
-          to: fcmToken,
-          priority: 'high',
-          notification: { title, body },
-          data: dataMap
-        })
-      });
-      return { sent: resp.ok, provider: 'fcm-legacy' };
-    }
+    await User.updateOne({ userId }, { $pull: { fcmTokens: badToken } });
+    await User.updateOne({ userId, fcmToken: badToken }, { $set: { fcmToken: '' } });
   } catch (err) {
-    console.warn('[PUSH_FCM] Skipped:', err?.message || err);
+    console.warn('[PUSH_FCM] Failed cleaning invalid token:', err?.message || err);
   }
-  return { sent: false };
+}
+
+function collectUniqueTokens(user) {
+  const out = new Set();
+  if (Array.isArray(user?.fcmTokens)) {
+    for (const t of user.fcmTokens) {
+      const clean = String(t || '').trim();
+      if (clean) out.add(clean);
+    }
+  }
+  const legacy = String(user?.fcmToken || '').trim();
+  if (legacy) out.add(legacy);
+  return Array.from(out);
+}
+
+function buildFcmDataMap({
+  payloadType,
+  notifType,
+  targetId,
+  notificationId,
+  title,
+  body,
+  avatarUrl,
+  badge,
+  isMuted,
+  channelId
+}) {
+  const data = {
+    type: String(payloadType || 'general'),
+    notifType: String(notifType || 'system'),
+    id: String(targetId || ''),
+    targetId: String(targetId || ''),
+    notificationId: String(notificationId || ''),
+    title: String(title || 'WeApp'),
+    body: String(body || ''),
+    avatarUrl: String(avatarUrl || ''),
+    badge: String(Number.isFinite(badge) ? Math.max(0, Math.floor(badge)) : 0),
+    muted: isMuted ? 'true' : 'false',
+    channelId: String(channelId || CHANNEL_LIKES_COMMENTS)
+  };
+  if (payloadType === 'chat' && targetId) data.conversationId = String(targetId);
+  if (payloadType === 'post' && targetId) data.postId = String(targetId);
+  if (payloadType === 'reel' && targetId) data.reelId = String(targetId);
+  if (payloadType === 'profile' && targetId) data.userId = String(targetId);
+  return data;
+}
+
+async function sendFcmToUserTokens({
+  receiverId,
+  tokens,
+  title,
+  body,
+  dataMap,
+  channelId,
+  badge = 0,
+  soundEnabled = true,
+  vibrationEnabled = true,
+  isMuted = false,
+  avatarUrl = ''
+}) {
+  if (!Array.isArray(tokens) || tokens.length === 0) return { sent: 0 };
+  if (!hasServiceAccount) {
+    return { sent: 0, skipped: 'missing_service_account' };
+  }
+
+  const safeBadge = Number.isFinite(badge) ? Math.max(0, Math.floor(badge)) : 0;
+  let sentCount = 0;
+
+  await Promise.all(
+    tokens.map(async (token) => {
+      try {
+        const message = {
+          token,
+          data: dataMap,
+          android: {
+            priority: 'high'
+          },
+          apns: {
+            headers: {
+              'apns-priority': isMuted ? '5' : '10'
+            },
+            payload: {
+              aps: {
+                badge: safeBadge,
+                ...(isMuted
+                  ? { 'content-available': 1 }
+                  : {
+                      alert: { title, body },
+                      ...(soundEnabled ? { sound: 'default' } : {})
+                    })
+              }
+            }
+          }
+        };
+
+        if (!isMuted) {
+          message.notification = {
+            title,
+            body,
+            ...(avatarUrl ? { imageUrl: avatarUrl } : {})
+          };
+          message.android.notification = {
+            channelId,
+            color: ANDROID_ACCENT_COLOR,
+            notificationCount: safeBadge > 0 ? safeBadge : undefined,
+            ...(soundEnabled ? { sound: 'default' } : {}),
+            ...(vibrationEnabled ? { defaultVibrateTimings: true } : {}),
+            ...(avatarUrl ? { imageUrl: avatarUrl } : {})
+          };
+        }
+
+        await admin.messaging().send(message);
+        sentCount += 1;
+      } catch (err) {
+        if (isInvalidFcmTokenError(err)) {
+          await removeInvalidFcmToken(receiverId, token);
+        } else {
+          console.warn('[PUSH_FCM] Delivery error:', err?.code || '', err?.message || err);
+        }
+      }
+    })
+  );
+
+  return { sent: sentCount, provider: 'firebase-admin' };
 }
 
 /**
- * Persists a notification in MongoDB, emits a real-time Socket.IO `notification:push`
- * to the recipient's active sockets, and triggers optional FCM push when offline.
+ * Persists a notification in MongoDB, emits real-time Socket.IO `notification:push`
+ * to active sockets, and delivers FCM push to all registered device tokens via firebase-admin.
  */
 async function notifyUser({
   receiverId,
   actorId,
   actorName = 'WeApp',
+  avatarUrl = '',
   notifType = 'system',
   title = 'WeApp',
   body = 'New activity on WeApp',
   targetId = '',
+  badge = null,
+  isChatMuted = false,
+  skipIfViewingChat = true,
   persistNotification = true
 }) {
   try {
@@ -81,7 +218,7 @@ async function notifyUser({
       $or: [{ userId: cleanReceiver }, { firebaseUid: cleanReceiver }],
       accountStatus: { $ne: 'deleted' }
     })
-      .select('userId firebaseUid fcmToken notifPush mutedUsers notifLikes notifComments notifFollows notifMessages notifChallenges notifLive notifFriendRequests')
+      .select('userId firebaseUid fcmToken fcmTokens notifPush notifSound notifVibration mutedUsers notifLikes notifComments notifFollows notifFollowingPosts notifMessages notifChallenges notifLive notifFriendRequests')
       .lean();
 
     if (!receiver) return { ok: false, skipped: true };
@@ -91,25 +228,31 @@ async function notifyUser({
       return { ok: false, skipped: true };
     }
 
-    const isMuted = cleanActor && Array.isArray(receiver.mutedUsers) && receiver.mutedUsers.includes(cleanActor);
-    if (isMuted || !shouldDeliverCategory(receiver, notifType)) {
+    const isUserMuted = cleanActor && Array.isArray(receiver.mutedUsers) && receiver.mutedUsers.includes(cleanActor);
+    if (isUserMuted || !shouldDeliverCategory(receiver, notifType)) {
       return { ok: false, mutedOrDisabled: true };
     }
+
+    const payloadType = resolvePayloadType(notifType);
+    const channelId = resolveChannelId(notifType);
+    const isViewingThisChat =
+      skipIfViewingChat && payloadType === 'chat' && targetId && isUserViewingChat(canonicalReceiverId, targetId);
 
     let serialized = {
       id: `notif_${Date.now()}`,
       userId: canonicalReceiverId,
       actorId: cleanActor || canonicalReceiverId,
       actorName: String(actorName || 'WeApp'),
+      avatarUrl: String(avatarUrl || ''),
       notifType: String(notifType || 'system'),
       title: String(title || 'WeApp'),
       body: String(body || ''),
       targetId: String(targetId || ''),
-      readFlag: false,
+      readFlag: Boolean(isViewingThisChat),
       createdAt: Date.now()
     };
 
-    if (persistNotification) {
+    if (persistNotification && !isViewingThisChat) {
       const doc = await UserNotification.create({
         receiverUid: receiver.firebaseUid || canonicalReceiverId,
         userId: canonicalReceiverId,
@@ -125,27 +268,58 @@ async function notifyUser({
         isRead: false,
         readFlag: false
       });
-      serialized = serializeEntity(doc.toObject());
+      serialized = {
+        ...serializeEntity(doc.toObject()),
+        avatarUrl: String(avatarUrl || '')
+      };
+    }
+
+    // Never push or show banner for a chat the recipient is currently viewing
+    if (isViewingThisChat) {
+      return { ok: true, skippedViewingChat: true };
     }
 
     const roomIds = [canonicalReceiverId, receiver.firebaseUid].filter(Boolean);
     const pushEnabled = receiver.notifPush !== false;
+    const soundEnabled = receiver.notifSound !== false && !isChatMuted;
+    const vibrationEnabled = receiver.notifVibration !== false && !isChatMuted;
 
-    // Real-time Socket.IO push notification delivery
-    if (pushEnabled) {
+    const dataMap = buildFcmDataMap({
+      payloadType,
+      notifType: serialized.notifType,
+      targetId: serialized.targetId,
+      notificationId: String(serialized.id || ''),
+      title: serialized.title,
+      body: serialized.body,
+      avatarUrl,
+      badge: badge ?? 0,
+      isMuted: isChatMuted,
+      channelId
+    });
+
+    // Real-time Socket.IO notification event (skip banner if muted)
+    if (pushEnabled && !isChatMuted) {
       emitToUser(roomIds, 'notification:push', {
         ...serialized,
-        type: serialized.notifType
+        ...dataMap,
+        type: payloadType
       });
     }
 
-    if (pushEnabled && receiver.fcmToken) {
-      await sendOptionalFcm(receiver.fcmToken.trim(), serialized.title, serialized.body, {
-        type: serialized.notifType,
-        targetId: serialized.targetId,
-        notificationId: String(serialized.id || ''),
+    const tokens = collectUniqueTokens(receiver);
+    if (pushEnabled && tokens.length > 0) {
+      await sendFcmToUserTokens({
+        receiverId: canonicalReceiverId,
+        tokens,
         title: serialized.title,
-        body: serialized.body
+        body: serialized.body,
+        dataMap,
+        channelId,
+        badge: badge ?? 0,
+        soundEnabled,
+        vibrationEnabled,
+        isMuted: isChatMuted,
+        avatarUrl
       });
     }
 
@@ -167,17 +341,87 @@ async function notifyUsers(recipientIds, payload, excludeUserId = '') {
         receiverId,
         actorId: payload.actorId || excludeUserId,
         actorName: payload.actorName,
+        avatarUrl: payload.avatarUrl || '',
         notifType: payload.notifType || payload.type || 'system',
         title: payload.title,
         body: payload.body,
         targetId: payload.targetId || '',
+        badge: typeof payload.getBadge === 'function' ? payload.getBadge(receiverId) : payload.badge,
+        isChatMuted: typeof payload.isMutedFor === 'function' ? payload.isMutedFor(receiverId) : Boolean(payload.isChatMuted),
+        skipIfViewingChat: payload.skipIfViewingChat !== false,
         persistNotification: payload.persistNotification !== false
       })
     )
   );
 }
 
+/**
+ * Sends push ONLY to followers who explicitly enabled `notifFollowingPosts`.
+ * Everyone else gets silent badge updates via `feed:new_post` / `feed:new_reel`.
+ */
+async function notifyFollowersOfNewContent({
+  authorId,
+  authorName,
+  avatarUrl = '',
+  kind = 'post', // 'post' | 'reel'
+  targetId,
+  previewText = ''
+}) {
+  try {
+    if (!authorId || !targetId) return { ok: false, skipped: true };
+    const followRows = await UserFollow.find({ targetUserId: authorId }).select('userId').limit(500).lean();
+    const followerIds = followRows.map((r) => String(r.userId || '').trim()).filter((id) => id && id !== authorId);
+    if (followerIds.length === 0) return { ok: true, notified: 0 };
+
+    const optedInUsers = await User.find({
+      userId: { $in: followerIds },
+      notifFollowingPosts: true,
+      notifPush: { $ne: false },
+      accountStatus: { $ne: 'deleted' }
+    })
+      .select('userId')
+      .lean();
+
+    if (optedInUsers.length === 0) return { ok: true, notified: 0 };
+
+    const notifType = kind === 'reel' ? 'following_reel' : 'following_post';
+    const title = kind === 'reel' ? `${authorName} posted a new reel` : `${authorName} shared a new post`;
+    const body = String(previewText || (kind === 'reel' ? 'Tap to watch on WeApp' : 'Tap to read on WeApp')).slice(0, 120);
+
+    await Promise.all(
+      optedInUsers.map((u) =>
+        notifyUser({
+          receiverId: u.userId,
+          actorId: authorId,
+          actorName,
+          avatarUrl,
+          notifType,
+          title,
+          body,
+          targetId,
+          persistNotification: true
+        })
+      )
+    );
+    return { ok: true, notified: optedInUsers.length };
+  } catch (err) {
+    console.warn('[PUSH_FOLLOWERS] Error:', err?.message || err);
+    return { ok: false, error: err?.message };
+  }
+}
+
 module.exports = {
   notifyUser,
-  notifyUsers
+  notifyUsers,
+  notifyFollowersOfNewContent,
+  isInvalidFcmTokenError,
+  removeInvalidFcmToken,
+  resolveChannelId,
+  resolvePayloadType,
+  buildFcmDataMap,
+  shouldDeliverCategory,
+  CHANNEL_MESSAGES,
+  CHANNEL_LIKES_COMMENTS,
+  CHANNEL_FOLLOWS,
+  ANDROID_ACCENT_COLOR
 };

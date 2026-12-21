@@ -487,22 +487,35 @@ router.post('/:chatId/messages', requireAuth, chatMessageRateLimiter, async (req
     // Emit accurate per-receiver unreadCount & totalUnreadCount
     await emitUnreadCountsToParticipants(thread.toObject(), { excludeUserId: req.userId });
 
-    const unmutedRecipients = (thread.participantIds || []).filter((pid) => {
-      if (pid === req.userId) return false;
-      return !getMemberState(thread, pid).isMuted;
-    });
-    if (unmutedRecipients.length > 0) {
-      notifyUsers(
-        unmutedRecipients,
-        {
-          actorId: req.userId,
-          actorName: req.user.displayName,
-          notifType: 'chat_message',
-          title: thread.isGroup ? `${req.user.displayName} in ${thread.groupName || 'Group'}` : req.user.displayName,
-          body: text.slice(0, 120),
-          targetId: chatId
-        },
-        req.userId
+    const recipientIds = (thread.participantIds || []).filter((pid) => pid && pid !== req.userId);
+    if (recipientIds.length > 0) {
+      const senderAvatar = req.user.photoUrl || req.user.photoURL || '';
+      const messageTitle = thread.isGroup ? (thread.groupName || 'Group Chat') : req.user.displayName;
+      const messageBody = thread.isGroup
+        ? `${req.user.displayName}: ${text.slice(0, 120)}`
+        : text.slice(0, 120);
+      Promise.all(
+        recipientIds.map(async (pid) => {
+          const totalUnread = await computeTotalUnreadForUser(pid).catch(() => 0);
+          const isChatMuted = Boolean(getMemberState(thread, pid).isMuted);
+          return notifyUsers(
+            [pid],
+            {
+              actorId: req.userId,
+              actorName: req.user.displayName,
+              avatarUrl: senderAvatar,
+              notifType: 'chat_message',
+              title: messageTitle,
+              body: messageBody,
+              targetId: chatId,
+              badge: totalUnread,
+              isChatMuted,
+              skipIfViewingChat: true,
+              persistNotification: !isChatMuted
+            },
+            req.userId
+          );
+        })
       ).catch(() => {});
     }
 
