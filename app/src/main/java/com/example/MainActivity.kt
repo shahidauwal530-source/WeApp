@@ -1632,6 +1632,7 @@ private fun MainWeAppScaffold(
                             onOpenWallet = { secondaryRoute = SecondaryRoute.WALLET },
                             onOpenMarketplace = { secondaryRoute = SecondaryRoute.MARKETPLACE },
                             onOpenLive = { secondaryRoute = SecondaryRoute.LIVE },
+                            onOpenFriends = { secondaryRoute = SecondaryRoute.FIND_FRIENDS },
                             onOpenSubscription = { secondaryRoute = SecondaryRoute.SUBSCRIPTION },
                             onOpenSettings = { secondaryRoute = SecondaryRoute.SETTINGS },
                             onToggleLikePost = { viewModel.toggleLikePost(it) },

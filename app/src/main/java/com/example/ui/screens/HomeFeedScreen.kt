@@ -18,8 +18,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
@@ -38,6 +40,9 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
@@ -126,6 +131,10 @@ fun HomeFeedScreen(
     var postText by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("Social") }
     var selectedPrivacy by remember { mutableStateOf("Public") }
+    var postLocation by remember(currentUser.city) { mutableStateOf(currentUser.city) }
+    var showLocationInput by remember { mutableStateOf(false) }
+    var showCreatePostScreen by remember { mutableStateOf(false) }
+    var showHomeMoreMenu by remember { mutableStateOf(false) }
     var selectedMediaUrl by remember { mutableStateOf("") }
     var selectedMediaType by remember { mutableStateOf("none") }
     var previewVideoUri by remember { mutableStateOf<String?>(null) }
@@ -269,90 +278,70 @@ fun HomeFeedScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        // Top Header Bar
+        // Top Header Bar — 4 labeled actions on the right, fits cleanly at 360dp with no clipping
         Surface(
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
             tonalElevation = 4.dp
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = strings.appName,
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(currentUser.countryFlag, style = MaterialTheme.typography.titleMedium)
-                        if (!currentUser.plan.equals("FREE", ignoreCase = true)) {
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = WePurple.copy(alpha = 0.14f),
-                                border = BorderStroke(1.dp, WePurple)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Filled.Verified,
-                                        contentDescription = "PRO Active",
-                                        tint = WePurple,
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                    Text(
-                                        text = "PRO Active",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = WePurple,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
-                    }
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     Text(
-                        text = strings.tagline,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = strings.appName,
+                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 21.sp),
+                        color = WeEmerald,
+                        fontWeight = FontWeight.ExtraBold,
                         maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis
                     )
-                }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    WeAppIconButton(
-                        onClick = onOpenFriends,
-                        modifier = Modifier.testTag("home_friends_button")
-                    ) {
+                    Text(
+                        text = currentUser.countryFlag,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1
+                    )
+                    if (!currentUser.plan.equals("FREE", ignoreCase = true)) {
                         Icon(
-                            imageVector = Icons.Filled.People,
-                            contentDescription = "Friends",
-                            tint = WeFacebookBlue
+                            imageVector = Icons.Filled.Verified,
+                            contentDescription = "PRO Active",
+                            tint = WePurple,
+                            modifier = Modifier.size(16.dp)
                         )
                     }
-                    WeAppIconButton(
-                        onClick = onOpenSearch,
-                        modifier = Modifier.testTag("home_search_button")
+                }
+
+                // Strictly 4 items on top right: Search, Notifications (badge), Coins, Settings
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(0.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    HomeTopBarAction(
+                        label = "Search",
+                        testTag = "home_search_button",
+                        onClick = onOpenSearch
                     ) {
-                        Icon(Icons.Filled.Search, contentDescription = strings.searchTitle)
+                        Icon(
+                            imageVector = Icons.Filled.Search,
+                            contentDescription = strings.searchTitle,
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(21.dp)
+                        )
                     }
-                    WeAppIconButton(
-                        onClick = onOpenNotifications,
-                        modifier = Modifier.testTag("home_notifications_button")
+
+                    HomeTopBarAction(
+                        label = "Alerts",
+                        testTag = "home_notifications_button",
+                        onClick = onOpenNotifications
                     ) {
                         BadgedBox(
                             badge = {
@@ -360,71 +349,85 @@ fun HomeFeedScreen(
                                     Badge(containerColor = WeRose) {
                                         Text(
                                             text = unreadNotificationsCount.coerceAtMost(99).toString(),
-                                            color = Color.White
+                                            color = Color.White,
+                                            fontSize = 9.sp,
+                                            maxLines = 1
                                         )
                                     }
                                 }
                             }
                         ) {
-                            Icon(Icons.Outlined.Notifications, contentDescription = strings.notificationsTitle)
+                            Icon(
+                                imageVector = Icons.Outlined.Notifications,
+                                contentDescription = strings.notificationsTitle,
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(21.dp)
+                            )
                         }
                     }
-                    WeAppIconButton(
-                        onClick = onOpenLive,
-                        modifier = Modifier.testTag("home_live_button")
-                    ) {
-                        Icon(Icons.Filled.LiveTv, contentDescription = strings.liveTitle, tint = WeRose)
-                    }
+
                     val (walletLoading, handleWalletClick) = rememberButtonTapLoader(
                         isLoading = false,
                         autoTapLoading = true,
                         onClick = onOpenWallet
                     )
-                    Surface(
-                        color = WeGold.copy(alpha = 0.18f),
-                        shape = RoundedCornerShape(999.dp),
-                        modifier = Modifier
-                            .testTag("home_wallet_chip")
-                            .clickable(enabled = !walletLoading, onClick = handleWalletClick)
+                    HomeTopBarAction(
+                        label = "Coins",
+                        testTag = "home_wallet_chip",
+                        enabled = !walletLoading,
+                        onClick = handleWalletClick
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            if (walletLoading) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(14.dp),
-                                    color = WeGold,
-                                    strokeWidth = 2.dp
+                        if (walletLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                color = WeGold,
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.MonetizationOn,
+                                    contentDescription = strings.walletTitle,
+                                    tint = WeGold,
+                                    modifier = Modifier.size(18.dp)
                                 )
-                            } else {
-                                Icon(Icons.Filled.MonetizationOn, contentDescription = strings.walletTitle, tint = WeGold, modifier = Modifier.size(16.dp))
                                 Text(
-                                    text = currentUser.coins.toString(),
-                                    style = MaterialTheme.typography.labelMedium,
+                                    text = formatCompactCoins(currentUser.coins),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                                     color = WeGold,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
                     }
-                    WeAppIconButton(
-                        onClick = onOpenSettings,
-                        modifier = Modifier.testTag("home_settings_button")
+
+                    HomeTopBarAction(
+                        label = "Settings",
+                        testTag = "home_settings_button",
+                        onClick = onOpenSettings
                     ) {
-                        Icon(Icons.Outlined.Settings, contentDescription = strings.settingsTitle)
+                        Icon(
+                            imageVector = Icons.Outlined.Settings,
+                            contentDescription = strings.settingsTitle,
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(21.dp)
+                        )
                     }
                 }
             }
         }
 
-        // Global Feed Filter Pills (For You, Following, Near Me, Trending)
-        Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f)) {
+        // Top Feed Tabs ONLY: For You, Following, Near Me, Trending (no category chips on Home)
+        Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)) {
             LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 val filterItems = listOf(
@@ -434,10 +437,27 @@ fun HomeFeedScreen(
                     GlobalFeedFilter.TRENDING to "🔥 ${strings.feedTrending}"
                 )
                 items(filterItems) { (filter, label) ->
+                    val isSelected = feedFilter == filter
                     FilterChip(
-                        selected = feedFilter == filter,
+                        selected = isSelected,
                         onClick = { onSelectFeedFilter(filter) },
-                        label = { Text(label) },
+                        label = {
+                            Text(
+                                text = label,
+                                maxLines = 1,
+                                softWrap = false,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = WeEmerald,
+                            selectedLabelColor = Color.White
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = isSelected,
+                            selectedBorderColor = WeEmerald
+                        ),
                         modifier = Modifier.testTag("feed_filter_${filter.name.lowercase()}")
                     )
                 }
@@ -457,7 +477,7 @@ fun HomeFeedScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-            // WhatsApp-style Status Row (My Status + Friends, 24h expiry)
+            // WhatsApp-style Status Row (My Status + Friends, 24h expiry) + More menu for moved features
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
@@ -467,12 +487,60 @@ fun HomeFeedScreen(
                     Text(
                         text = "Status",
                         style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onBackground
+                        color = MaterialTheme.colorScheme.onBackground,
+                        fontWeight = FontWeight.Bold
                     )
-                    WeAppTextButton(onClick = onOpenMarketplace) {
-                        Icon(Icons.Filled.Storefront, contentDescription = null, modifier = Modifier.size(16.dp), tint = WeBlue)
-                        Spacer(Modifier.width(4.dp))
-                        Text(strings.marketplaceTitle, color = WeBlue)
+                    Box {
+                        WeAppTextButton(
+                            onClick = { showHomeMoreMenu = true },
+                            modifier = Modifier.testTag("home_more_menu_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.GridView,
+                                contentDescription = "More features",
+                                modifier = Modifier.size(16.dp),
+                                tint = WeEmerald
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("More", color = WeEmerald, maxLines = 1, softWrap = false)
+                        }
+                        DropdownMenu(
+                            expanded = showHomeMoreMenu,
+                            onDismissRequest = { showHomeMoreMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Friends") },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.People, contentDescription = null, tint = WeFacebookBlue)
+                                },
+                                onClick = {
+                                    showHomeMoreMenu = false
+                                    onOpenFriends()
+                                },
+                                modifier = Modifier.testTag("home_friends_button")
+                            )
+                            DropdownMenuItem(
+                                text = { Text(strings.liveTitle) },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.LiveTv, contentDescription = null, tint = WeRose)
+                                },
+                                onClick = {
+                                    showHomeMoreMenu = false
+                                    onOpenLive()
+                                },
+                                modifier = Modifier.testTag("home_live_button")
+                            )
+                            DropdownMenuItem(
+                                text = { Text(strings.marketplaceTitle) },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.Storefront, contentDescription = null, tint = WeBlue)
+                                },
+                                onClick = {
+                                    showHomeMoreMenu = false
+                                    onOpenMarketplace()
+                                }
+                            )
+                        }
                     }
                 }
                 val nowMs = System.currentTimeMillis()
@@ -599,261 +667,94 @@ fun HomeFeedScreen(
                 }
             }
 
-            // Create Post Box
+            // Slim 1-line Composer Row (~56dp high) — taps open full Create Post screen & preserve draft
             item {
-                Card(
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                val hasDraft = postText.isNotBlank() || selectedMediaUrl.isNotBlank()
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(
+                        1.dp,
+                        if (hasDraft) WeEmerald.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outline
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .testTag("slim_composer_row")
                 ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            WeAppAvatar(
-                                name = currentUser.displayName.ifBlank { currentUser.username },
-                                size = 40.dp,
-                                photoUrl = currentUser.photoUrl
-                            )
-                            OutlinedTextField(
-                                value = postText,
-                                onValueChange = { postText = it.take(5000) },
-                                placeholder = { Text(strings.whatsOnYourMind) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("create_post_input"),
-                                shape = RoundedCornerShape(16.dp),
-                                maxLines = 4
-                            )
-                        }
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(categories) { cat ->
-                                FilterChip(
-                                    selected = selectedCategory == cat,
-                                    onClick = { selectedCategory = cat },
-                                    label = { Text(cat) }
-                                )
-                            }
-                        }
-
-                        // Post Privacy Selector: Public | Friends Only | Only Me
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            listOf(
-                                Triple("Public", Icons.Outlined.Public, "privacy_public"),
-                                Triple("Friends Only", Icons.Outlined.Group, "privacy_friends"),
-                                Triple("Only Me", Icons.Outlined.Lock, "privacy_only_me")
-                            ).forEach { (privacyOption, icon, tag) ->
-                                FilterChip(
-                                    selected = selectedPrivacy == privacyOption,
-                                    onClick = { selectedPrivacy = privacyOption },
-                                    leadingIcon = {
-                                        Icon(icon, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    },
-                                    label = { Text(privacyOption, style = MaterialTheme.typography.labelSmall) },
-                                    modifier = Modifier.testTag(tag)
-                                )
-                            }
-                        }
-
-                        if (isProcessingMedia) {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (!previewVideoUri.isNullOrBlank()) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(170.dp)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(Color.Black)
-                                    ) {
-                                        ReelVideoPlayerBox(
-                                            videoUrl = previewVideoUri,
-                                            isPlaying = false,
-                                            isMuted = true,
-                                            allowAutoPreload = false,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    }
-                                    LinearProgressIndicator(
-                                        progress = { videoUploadProgress.coerceIn(0.05f, 1f) },
-                                        color = WePurple,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    Text(
-                                        text = "Uploading video... ${(videoUploadProgress * 100).toInt().coerceIn(5, 100)}%",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = WePurple
-                                    )
-                                } else {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier.padding(vertical = 4.dp)
-                                    ) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(16.dp),
-                                            color = WePurple,
-                                            strokeWidth = 2.dp
-                                        )
-                                        Text(
-                                            text = "Uploading photo...",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-                        } else if (selectedMediaUrl.isNotBlank()) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
-                            ) {
-                                if (selectedMediaType == "image") {
-                                    AsyncImage(
-                                        model = selectedMediaUrl,
-                                        contentDescription = "Selected post photo",
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 140.dp, max = 220.dp),
-                                        contentScale = ContentScale.Crop
-                                    )
-                                } else {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(190.dp)
-                                            .background(Color.Black)
-                                    ) {
-                                        ReelVideoPlayerBox(
-                                            videoUrl = selectedMediaUrl,
-                                            isPlaying = true,
-                                            isMuted = true,
-                                            allowAutoPreload = true,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                        Surface(
-                                            color = WePurple.copy(alpha = 0.85f),
-                                            shape = RoundedCornerShape(999.dp),
-                                            modifier = Modifier
-                                                .align(Alignment.TopStart)
-                                                .padding(8.dp)
-                                        ) {
-                                            Text(
-                                                text = "Video Ready",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = Color.White,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                                IconButton(
-                                    onClick = {
-                                        selectedMediaUrl = ""
-                                        selectedMediaType = "none"
-                                    },
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(6.dp)
-                                        .size(48.dp)
-                                        .testTag("remove_post_media_button")
-                                ) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = Color.Black.copy(alpha = 0.65f)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Close,
-                                            contentDescription = "Remove attachment",
-                                            tint = Color.White,
-                                            modifier = Modifier.padding(6.dp).size(18.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    photoPickerLauncher.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("pick_post_photo_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.PhotoLibrary,
-                                    contentDescription = "Add Photo",
-                                    tint = WeEmerald,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text("Photo", style = MaterialTheme.typography.labelMedium)
-                            }
-                            OutlinedButton(
-                                onClick = { showVideoPickerSheet = true },
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("add_post_video_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Videocam,
-                                    contentDescription = "Add Video",
-                                    tint = WePink,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text("Video", style = MaterialTheme.typography.labelMedium)
-                            }
-                            Spacer(Modifier.weight(1f))
-                            WeAppGradientButton(
-                                text = strings.postBtn,
-                                icon = Icons.Filled.Send,
-                                enabled = (postText.isNotBlank() || selectedMediaUrl.isNotBlank()) && !isProcessingMedia,
-                                isLoading = MainViewModel.ACTION_CREATE_POST in loadingActions,
-                                testTag = "publish_post_button",
-                                onClick = {
-                                    if (!currentUser.emailVerified && !currentUser.phoneVerified) {
-                                        onShowMessage("Please verify your email or phone in Account settings before posting.")
-                                        return@WeAppGradientButton
-                                    }
-                                    onCreatePost(
-                                        postText.trim(),
-                                        selectedCategory,
-                                        selectedMediaUrl,
-                                        selectedMediaType,
-                                        selectedPrivacy
-                                    )
-                                    postText = ""
-                                    selectedMediaUrl = ""
-                                    selectedMediaType = "none"
-                                }
-                            )
-                        }
-                        Text(
-                            text = "${currentUser.countryFlag} ${currentUser.city} • $selectedPrivacy",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        WeAppAvatar(
+                            name = currentUser.displayName.ifBlank { currentUser.username },
+                            size = 38.dp,
+                            photoUrl = currentUser.photoUrl
                         )
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                                .clickable { showCreatePostScreen = true }
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .testTag("open_create_post_field"),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Text(
+                                text = when {
+                                    postText.isNotBlank() -> postText.trim()
+                                    selectedMediaUrl.isNotBlank() -> "Draft: ${if (selectedMediaType == "video") "Video" else "Photo"} ready"
+                                    else -> "Me kake tunani?"
+                                },
+                                color = if (hasDraft) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                showCreatePostScreen = true
+                                photoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("slim_composer_photo_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.PhotoLibrary,
+                                contentDescription = "Add Photo",
+                                tint = WeEmerald,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                showCreatePostScreen = true
+                                showVideoPickerSheet = true
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("slim_composer_video_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Videocam,
+                                contentDescription = "Add Video",
+                                tint = WePink,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1071,6 +972,414 @@ fun HomeFeedScreen(
                             color = Color.White,
                             fontWeight = FontWeight.Bold
                         )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreatePostScreen) {
+        Dialog(
+            onDismissRequest = { showCreatePostScreen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.background
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .imePadding()
+                ) {
+                    // Create Post Top Bar
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 2.dp
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                IconButton(
+                                    onClick = { showCreatePostScreen = false },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("close_create_post_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "Back (keeps draft)"
+                                    )
+                                }
+                                Text(
+                                    text = "Create Post",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                            WeAppGradientButton(
+                                text = strings.postBtn,
+                                icon = Icons.Filled.Send,
+                                enabled = (postText.isNotBlank() || selectedMediaUrl.isNotBlank()) && !isProcessingMedia,
+                                isLoading = MainViewModel.ACTION_CREATE_POST in loadingActions,
+                                testTag = "publish_post_button",
+                                onClick = {
+                                    if (!currentUser.emailVerified && !currentUser.phoneVerified) {
+                                        onShowMessage("Please verify your email or phone in Account settings before posting.")
+                                        return@WeAppGradientButton
+                                    }
+                                    onCreatePost(
+                                        postText.trim(),
+                                        selectedCategory,
+                                        selectedMediaUrl,
+                                        selectedMediaType,
+                                        selectedPrivacy
+                                    )
+                                    postText = ""
+                                    selectedMediaUrl = ""
+                                    selectedMediaType = "none"
+                                    selectedCategory = "Social"
+                                    selectedPrivacy = "Public"
+                                    showLocationInput = false
+                                    showCreatePostScreen = false
+                                }
+                            )
+                        }
+                    }
+
+                    // Scrollable Composer Body
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState())
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        // Author + location/audience summary
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            WeAppAvatar(
+                                name = currentUser.displayName.ifBlank { currentUser.username },
+                                size = 44.dp,
+                                photoUrl = currentUser.photoUrl
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = currentUser.displayName.ifBlank { currentUser.username },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "${currentUser.countryFlag} ${postLocation.ifBlank { currentUser.city }} • $selectedPrivacy",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        // Large multi-line text area
+                        OutlinedTextField(
+                            value = postText,
+                            onValueChange = { postText = it.take(5000) },
+                            placeholder = { Text("Me kake tunani?") },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 140.dp)
+                                .testTag("create_post_input"),
+                            shape = RoundedCornerShape(16.dp),
+                            maxLines = 12
+                        )
+
+                        // Audience Selector: Public (default) | Friends Only | Only Me
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Audience",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                val privacyOptions = listOf(
+                                    Triple("Public", Icons.Outlined.Public, "privacy_public"),
+                                    Triple("Friends Only", Icons.Outlined.Group, "privacy_friends"),
+                                    Triple("Only Me", Icons.Outlined.Lock, "privacy_only_me")
+                                )
+                                items(privacyOptions) { (privacyOption, icon, tag) ->
+                                    val selected = selectedPrivacy == privacyOption
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { selectedPrivacy = privacyOption },
+                                        leadingIcon = {
+                                            Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        },
+                                        label = { Text(privacyOption, maxLines = 1, softWrap = false) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = WeEmerald,
+                                            selectedLabelColor = Color.White,
+                                            selectedLeadingIconColor = Color.White
+                                        ),
+                                        modifier = Modifier.testTag(tag)
+                                    )
+                                }
+                            }
+                        }
+
+                        // Category Selector: Social, Gaming, Music, Tech, Global
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Category",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(categories) { cat ->
+                                    val selected = selectedCategory == cat
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { selectedCategory = cat },
+                                        label = { Text(cat, maxLines = 1, softWrap = false) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = WeEmerald,
+                                            selectedLabelColor = Color.White
+                                        ),
+                                        modifier = Modifier.testTag("post_category_${cat.lowercase()}")
+                                    )
+                                }
+                            }
+                        }
+
+                        // Optional Location Editor
+                        if (showLocationInput) {
+                            OutlinedTextField(
+                                value = postLocation,
+                                onValueChange = { postLocation = it.take(60) },
+                                label = { Text("Location") },
+                                leadingIcon = {
+                                    Icon(Icons.Outlined.LocationOn, contentDescription = null, tint = WeEmerald)
+                                },
+                                trailingIcon = {
+                                    if (postLocation.isNotEmpty()) {
+                                        IconButton(onClick = { postLocation = "" }) {
+                                            Icon(Icons.Filled.Close, contentDescription = "Clear location")
+                                        }
+                                    }
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("create_post_location_input")
+                            )
+                        }
+
+                        // Media upload progress or preview
+                        if (isProcessingMedia) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (!previewVideoUri.isNullOrBlank()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(190.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(Color.Black)
+                                    ) {
+                                        ReelVideoPlayerBox(
+                                            videoUrl = previewVideoUri,
+                                            isPlaying = false,
+                                            isMuted = true,
+                                            allowAutoPreload = false,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                    LinearProgressIndicator(
+                                        progress = { videoUploadProgress.coerceIn(0.05f, 1f) },
+                                        color = WeEmerald,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Text(
+                                        text = "Uploading video... ${(videoUploadProgress * 100).toInt().coerceIn(5, 100)}%",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = WeEmerald
+                                    )
+                                } else {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(vertical = 4.dp)
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            color = WeEmerald,
+                                            strokeWidth = 2.dp
+                                        )
+                                        Text(
+                                            text = "Uploading photo...",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        } else if (selectedMediaUrl.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+                            ) {
+                                if (selectedMediaType == "image") {
+                                    AsyncImage(
+                                        model = selectedMediaUrl,
+                                        contentDescription = "Selected post photo",
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 160.dp, max = 260.dp),
+                                        contentScale = ContentScale.Crop
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(210.dp)
+                                            .background(Color.Black)
+                                    ) {
+                                        ReelVideoPlayerBox(
+                                            videoUrl = selectedMediaUrl,
+                                            isPlaying = true,
+                                            isMuted = true,
+                                            allowAutoPreload = true,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                        Surface(
+                                            color = WeEmerald.copy(alpha = 0.88f),
+                                            shape = RoundedCornerShape(999.dp),
+                                            modifier = Modifier
+                                                .align(Alignment.TopStart)
+                                                .padding(8.dp)
+                                        ) {
+                                            Text(
+                                                text = "Video Ready",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color.White,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        selectedMediaUrl = ""
+                                        selectedMediaType = "none"
+                                    },
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(6.dp)
+                                        .size(48.dp)
+                                        .testTag("remove_post_media_button")
+                                ) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color.Black.copy(alpha = 0.65f)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = "Remove attachment",
+                                            tint = Color.White,
+                                            modifier = Modifier.padding(6.dp).size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Bottom Action Bar: Photo | Video | Location
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 4.dp
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    photoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("pick_post_photo_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.PhotoLibrary,
+                                    contentDescription = "Add Photo",
+                                    tint = WeEmerald,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Photo", maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelMedium)
+                            }
+                            OutlinedButton(
+                                onClick = { showVideoPickerSheet = true },
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("add_post_video_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Videocam,
+                                    contentDescription = "Add Video",
+                                    tint = WePink,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Video", maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelMedium)
+                            }
+                            OutlinedButton(
+                                onClick = { showLocationInput = !showLocationInput },
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("toggle_post_location_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.LocationOn,
+                                    contentDescription = "Set Location",
+                                    tint = WeBlue,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("Place", maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
                     }
                 }
             }
@@ -2095,3 +2404,65 @@ private fun HomePostSkeletonCard() {
         }
     }
 }
+
+@Composable
+private fun HomeTopBarAction(
+    label: String,
+    testTag: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+    icon: @Composable () -> Unit
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .widthIn(min = 48.dp)
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 3.dp, vertical = 2.dp)
+            .testTag(testTag)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.height(22.dp)
+        ) {
+            icon()
+        }
+        Spacer(Modifier.height(1.dp))
+        Text(
+            text = label,
+            fontSize = 9.5.sp,
+            lineHeight = 11.sp,
+            color = if (enabled) {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+            },
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+private fun formatCompactCoins(coins: Long): String {
+    return when {
+        coins >= 1_000_000L -> {
+            val tenths = coins / 100_000L
+            val whole = tenths / 10L
+            val rem = tenths % 10L
+            if (rem == 0L) "${whole}m" else "${whole}.${rem}m"
+        }
+        coins >= 1_000L -> {
+            val tenths = coins / 100L
+            val whole = tenths / 10L
+            val rem = tenths % 10L
+            if (rem == 0L) "${whole}k" else "${whole}.${rem}k"
+        }
+        else -> coins.toString()
+    }
+}
+

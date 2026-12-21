@@ -72,6 +72,7 @@ fun ProfileScreen(
     onOpenWallet: () -> Unit,
     onOpenMarketplace: () -> Unit,
     onOpenLive: () -> Unit,
+    onOpenFriends: () -> Unit = {},
     onOpenSubscription: () -> Unit,
     onOpenSettings: () -> Unit,
     onToggleLikePost: (String) -> Unit = {},
@@ -799,15 +800,29 @@ fun ProfileScreen(
                         }
 
                         val totalSaved = savedPostIds.size + savedReelIds.size
-                        ProfileActionCard(
-                            icon = Icons.Filled.Bookmark,
-                            title = "Saved Posts & Reels",
-                            subtitle = if (totalSaved == 0) "Bookmarks & saved" else "$totalSaved saved",
-                            accent = WePink,
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
-                            testTag = "profile_saved_card",
-                            onClick = onOpenSavedPosts
-                        )
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            ProfileActionCard(
+                                icon = Icons.Filled.People,
+                                title = "Find Friends",
+                                subtitle = "People & requests",
+                                accent = WeFacebookBlue,
+                                modifier = Modifier.weight(1f),
+                                testTag = "profile_friends_card",
+                                onClick = onOpenFriends
+                            )
+                            ProfileActionCard(
+                                icon = Icons.Filled.Bookmark,
+                                title = "Saved",
+                                subtitle = if (totalSaved == 0) "Bookmarks" else "$totalSaved saved",
+                                accent = WePink,
+                                modifier = Modifier.weight(1f),
+                                testTag = "profile_saved_card",
+                                onClick = onOpenSavedPosts
+                            )
+                        }
                     }
                 }
             }
@@ -1009,6 +1024,15 @@ fun ProfileScreen(
                     onClick = {
                         showMoreOptionsSheet = false
                         onOpenMarketplace()
+                    }
+                )
+                ProfileSheetOption(
+                    icon = Icons.Filled.People,
+                    label = "Find Friends",
+                    tint = WeFacebookBlue,
+                    onClick = {
+                        showMoreOptionsSheet = false
+                        onOpenFriends()
                     }
                 )
                 ProfileSheetOption(
