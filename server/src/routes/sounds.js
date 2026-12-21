@@ -5,18 +5,39 @@ const { requireAuth } = require('../middleware/auth');
 const { cleanString, cleanInt, sanitizeHttpsMediaUrl, rejectSuspiciousPayload } = require('../middleware/sanitize');
 
 const router = express.Router();
-const AUDIUS_DISCOVERY_BASE = 'https://discoveryprovider.audius.co';
+const AUDIUS_API_BASES = [
+  process.env.AUDIUS_API_BASE || 'https://api.audius.co',
+  'https://discoveryprovider.audius.co'
+].filter(Boolean);
+const AUDIUS_PRIMARY_BASE = AUDIUS_API_BASES[0];
 
 function computeTrendingScore(usesCount, likesCount, viewsCount) {
   return Number(usesCount || 0) * 10 + Number(likesCount || 0) * 5 + Number(viewsCount || 0);
 }
 
+function normalizeAudiusTrackId(rawId) {
+  const s = String(rawId || '').trim();
+  return s.startsWith('audius_') ? s.slice('audius_'.length) : s;
+}
+
+function buildAudiusStreamUrl(rawTrackId) {
+  const cleanId = normalizeAudiusTrackId(rawTrackId);
+  if (!cleanId) return '';
+  return `${AUDIUS_PRIMARY_BASE}/v1/tracks/${encodeURIComponent(cleanId)}/stream?app_name=WeApp`;
+}
+
 function mapAudiusTrack(track) {
   if (!track || !track.id) return null;
-  const id = `audius_${String(track.id)}`;
+  if (track.is_streamable === false || track.is_stream_gated === true) return null;
+  const rawId = String(track.id);
+  const id = `audius_${rawId}`;
   const artwork = track.artwork && typeof track.artwork === 'object'
     ? (track.artwork['480x480'] || track.artwork['150x150'] || track.artwork['1000x1000'] || '')
     : '';
+  const directStream = typeof track.stream?.url === 'string' && track.stream.url.startsWith('https://')
+    ? track.stream.url
+    : '';
+  const fallbackStream = buildAudiusStreamUrl(rawId);
   const plays = Number(track.play_count || 0);
   const favs = Number(track.favorite_count || 0);
   const uses = Number(track.repost_count || 0);
@@ -27,10 +48,10 @@ function mapAudiusTrack(track) {
     title: cleanString(track.title || 'Audius Track', 120),
     artist: cleanString(track.user?.name || track.user?.handle || 'Audius Artist', 80),
     artworkUrl: typeof artwork === 'string' && artwork.startsWith('https://') ? artwork : '',
-    streamUrl: `${AUDIUS_DISCOVERY_BASE}/v1/tracks/${encodeURIComponent(String(track.id))}/stream?app_name=WeApp`,
+    streamUrl: directStream || fallbackStream,
     durationSec: Math.min(180, Math.max(15, Number(track.duration || 30))),
     genre: cleanString(track.genre || 'Trending', 40),
-    bpm: 112,
+    bpm: Number(track.bpm || 112),
     usesCount: uses,
     likesCount: favs,
     viewsCount: plays,
@@ -44,14 +65,19 @@ function serializeSound(doc, userId) {
   const likes = Number(doc.likesCount || 0);
   const views = Number(doc.viewsCount || 0);
   const savedBy = Array.isArray(doc.savedBy) ? doc.savedBy : [];
+  const soundId = doc.soundId || String(doc._id || '');
+  let streamUrl = doc.streamUrl || '';
+  if (soundId.startsWith('audius_') && !streamUrl.startsWith('https://')) {
+    streamUrl = buildAudiusStreamUrl(soundId);
+  }
   return {
-    id: doc.soundId || String(doc._id || ''),
-    soundId: doc.soundId || String(doc._id || ''),
+    id: soundId,
+    soundId,
     source: doc.source || 'custom',
     title: doc.title || 'WeApp Sound',
     artist: doc.artist || 'Creator',
     artworkUrl: doc.artworkUrl || '',
-    streamUrl: doc.streamUrl || '',
+    streamUrl,
     durationSec: Number(doc.durationSec || 30),
     genre: doc.genre || 'Afrobeats',
     bpm: Number(doc.bpm || 112),
@@ -63,32 +89,49 @@ function serializeSound(doc, userId) {
   };
 }
 
-async function fetchAudiusTrending() {
-  try {
-    const resp = await fetch(`${AUDIUS_DISCOVERY_BASE}/v1/tracks/trending?app_name=WeApp&limit=20`, {
-      signal: AbortSignal.timeout(8000)
-    });
-    if (!resp.ok) return [];
-    const json = await resp.json().catch(() => ({}));
-    return Array.isArray(json.data) ? json.data.map(mapAudiusTrack).filter(Boolean) : [];
-  } catch (_) {
-    return [];
+async function fetchAudiusFromBases(pathAndQuery) {
+  let lastErr = null;
+  for (const base of AUDIUS_API_BASES) {
+    try {
+      const resp = await fetch(`${base}${pathAndQuery}`, {
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'WeApp-Android/1.0'
+        },
+        signal: AbortSignal.timeout(8000)
+      });
+      if (!resp.ok) {
+        lastErr = new Error(`Audius HTTP ${resp.status} from ${base}`);
+        continue;
+      }
+      const json = await resp.json().catch(() => ({}));
+      const list = Array.isArray(json.data) ? json.data.map(mapAudiusTrack).filter(Boolean) : [];
+      if (list.length > 0) return list;
+    } catch (err) {
+      lastErr = err;
+    }
   }
+  if (lastErr) {
+    console.warn('[AUDIUS] Fetch failed:', lastErr?.message || lastErr);
+  }
+  return [];
+}
+
+async function fetchAudiusTrending() {
+  return fetchAudiusFromBases('/v1/tracks/trending?app_name=WeApp&limit=20');
 }
 
 async function fetchAudiusSearch(query) {
-  try {
-    const resp = await fetch(
-      `${AUDIUS_DISCOVERY_BASE}/v1/tracks/search?query=${encodeURIComponent(query)}&app_name=WeApp&limit=20`,
-      { signal: AbortSignal.timeout(8000) }
-    );
-    if (!resp.ok) return [];
-    const json = await resp.json().catch(() => ({}));
-    return Array.isArray(json.data) ? json.data.map(mapAudiusTrack).filter(Boolean) : [];
-  } catch (_) {
-    return [];
-  }
+  return fetchAudiusFromBases(
+    `/v1/tracks/search?query=${encodeURIComponent(query)}&app_name=WeApp&limit=20`
+  );
 }
+
+router.get('/audius/:trackId/stream', async (req, res) => {
+  const cleanId = normalizeAudiusTrackId(cleanString(req.params.trackId, 80));
+  if (!cleanId) return res.status(400).json({ error: 'Invalid Audius track id.' });
+  return res.redirect(302, buildAudiusStreamUrl(cleanId));
+});
 
 function mergeSounds(dbDocs, audiusList, userId) {
   const byId = new Map();

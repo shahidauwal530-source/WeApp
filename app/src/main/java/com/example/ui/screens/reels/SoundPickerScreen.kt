@@ -61,7 +61,6 @@ fun SoundPickerScreen(
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val previewPlayer = remember(context) { ReelAudioLoopPlayer(context) }
 
     var activeTab by remember { mutableStateOf("trending") } // for_you | trending | saved
     var searchQuery by remember { mutableStateOf("") }
@@ -69,7 +68,25 @@ fun SoundPickerScreen(
     var isLoading by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var previewingId by remember { mutableStateOf<String?>(null) }
+    var isPreviewBuffering by remember { mutableStateOf(false) }
+    var isPreviewPlaying by remember { mutableStateOf(false) }
     var previewRemainingSec by remember { mutableIntStateOf(30) }
+
+    val previewPlayer = remember(context) {
+        ReelAudioLoopPlayer(
+            context = context,
+            onStateChanged = { buffering, playing ->
+                isPreviewBuffering = buffering
+                isPreviewPlaying = playing
+            },
+            onError = { msg ->
+                isPreviewBuffering = false
+                isPreviewPlaying = false
+                previewingId = null
+                errorMsg = msg
+            }
+        )
+    }
 
     var pendingAudioUri by remember { mutableStateOf<Uri?>(null) }
     var showUploadDialog by remember { mutableStateOf(false) }
@@ -79,16 +96,18 @@ fun SoundPickerScreen(
         onDispose { previewPlayer.release() }
     }
 
-    // Enforce 30s preview auto-stop
-    LaunchedEffect(previewingId) {
-        if (previewingId != null) {
+    // Enforce 30s preview auto-stop (only count down once actually playing)
+    LaunchedEffect(previewingId, isPreviewPlaying) {
+        if (previewingId != null && isPreviewPlaying) {
             previewRemainingSec = 30
-            while (previewingId != null && previewRemainingSec > 0) {
+            while (previewingId != null && isPreviewPlaying && previewRemainingSec > 0) {
                 delay(1000L)
                 previewRemainingSec -= 1
             }
-            if (previewingId != null) {
+            if (previewingId != null && previewRemainingSec <= 0) {
                 previewingId = null
+                isPreviewBuffering = false
+                isPreviewPlaying = false
                 previewPlayer.syncTrack(null, null, shouldPlay = false)
             }
         }
@@ -349,9 +368,14 @@ fun SoundPickerScreen(
                                         .clickable {
                                             if (isPreviewing) {
                                                 previewingId = null
+                                                isPreviewBuffering = false
+                                                isPreviewPlaying = false
                                                 previewPlayer.syncTrack(null, null, shouldPlay = false)
                                             } else if (track.streamUrl.isNotBlank()) {
+                                                errorMsg = null
                                                 previewingId = trackKey
+                                                isPreviewBuffering = true
+                                                isPreviewPlaying = false
                                                 previewPlayer.syncTrack(
                                                     rawResId = null,
                                                     streamUrl = track.streamUrl,
@@ -376,12 +400,20 @@ fun SoundPickerScreen(
                                             .background(Color.Black.copy(alpha = 0.35f)),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Icon(
-                                            imageVector = if (isPreviewing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                            contentDescription = if (isPreviewing) "Pause 30s preview" else "Preview ${track.title}",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(28.dp)
-                                        )
+                                        if (isPreviewing && isPreviewBuffering) {
+                                            CircularProgressIndicator(
+                                                color = Color.White,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = if (isPreviewing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                                contentDescription = if (isPreviewing) "Pause 30s preview" else "Preview ${track.title}",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(28.dp)
+                                            )
+                                        }
                                     }
                                 }
 
@@ -403,7 +435,11 @@ fun SoundPickerScreen(
                                     )
                                     if (isPreviewing) {
                                         Text(
-                                            text = "Previewing 30s (${previewRemainingSec}s left)",
+                                            text = if (isPreviewBuffering) {
+                                                "Buffering audio..."
+                                            } else {
+                                                "Previewing 30s (${previewRemainingSec}s left)"
+                                            },
                                             color = WeCyan,
                                             style = MaterialTheme.typography.labelSmall
                                         )

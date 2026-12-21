@@ -27,12 +27,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.RgbFilter
 import androidx.media3.effect.RgbMatrix
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
@@ -43,6 +50,7 @@ import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
 import com.example.R
+import java.net.URLEncoder
 import com.example.data.EfficiencyPolicy
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CoroutineScope
@@ -206,17 +214,58 @@ object ReelMusicCatalog {
 
     fun byId(id: String?): ReelMusicTrack? {
         if (id.isNullOrBlank()) return null
-        return tracks.firstOrNull { it.id == id }
+        val local = tracks.firstOrNull { it.id == id }
+        if (local != null) return local
+        if (id.startsWith("audius_")) {
+            val rawId = id.removePrefix("audius_").trim()
+            if (rawId.isNotEmpty()) {
+                val encoded = runCatching { URLEncoder.encode(rawId, "UTF-8") }.getOrDefault(rawId)
+                return ReelMusicTrack(
+                    id = id,
+                    title = "Audius Track",
+                    artist = "Audius",
+                    durationLabel = "Audio",
+                    rawResId = null,
+                    streamUrl = "https://api.audius.co/v1/tracks/$encoded/stream?app_name=WeApp"
+                )
+            }
+        }
+        return null
     }
 }
 
-class ReelAudioLoopPlayer(private val context: Context) {
+@OptIn(UnstableApi::class)
+class ReelAudioLoopPlayer(
+    private val context: Context,
+    private val onStateChanged: ((isBuffering: Boolean, isPlaying: Boolean) -> Unit)? = null,
+    private val onError: ((String) -> Unit)? = null
+) {
     private var mediaPlayer: MediaPlayer? = null
+    private var exoPlayer: ExoPlayer? = null
     private var currentRawRes: Int? = null
     private var currentStreamUrl: String? = null
     private var isPreparedStream: Boolean = false
     private var desiredPlay: Boolean = false
     private var desiredMuted: Boolean = false
+
+    private val exoListener = object : Player.Listener {
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            val buffering = playbackState == Player.STATE_BUFFERING
+            val playing = exoPlayer?.isPlaying == true || (playbackState == Player.STATE_READY && desiredPlay)
+            onStateChanged?.invoke(buffering, playing)
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            val buffering = exoPlayer?.playbackState == Player.STATE_BUFFERING
+            onStateChanged?.invoke(buffering, isPlaying)
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            isPreparedStream = false
+            onStateChanged?.invoke(false, false)
+            onError?.invoke(error.localizedMessage ?: "Unable to stream this track. Try another one.")
+        }
+    }
 
     fun sync(rawResId: Int?, shouldPlay: Boolean, muted: Boolean = false) {
         syncTrack(rawResId = rawResId, streamUrl = null, shouldPlay = shouldPlay, muted = muted)
@@ -234,6 +283,11 @@ class ReelAudioLoopPlayer(private val context: Context) {
                 runCatching {
                     if (mediaPlayer?.isPlaying == true) mediaPlayer?.pause()
                 }
+                runCatching {
+                    exoPlayer?.playWhenReady = false
+                    exoPlayer?.pause()
+                }
+                onStateChanged?.invoke(false, false)
             }
             return
         }
@@ -252,60 +306,80 @@ class ReelAudioLoopPlayer(private val context: Context) {
                         currentRawRes = rawResId
                         currentStreamUrl = null
                         isPreparedStream = true
+                        onStateChanged?.invoke(false, true)
+                    } else {
+                        onError?.invoke("Unable to play local beat.")
                     }
+                }.onFailure {
+                    onError?.invoke(it.localizedMessage ?: "Unable to play local beat.")
                 }
             } else {
                 runCatching {
                     val vol = if (muted) 0f else 0.85f
                     mediaPlayer?.setVolume(vol, vol)
                     if (mediaPlayer?.isPlaying != true) mediaPlayer?.start()
+                    onStateChanged?.invoke(false, true)
                 }
             }
             return
         }
 
-        // Stream URL (Audius or custom uploaded MP3/M4A)
-        if (currentStreamUrl != cleanStream || mediaPlayer == null) {
+        // Stream URL (Audius or custom uploaded MP3/M4A) via Media3 ExoPlayer
+        // Handles HTTP 302 cross-host redirects & chunked streams reliably on Android.
+        val normalizedStream = if (cleanStream.startsWith("http://")) {
+            cleanStream.replaceFirst("http://", "https://")
+        } else {
+            cleanStream
+        }
+        if (currentStreamUrl != normalizedStream || exoPlayer == null) {
             release()
             isPreparedStream = false
+            onStateChanged?.invoke(true, false)
             runCatching {
-                val mp = MediaPlayer().apply {
-                    setAudioAttributes(
-                        android.media.AudioAttributes.Builder()
-                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
-                            .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                            .build()
-                    )
-                    setDataSource(cleanStream)
-                    isLooping = true
-                    setOnPreparedListener { readyMp ->
-                        isPreparedStream = true
-                        val vol = if (desiredMuted) 0f else 0.90f
-                        readyMp.setVolume(vol, vol)
-                        if (desiredPlay) {
-                            runCatching { readyMp.start() }
-                        }
-                    }
-                    setOnErrorListener { _, _, _ ->
-                        isPreparedStream = false
-                        true
-                    }
-                    prepareAsync()
-                }
-                mediaPlayer = mp
-                currentStreamUrl = cleanStream
+                val httpFactory = DefaultHttpDataSource.Factory()
+                    .setAllowCrossProtocolRedirects(true)
+                    .setConnectTimeoutMs(10_000)
+                    .setReadTimeoutMs(15_000)
+                    .setUserAgent("WeApp-Android/1.0")
+                val audioAttrs = AudioAttributes.Builder()
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                    .setUsage(C.USAGE_MEDIA)
+                    .build()
+                val player = ExoPlayer.Builder(context)
+                    .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+                    .setAudioAttributes(audioAttrs, false)
+                    .build()
+                player.repeatMode = Player.REPEAT_MODE_ONE
+                player.volume = if (desiredMuted) 0f else 0.90f
+                player.addListener(exoListener)
+                player.setMediaItem(MediaItem.fromUri(Uri.parse(normalizedStream)))
+                player.playWhenReady = desiredPlay
+                player.prepare()
+                exoPlayer = player
+                currentStreamUrl = normalizedStream
                 currentRawRes = null
+                isPreparedStream = true
+            }.onFailure { err ->
+                onStateChanged?.invoke(false, false)
+                onError?.invoke(err.localizedMessage ?: "Unable to stream this track.")
             }
-        } else if (isPreparedStream) {
+        } else {
             runCatching {
-                val vol = if (muted) 0f else 0.90f
-                mediaPlayer?.setVolume(vol, vol)
-                if (mediaPlayer?.isPlaying != true) mediaPlayer?.start()
+                val player = exoPlayer ?: return
+                player.volume = if (muted) 0f else 0.90f
+                player.playWhenReady = true
+                if (!player.isPlaying) player.play()
+                onStateChanged?.invoke(player.playbackState == Player.STATE_BUFFERING, player.isPlaying)
             }
         }
     }
 
     fun release() {
+        runCatching {
+            exoPlayer?.removeListener(exoListener)
+            exoPlayer?.release()
+        }
+        exoPlayer = null
         runCatching {
             if (isPreparedStream) mediaPlayer?.stop()
         }

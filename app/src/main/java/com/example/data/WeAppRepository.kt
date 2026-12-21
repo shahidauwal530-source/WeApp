@@ -2248,16 +2248,60 @@ class WeAppRepository(
 
     // --- Sounds & Audius ---
 
+    private fun mergeWithAudiusFallback(backend: List<SoundTrack>, audius: List<SoundTrack>): List<SoundTrack> {
+        if (audius.isEmpty()) return backend
+        val byId = LinkedHashMap<String, SoundTrack>()
+        for (s in backend) {
+            val key = s.soundId.ifBlank { s.id }
+            if (key.isNotBlank()) byId[key] = s
+        }
+        for (t in audius) {
+            val key = t.soundId.ifBlank { t.id }
+            if (key.isNotBlank() && !byId.containsKey(key)) {
+                byId[key] = t
+            }
+        }
+        return byId.values.sortedByDescending { it.trendingScore }
+    }
+
     suspend fun getTrendingSounds(): Result<List<SoundTrack>> = runCatching {
-        api().getTrendingSounds().sounds
+        val backend = runCatching { api().getTrendingSounds().sounds }.getOrDefault(emptyList())
+        val hasAudius = backend.any { it.source == "audius" || it.soundId.startsWith("audius_") }
+        if (hasAudius) {
+            backend
+        } else {
+            val live = AudiusDirectClient.fetchTrending(20)
+            val merged = mergeWithAudiusFallback(backend, live)
+            if (merged.isEmpty()) {
+                // Re-fetch from backend to propagate real error if offline
+                api().getTrendingSounds().sounds
+            } else {
+                merged
+            }
+        }
     }
 
     suspend fun searchSounds(query: String): Result<List<SoundTrack>> = runCatching {
-        api().searchSounds(query.trim()).sounds
+        val clean = query.trim()
+        val backend = runCatching { api().searchSounds(clean).sounds }.getOrDefault(emptyList())
+        val hasAudius = backend.any { it.source == "audius" || it.soundId.startsWith("audius_") }
+        if (hasAudius) {
+            backend
+        } else {
+            val live = AudiusDirectClient.searchTracks(clean, 20)
+            mergeWithAudiusFallback(backend, live)
+        }
     }
 
     suspend fun getForYouSounds(): Result<List<SoundTrack>> = runCatching {
-        api().getForYouSounds().sounds
+        val backend = runCatching { api().getForYouSounds().sounds }.getOrDefault(emptyList())
+        val hasAudius = backend.any { it.source == "audius" || it.soundId.startsWith("audius_") }
+        if (hasAudius) {
+            backend
+        } else {
+            val live = AudiusDirectClient.fetchTrending(20)
+            mergeWithAudiusFallback(backend, live)
+        }
     }
 
     suspend fun getSavedSounds(): Result<List<SoundTrack>> = runCatching {
