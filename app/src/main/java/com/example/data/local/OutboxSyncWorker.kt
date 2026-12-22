@@ -435,6 +435,7 @@ class OutboxSyncWorker(
         when (item.actionType) {
             OutboxActionType.CREATE_POST -> cacheStore.updatePostSync(item.clientId, LocalSyncState.FAILED, 0f, error)
             OutboxActionType.CREATE_REEL -> cacheStore.updateReelSync(item.clientId, LocalSyncState.FAILED, 0f, error)
+            OutboxActionType.CREATE_STATUS -> cacheStore.updateStatusSync(item.clientId, LocalSyncState.FAILED, 0f, error)
             OutboxActionType.SEND_MESSAGE -> cacheStore.updateMessageSync(item.clientId, LocalSyncState.FAILED, 0f, error)
         }
     }
@@ -454,6 +455,11 @@ class OutboxSyncWorker(
             val policy = if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.APPEND_OR_REPLACE
             WorkManager.getInstance(context.applicationContext)
                 .enqueueUniqueWork(WORK_NAME, policy, request)
+        }
+
+        fun cancelAll(context: Context) {
+            WorkManager.getInstance(context.applicationContext)
+                .cancelUniqueWork(WORK_NAME)
         }
     }
 }

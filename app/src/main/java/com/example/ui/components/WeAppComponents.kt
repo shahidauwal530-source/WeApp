@@ -34,7 +34,9 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -671,10 +673,14 @@ fun WeAppBottomBar(
         }
 
         // Raised 60dp Center Game Button (purple-to-pink gradient with soft shadow)
+        val centerHaptic = LocalHapticFeedback.current
         val (centerLoading, handleCenterClick) = rememberButtonTapLoader(
             isLoading = false,
             autoTapLoading = true,
-            onClick = { onSelectTab(MainTab.GAME) }
+            onClick = {
+                centerHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onSelectTab(MainTab.GAME)
+            }
         )
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -740,12 +746,28 @@ private fun BottomNavItem(
     testTag: String,
     onClick: () -> Unit
 ) {
+    val haptic = LocalHapticFeedback.current
     val (isLoading, handleClick) = rememberButtonTapLoader(
         isLoading = false,
         autoTapLoading = true,
-        onClick = onClick
+        onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onClick()
+        }
     )
     val reduceAnimations = LocalReduceAnimations.current
+    val iconScale by if (reduceAnimations) {
+        remember { mutableFloatStateOf(1f) }
+    } else {
+        animateFloatAsState(
+            targetValue = if (selected) 1.08f else 1f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMedium
+            ),
+            label = "nav_icon_scale"
+        )
+    }
     val targetPill = if (selected) ChatGradientStart.copy(alpha = 0.14f) else Color.Transparent
     val pillColor by if (reduceAnimations) {
         remember(targetPill) { mutableStateOf(targetPill) }
@@ -785,7 +807,9 @@ private fun BottomNavItem(
                         imageVector = if (selected) selectedIcon else unselectedIcon,
                         contentDescription = label,
                         tint = if (selected) activeTint else inactiveTint,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier
+                            .size(22.dp)
+                            .scale(iconScale)
                     )
                 }
             }

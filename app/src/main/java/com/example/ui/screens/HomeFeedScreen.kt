@@ -7,12 +7,24 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -31,10 +43,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -55,6 +71,7 @@ import com.example.ui.UiState
 import com.example.ui.components.*
 import com.example.ui.screens.reels.ReelVideoPlayerBox
 import com.example.ui.theme.*
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -945,6 +962,53 @@ fun HomeFeedScreen(
                     }
                 }
             }
+            val showBackToTop by remember {
+                derivedStateOf { feedListState.firstVisibleItemIndex >= 6 }
+            }
+            val homeHaptic = LocalHapticFeedback.current
+            val reduceHomeAnimations = LocalReduceAnimations.current
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showBackToTop && pendingNewPostsCount == 0,
+                enter = if (reduceHomeAnimations) fadeIn(tween(120)) else fadeIn(tween(180)) + slideInVertically { -it / 2 },
+                exit = if (reduceHomeAnimations) fadeOut(tween(100)) else fadeOut(tween(150)) + slideOutVertically { -it / 2 },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 10.dp)
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                    contentColor = WePurple,
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(1.dp, WePurple.copy(alpha = 0.28f)),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .testTag("home_back_to_top_pill")
+                        .minimumInteractiveComponentSize()
+                        .clickable {
+                            homeHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            scope.launch { feedListState.animateScrollToItem(0) }
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.KeyboardArrowUp,
+                            contentDescription = "Back to top",
+                            tint = WePurple,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Top",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = WePurple,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -1020,6 +1084,7 @@ fun HomeFeedScreen(
                                     postText = ""
                                     selectedMediaUrl = ""
                                     selectedMediaType = "none"
+                                    previewVideoUri = null
                                     selectedCategory = "Social"
                                     selectedPrivacy = "Public"
                                     showLocationInput = false
@@ -1546,6 +1611,36 @@ fun PostCard(
     var showOptionsSheet by remember { mutableStateOf(false) }
     var confirmDeletePost by remember { mutableStateOf(false) }
     var confirmBlockUser by remember { mutableStateOf(false) }
+    var showHeartBurst by remember(post.id) { mutableStateOf(false) }
+    var likePopTrigger by remember(post.id) { mutableIntStateOf(0) }
+    val haptic = LocalHapticFeedback.current
+    val reduceAnimations = LocalReduceAnimations.current
+    LaunchedEffect(showHeartBurst) {
+        if (showHeartBurst) {
+            delay(if (reduceAnimations) 200L else 650L)
+            showHeartBurst = false
+        }
+    }
+    var likePopActive by remember(post.id) { mutableStateOf(false) }
+    LaunchedEffect(likePopTrigger) {
+        if (likePopTrigger > 0) {
+            likePopActive = true
+            delay(if (reduceAnimations) 80L else 170L)
+            likePopActive = false
+        }
+    }
+    val likeIconScale by if (reduceAnimations) {
+        remember { mutableFloatStateOf(1f) }
+    } else {
+        animateFloatAsState(
+            targetValue = if (likePopActive) 1.32f else 1f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMedium
+            ),
+            label = "post_like_scale"
+        )
+    }
 
     Card(
         modifier = Modifier
@@ -1651,7 +1746,10 @@ fun PostCard(
                     s = strings,
                     onDismiss = { showOptionsSheet = false },
                     onCopyCaption = onCopyCaption,
-                    onSaveToggle = onSaveToggle,
+                    onSaveToggle = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSaveToggle()
+                    },
                     onEditCaption = onEditCaption,
                     onDeletePost = { confirmDeletePost = true },
                     onShareToChat = onShareToChat,
@@ -1874,21 +1972,50 @@ fun PostCard(
                         manualLoadOverride = manualImageLoad,
                         thumbnailUrl = post.thumbnailUrl
                     )
-                    AsyncImage(
-                        model = imageRequest,
-                        contentDescription = "Post photo by ${post.authorName}",
-                        onSuccess = { cacheMissedUnderSaver = false },
-                        onError = {
-                            if (!autoDownloadEnabled && !manualImageLoad && isRemoteHttp) {
-                                cacheMissedUnderSaver = true
-                            }
-                        },
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 180.dp, max = 320.dp)
-                            .clip(RoundedCornerShape(14.dp)),
-                        contentScale = ContentScale.Crop
-                    )
+                            .clip(RoundedCornerShape(14.dp))
+                            .pointerInput(post.id, isLiked) {
+                                detectTapGestures(
+                                    onDoubleTap = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        showHeartBurst = true
+                                        likePopTrigger += 1
+                                        if (!isLiked) onLike()
+                                    }
+                                )
+                            }
+                    ) {
+                        AsyncImage(
+                            model = imageRequest,
+                            contentDescription = "Post photo by ${post.authorName}",
+                            onSuccess = { cacheMissedUnderSaver = false },
+                            onError = {
+                                if (!autoDownloadEnabled && !manualImageLoad && isRemoteHttp) {
+                                    cacheMissedUnderSaver = true
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 180.dp, max = 320.dp)
+                                .clip(RoundedCornerShape(14.dp)),
+                            contentScale = ContentScale.Crop
+                        )
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = showHeartBurst,
+                            enter = if (reduceAnimations) fadeIn(tween(80)) else scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(),
+                            exit = if (reduceAnimations) fadeOut(tween(80)) else scaleOut() + fadeOut(),
+                            modifier = Modifier.align(Alignment.Center)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Favorite,
+                                contentDescription = null,
+                                tint = WeRose.copy(alpha = 0.96f),
+                                modifier = Modifier.size(92.dp)
+                            )
+                        }
+                    }
                 }
             } else if (post.mediaType == "video" && post.mediaUrl.isNotBlank()) {
                 var isVideoPlaying by remember(post.id) { mutableStateOf(false) }
@@ -1899,7 +2026,17 @@ fun PostCard(
                         .height(240.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(Color.Black)
-                        .clickable { isVideoPlaying = !isVideoPlaying }
+                        .pointerInput(post.id, isLiked) {
+                            detectTapGestures(
+                                onTap = { isVideoPlaying = !isVideoPlaying },
+                                onDoubleTap = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    showHeartBurst = true
+                                    likePopTrigger += 1
+                                    if (!isLiked) onLike()
+                                }
+                            )
+                        }
                         .testTag("inline_post_video_${post.id}")
                 ) {
                     ReelVideoPlayerBox(
@@ -1910,6 +2047,15 @@ fun PostCard(
                         modifier = Modifier.fillMaxSize()
                     )
                     if (!isVideoPlaying) {
+                        if (post.thumbnailUrl.isNotBlank()) {
+                            val posterRequest = rememberWeAppImageRequest(rawUrl = post.thumbnailUrl)
+                            AsyncImage(
+                                model = posterRequest,
+                                contentDescription = "Video thumbnail for post by ${post.authorName}",
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Crop
+                            )
+                        }
                         Surface(
                             shape = CircleShape,
                             color = WePurple.copy(alpha = 0.88f),
@@ -1926,6 +2072,19 @@ fun PostCard(
                                 )
                             }
                         }
+                    }
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showHeartBurst,
+                        enter = if (reduceAnimations) fadeIn(tween(80)) else scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(),
+                        exit = if (reduceAnimations) fadeOut(tween(80)) else scaleOut() + fadeOut(),
+                        modifier = Modifier.align(Alignment.Center)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Favorite,
+                            contentDescription = null,
+                            tint = WeRose.copy(alpha = 0.96f),
+                            modifier = Modifier.size(92.dp)
+                        )
                     }
                     IconButton(
                         onClick = { isVideoMuted = !isVideoMuted },
@@ -1956,7 +2115,11 @@ fun PostCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 WeAppTextButton(
-                    onClick = onLike,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        likePopTrigger += 1
+                        onLike()
+                    },
                     isLoading = isLikeLoading,
                     spinnerColor = if (isLiked) WeRose else MaterialTheme.colorScheme.primary,
                     modifier = Modifier.testTag("like_post_${post.id}")
@@ -1965,7 +2128,9 @@ fun PostCard(
                         imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
                         contentDescription = strings.like,
                         tint = if (isLiked) WeRose else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier
+                            .size(20.dp)
+                            .scale(likeIconScale)
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(

@@ -56,6 +56,9 @@ interface FeedCacheDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertStatus(item: CachedStatusEntity)
 
+    @Query("UPDATE cached_statuses SET syncState = :syncState, uploadProgress = :progress, errorMessage = :error WHERE id = :id OR (clientStatusId != '' AND clientStatusId = :id)")
+    suspend fun updateStatusSync(id: String, syncState: String, progress: Float, error: String)
+
     @Query("DELETE FROM cached_statuses WHERE id = :id OR (clientStatusId != '' AND clientStatusId = :id)")
     suspend fun deleteStatus(id: String)
 

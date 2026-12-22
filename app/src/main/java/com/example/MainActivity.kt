@@ -37,6 +37,8 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import coil.Coil
 import com.example.data.*
+import com.example.data.local.LocalCacheStore
+import com.example.data.local.OutboxSyncWorker
 import com.example.data.remote.ApiClient
 import com.example.data.remote.LogoutRequest
 import com.example.data.remote.WeAppSocketManager
@@ -213,6 +215,8 @@ fun WeAppRoot() {
                 sessionUnlocked = !user.passwordLockEnabled
                 activeSession = ActiveSession(userId = user.userId, initialUser = user)
             } else {
+                OutboxSyncWorker.cancelAll(context)
+                runCatching { LocalCacheStore(context).clearAllOnSignOut() }
                 prefsStore.clearAuthSession()
                 ApiClient.setAuthToken(null)
             }
@@ -220,6 +224,8 @@ fun WeAppRoot() {
             throw e
         } catch (e: HttpException) {
             if (e.code() == 401 || e.code() == 403 || e.code() == 404) {
+                OutboxSyncWorker.cancelAll(context)
+                runCatching { LocalCacheStore(context).clearAllOnSignOut() }
                 prefsStore.clearAuthSession()
                 ApiClient.setAuthToken(null)
             } else if (prefs.authUserId.isNotBlank()) {
@@ -241,6 +247,7 @@ fun WeAppRoot() {
         val knownFcmToken = localPrefs.fcmToken.trim()
         InAppNotificationBus.activeChatId = null
         WeAppSocketManager.disconnect()
+        OutboxSyncWorker.cancelAll(context)
         activeSession = null
         requireLockCheckOnLoad = false
         sessionUnlocked = true
@@ -253,8 +260,8 @@ fun WeAppRoot() {
         signUpPrefillDisplayName = ""
         signUpPrefillPhone = ""
         scope.launch {
-            if (hadSession) {
-                withContext(Dispatchers.IO) {
+            withContext(Dispatchers.IO) {
+                if (hadSession) {
                     runCatching {
                         ApiClient.service().logout(
                             LogoutRequest(
@@ -266,6 +273,7 @@ fun WeAppRoot() {
                     }
                     FcmTokenRegistrar.unregisterCurrentToken(context, prefsStore, knownFcmToken)
                 }
+                runCatching { LocalCacheStore(context).clearAllOnSignOut() }
             }
             ApiClient.setAuthToken(null)
             prefsStore.clearAuthSession()

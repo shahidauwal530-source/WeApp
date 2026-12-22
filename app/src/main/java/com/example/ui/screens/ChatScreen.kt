@@ -56,11 +56,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontStyle
@@ -942,6 +944,7 @@ private fun ChatDetailView(
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     val density = LocalDensity.current
+    val hapticFeedback = LocalHapticFeedback.current
     val isDark = MaterialTheme.colorScheme.background == DarkBackground
 
     val chatTitle = if (thread.isGroup) {
@@ -2221,7 +2224,10 @@ private fun ChatDetailView(
                                                                 },
                                                                 modifier = Modifier
                                                                     .clip(RoundedCornerShape(999.dp))
-                                                                    .clickable { onReactMessage(msg.id, emoji) }
+                                                                    .clickable {
+                                                                        hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                        onReactMessage(msg.id, emoji)
+                                                                    }
                                                             ) {
                                                                 Text(
                                                                     text = if (list.size > 1) "$emoji ${list.size}" else emoji,
@@ -2274,13 +2280,9 @@ private fun ChatDetailView(
                                                             )
                                                             "failed" -> Icon(
                                                                 imageVector = Icons.Filled.ErrorOutline,
-                                                                contentDescription = "Failed, tap to retry",
+                                                                contentDescription = "Failed to send",
                                                                 tint = Color(0xFFFF6B6B),
-                                                                modifier = Modifier
-                                                                    .size(15.dp)
-                                                                    .clickable {
-                                                                        onRetryMessage(msg.clientMessageId.ifBlank { msg.id })
-                                                                    }
+                                                                modifier = Modifier.size(15.dp)
                                                             )
                                                             else -> {
                                                                 val isRead = (msg.readAt ?: 0L) > 0L
@@ -2296,6 +2298,37 @@ private fun ChatDetailView(
                                                                     modifier = Modifier.size(15.dp)
                                                                 )
                                                             }
+                                                        }
+                                                    }
+                                                }
+                                                if (isMine && !msg.deletedForEveryone && msg.localSyncState == "failed") {
+                                                    val failedId = msg.clientMessageId.ifBlank { msg.id }
+                                                    Row(
+                                                        modifier = Modifier.align(Alignment.End),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                                    ) {
+                                                        IconButton(
+                                                            onClick = { onRetryMessage(failedId) },
+                                                            modifier = Modifier.testTag("chat_retry_message_$failedId")
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Filled.Refresh,
+                                                                contentDescription = "Retry sending message",
+                                                                tint = Color.White,
+                                                                modifier = Modifier.size(20.dp)
+                                                            )
+                                                        }
+                                                        IconButton(
+                                                            onClick = { onDeleteFailedMessage(failedId) },
+                                                            modifier = Modifier.testTag("chat_delete_failed_message_$failedId")
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Filled.DeleteOutline,
+                                                                contentDescription = "Delete failed message",
+                                                                tint = Color(0xFFFF8A8A),
+                                                                modifier = Modifier.size(20.dp)
+                                                            )
                                                         }
                                                     }
                                                 }
@@ -2655,6 +2688,7 @@ private fun ChatDetailView(
                         .then(
                             if (hasDraft) {
                                 Modifier.clickable(enabled = !isSending && !isUploadingMedia) {
+                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     val r = replyingToMessage
                                     onSend(
                                         draft,

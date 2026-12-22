@@ -7,6 +7,7 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -35,11 +36,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -385,6 +389,7 @@ fun VideoFeedScreen(
                             }
                         }
 
+                        val reelHaptic = LocalHapticFeedback.current
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -399,6 +404,7 @@ fun VideoFeedScreen(
                                             showPlayPausePulse = true
                                         },
                                         onDoubleTap = {
+                                            reelHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             showHeartBurst = true
                                             if (!isLiked) onToggleLikeVideo(reel.id)
                                         },
@@ -1138,10 +1144,37 @@ private fun VideoActionButton(
     testTag: String,
     onClick: () -> Unit
 ) {
+    val haptic = LocalHapticFeedback.current
+    val reduceAnimations = LocalReduceAnimations.current
+    var popTrigger by remember { mutableIntStateOf(0) }
+    var popActive by remember { mutableStateOf(false) }
+    LaunchedEffect(popTrigger) {
+        if (popTrigger > 0) {
+            popActive = true
+            delay(if (reduceAnimations) 80L else 170L)
+            popActive = false
+        }
+    }
+    val iconScale by if (reduceAnimations) {
+        remember { mutableFloatStateOf(1f) }
+    } else {
+        animateFloatAsState(
+            targetValue = if (popActive) 1.28f else 1f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMedium
+            ),
+            label = "video_action_scale"
+        )
+    }
     val (effectiveLoading, handleClick) = rememberButtonTapLoader(
         isLoading = isLoading,
         autoTapLoading = true,
-        onClick = onClick
+        onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            popTrigger += 1
+            onClick()
+        }
     )
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1164,7 +1197,14 @@ private fun VideoActionButton(
                     strokeWidth = 2.dp
                 )
             } else {
-                Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(26.dp))
+                Icon(
+                    icon,
+                    contentDescription = label,
+                    tint = tint,
+                    modifier = Modifier
+                        .size(26.dp)
+                        .scale(iconScale)
+                )
             }
         }
         Spacer(Modifier.height(2.dp))

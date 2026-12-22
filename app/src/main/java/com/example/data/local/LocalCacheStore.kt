@@ -356,6 +356,11 @@ class LocalCacheStore(context: Context) {
         )
     }
 
+    suspend fun updateStatusSync(idOrClientId: String, syncState: String, progress: Float, error: String = "") =
+        withContext(Dispatchers.IO) {
+            feedDao.updateStatusSync(idOrClientId, syncState, progress, error)
+        }
+
     suspend fun deleteStatus(idOrClientId: String) = withContext(Dispatchers.IO) {
         feedDao.deleteStatus(idOrClientId)
     }
