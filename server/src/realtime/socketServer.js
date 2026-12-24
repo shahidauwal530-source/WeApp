@@ -2,7 +2,7 @@ const { Server } = require('socket.io');
 const { authenticateTokenString } = require('../middleware/auth');
 const { cleanString, cleanBoolean } = require('../middleware/sanitize');
 const { ChatThread, LiveRoom, User } = require('../models');
-const { areUsersBlocked } = require('../utils/blocks');
+const { areUsersBlocked, getBlockedUserIdsFor } = require('../utils/blocks');
 
 let ioInstance = null;
 const onlineSocketsByUser = new Map();
@@ -84,6 +84,27 @@ function attachSocketServer(httpServer) {
     }
   });
 
+  async function emitPresenceToAllowedUsers(targetUserId, payload) {
+    if (!targetUserId) return;
+    try {
+      const blockedIds = await getBlockedUserIdsFor(targetUserId);
+      const recipients = [];
+      for (const otherUid of onlineSocketsByUser.keys()) {
+        if (!otherUid || otherUid === targetUserId || blockedIds.has(otherUid)) continue;
+        const sockets = onlineSocketsByUser.get(otherUid);
+        if (sockets && sockets.size > 0) recipients.push(`user:${otherUid}`);
+      }
+      if (recipients.length === 0) return;
+      let emitter = io;
+      for (const room of recipients) {
+        emitter = emitter.to(room);
+      }
+      emitter.emit('user:presence', payload);
+    } catch (_) {
+      // Fail closed: never broadcast presence globally if block lookup fails
+    }
+  }
+
   io.on('connection', (socket) => {
     const uid = socket.data.userId;
     const fbUid = socket.data.firebaseUid;
@@ -99,7 +120,7 @@ function attachSocketServer(httpServer) {
       if (wasOffline) {
         const now = new Date();
         User.updateOne({ userId: uid }, { $set: { lastSeenAt: now } }).catch(() => {});
-        io.emit('user:presence', {
+        emitPresenceToAllowedUsers(uid, {
           userId: uid,
           isOnline: true,
           lastSeenAt: now.getTime()
@@ -117,7 +138,7 @@ function attachSocketServer(httpServer) {
           onlineSocketsByUser.delete(uid);
           const now = new Date();
           User.updateOne({ userId: uid }, { $set: { lastSeenAt: now } }).catch(() => {});
-          io.emit('user:presence', {
+          emitPresenceToAllowedUsers(uid, {
             userId: uid,
             isOnline: false,
             lastSeenAt: now.getTime()

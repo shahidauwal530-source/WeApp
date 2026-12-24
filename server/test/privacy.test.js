@@ -1,0 +1,651 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const Module = require('node:module');
+
+const serverRoot = path.resolve(__dirname, '..');
+const srcRoot = path.join(serverRoot, 'src');
+
+function clone(val) {
+  if (val === null || val === undefined) return val;
+  if (val instanceof Date) return new Date(val.getTime());
+  if (Array.isArray(val)) return val.map(clone);
+  if (typeof val === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(val)) out[k] = clone(v);
+    return out;
+  }
+  return val;
+}
+
+function getPath(obj, dotPath) {
+  const parts = String(dotPath).split('.');
+  let cur = obj;
+  for (const p of parts) {
+    if (cur == null) return undefined;
+    cur = cur[p];
+  }
+  return cur;
+}
+
+function setPath(obj, dotPath, value) {
+  const parts = String(dotPath).split('.');
+  let cur = obj;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const p = parts[i];
+    if (!cur[p] || typeof cur[p] !== 'object') cur[p] = {};
+    cur = cur[p];
+  }
+  cur[parts[parts.length - 1]] = clone(value);
+}
+
+function matchesQuery(doc, query = {}) {
+  for (const [k, cond] of Object.entries(query)) {
+    if (k === '$or') {
+      if (!cond.some((sub) => matchesQuery(doc, sub))) return false;
+      continue;
+    }
+    if (k === '$and') {
+      if (!cond.every((sub) => matchesQuery(doc, sub))) return false;
+      continue;
+    }
+    const val = getPath(doc, k);
+    if (cond && typeof cond === 'object' && !Array.isArray(cond) && !(cond instanceof Date)) {
+      if ('$in' in cond) {
+        const arr = cond.$in;
+        if (Array.isArray(val)) {
+          if (!val.some((v) => arr.includes(v))) return false;
+        } else if (!arr.includes(val)) {
+          return false;
+        }
+      }
+      if ('$nin' in cond) {
+        const arr = cond.$nin;
+        if (Array.isArray(val)) {
+          if (val.some((v) => arr.includes(v))) return false;
+        } else if (arr.includes(val)) {
+          return false;
+        }
+      }
+      if ('$ne' in cond) {
+        if (Array.isArray(val)) {
+          if (val.includes(cond.$ne)) return false;
+        } else if (val === cond.$ne) {
+          return false;
+        }
+      }
+      if ('$gt' in cond) {
+        const cmp = cond.$gt instanceof Date ? cond.$gt.getTime() : cond.$gt;
+        const vcmp = val instanceof Date ? val.getTime() : val;
+        if (!(vcmp > cmp)) return false;
+      }
+      if ('$gte' in cond) {
+        const cmp = cond.$gte instanceof Date ? cond.$gte.getTime() : cond.$gte;
+        const vcmp = val instanceof Date ? val.getTime() : val;
+        if (!(vcmp >= cmp)) return false;
+      }
+      if ('$exists' in cond) {
+        if (Boolean(val !== undefined) !== Boolean(cond.$exists)) return false;
+      }
+    } else if (Array.isArray(val)) {
+      if (!val.includes(cond)) return false;
+    } else if (val !== cond) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function applyUpdate(doc, update = {}) {
+  if (update.$set) {
+    for (const [k, v] of Object.entries(update.$set)) setPath(doc, k, v);
+  }
+  if (update.$setOnInsert && doc.__isNew) {
+    for (const [k, v] of Object.entries(update.$setOnInsert)) setPath(doc, k, v);
+  }
+  if (update.$inc) {
+    for (const [k, v] of Object.entries(update.$inc)) {
+      setPath(doc, k, Number(getPath(doc, k) || 0) + Number(v));
+    }
+  }
+  if (update.$addToSet) {
+    for (const [k, v] of Object.entries(update.$addToSet)) {
+      const cur = Array.isArray(getPath(doc, k)) ? [...getPath(doc, k)] : [];
+      if (!cur.includes(v)) cur.push(v);
+      setPath(doc, k, cur);
+    }
+  }
+  if (update.$pull) {
+    for (const [k, v] of Object.entries(update.$pull)) {
+      const cur = Array.isArray(getPath(doc, k)) ? getPath(doc, k) : [];
+      setPath(doc, k, cur.filter((x) => x !== v));
+    }
+  }
+  delete doc.__isNew;
+  return doc;
+}
+
+function makeQuery(store, getRows, mode = 'find', filter = {}) {
+  let sortSpec = null;
+  let limitNum = null;
+  const exec = async () => {
+    let rows = getRows().filter((d) => matchesQuery(d, filter));
+    if (sortSpec) {
+      const [sk, sd] = Object.entries(sortSpec)[0];
+      rows = [...rows].sort((a, b) => {
+        const av = a[sk] instanceof Date ? a[sk].getTime() : (a[sk] || 0);
+        const bv = b[sk] instanceof Date ? b[sk].getTime() : (b[sk] || 0);
+        return sd < 0 ? bv - av : av - bv;
+      });
+    }
+    if (limitNum !== null) rows = rows.slice(0, limitNum);
+    if (mode === 'findOne') return rows[0] ? wrapDoc(store, rows[0]) : null;
+    return rows.map((r) => wrapDoc(store, r));
+  };
+  const q = {
+    select() { return q; },
+    sort(spec) { sortSpec = spec; return q; },
+    limit(n) { limitNum = n; return q; },
+    lean() {
+      return exec().then((res) => (Array.isArray(res) ? res.map((d) => d.toObject()) : res ? res.toObject() : null));
+    },
+    then(onFulfilled, onRejected) {
+      return exec().then(onFulfilled, onRejected);
+    }
+  };
+  return q;
+}
+
+function wrapDoc(store, raw) {
+  if (!raw) return null;
+  const wrapper = {
+    ...raw,
+    toObject() { return clone(raw); },
+    markModified() {},
+    async save() {
+      for (const [k, v] of Object.entries(wrapper)) {
+        if (typeof v !== 'function' && k !== '__col') raw[k] = clone(v);
+      }
+      return wrapper;
+    }
+  };
+  return wrapper;
+}
+
+function createFakeModel(store, name) {
+  if (!store[name]) store[name] = [];
+  let seq = 1;
+  const nextId = () => `${name.toLowerCase()}_${Date.now()}_${seq++}`;
+  return {
+    modelName: name,
+    db: { readyState: 1 },
+    find(filter = {}) {
+      return makeQuery(store, () => store[name], 'find', filter);
+    },
+    findOne(filter = {}) {
+      return makeQuery(store, () => store[name], 'findOne', filter);
+    },
+    findById(id) {
+      return makeQuery(store, () => store[name], 'findOne', { _id: String(id) });
+    },
+    async exists(filter = {}) {
+      return store[name].some((d) => matchesQuery(d, filter)) ? { _id: 'exists' } : null;
+    },
+    async countDocuments(filter = {}) {
+      return store[name].filter((d) => matchesQuery(d, filter)).length;
+    },
+    async create(doc) {
+      const saved = { _id: doc._id ? String(doc._id) : nextId(), createdAt: new Date(), updatedAt: new Date(), ...clone(doc) };
+      store[name].push(saved);
+      return wrapDoc(store, saved);
+    },
+    async updateOne(filter, update, opts = {}) {
+      let doc = store[name].find((d) => matchesQuery(d, filter));
+      if (!doc && opts.upsert) {
+        doc = { _id: nextId(), createdAt: new Date(), updatedAt: new Date(), __isNew: true, ...clone(filter) };
+        applyUpdate(doc, update);
+        store[name].push(doc);
+        return { matchedCount: 0, modifiedCount: 0, upsertedCount: 1 };
+      }
+      if (!doc) return { matchedCount: 0, modifiedCount: 0, upsertedCount: 0 };
+      applyUpdate(doc, update);
+      return { matchedCount: 1, modifiedCount: 1, upsertedCount: 0 };
+    },
+    async updateMany(filter, update) {
+      let count = 0;
+      for (const d of store[name]) {
+        if (matchesQuery(d, filter)) {
+          applyUpdate(d, update);
+          count += 1;
+        }
+      }
+      return { matchedCount: count, modifiedCount: count };
+    },
+    findOneAndUpdate(filter, update, opts = {}) {
+      const run = async () => {
+        let doc = store[name].find((d) => matchesQuery(d, filter));
+        if (!doc && opts.upsert) {
+          doc = { _id: nextId(), createdAt: new Date(), updatedAt: new Date(), __isNew: true };
+          applyUpdate(doc, { $set: filter });
+          applyUpdate(doc, update);
+          store[name].push(doc);
+        } else if (doc) {
+          applyUpdate(doc, update);
+        }
+        return doc ? wrapDoc(store, doc) : null;
+      };
+      const q = {
+        lean() { return run().then((r) => (r ? r.toObject() : null)); },
+        then(res, rej) { return run().then(res, rej); }
+      };
+      return q;
+    },
+    async findOneAndDelete(filter) {
+      const idx = store[name].findIndex((d) => matchesQuery(d, filter));
+      if (idx === -1) return null;
+      const [removed] = store[name].splice(idx, 1);
+      return wrapDoc(store, removed);
+    },
+    async deleteOne(filter) {
+      const idx = store[name].findIndex((d) => matchesQuery(d, filter));
+      if (idx === -1) return { deletedCount: 0 };
+      store[name].splice(idx, 1);
+      return { deletedCount: 1 };
+    },
+    async deleteMany(filter) {
+      const before = store[name].length;
+      store[name] = store[name].filter((d) => !matchesQuery(d, filter));
+      return { deletedCount: before - store[name].length };
+    }
+  };
+}
+
+function createFakeExpress() {
+  function Router() {
+    const routes = [];
+    const register = (method, routePath, ...handlers) => {
+      routes.push({ method: method.toUpperCase(), path: routePath, handlers });
+    };
+    const router = {
+      routes,
+      get: (p, ...h) => register('GET', p, ...h),
+      post: (p, ...h) => register('POST', p, ...h),
+      put: (p, ...h) => register('PUT', p, ...h),
+      patch: (p, ...h) => register('PATCH', p, ...h),
+      delete: (p, ...h) => register('DELETE', p, ...h),
+      async invoke(method, routePath, req = {}) {
+        const entry = routes.find((r) => r.method === method.toUpperCase() && r.path === routePath);
+        assert.ok(entry, `Route not found: ${method} ${routePath}`);
+        const resState = { statusCode: 200, body: null };
+        const res = {
+          status(code) { resState.statusCode = code; return res; },
+          json(payload) { resState.body = payload; return res; },
+          send(payload) { resState.body = payload; return res; },
+          setHeader() {}
+        };
+        const fullReq = {
+          params: {},
+          query: {},
+          body: {},
+          headers: {},
+          ...req
+        };
+        const finalHandler = entry.handlers[entry.handlers.length - 1];
+        let nextErr = null;
+        await finalHandler(fullReq, res, (err) => { nextErr = err; });
+        if (nextErr) throw nextErr;
+        return resState;
+      }
+    };
+    return router;
+  }
+  return { Router };
+}
+
+function createPrivacyTestEnv() {
+  const store = {};
+  const broadcasts = [];
+  const directEmits = [];
+  const originalLoad = Module._load;
+
+  function FakeSchema(def) {
+    this.def = def;
+    this.indexes = [];
+  }
+  FakeSchema.Types = { Mixed: Object };
+  FakeSchema.prototype.index = function index(spec, opts) { this.indexes.push({ spec, opts }); };
+  FakeSchema.prototype.pre = function pre() {};
+
+  const fakeModels = {};
+  const mongooseStub = {
+    Schema: FakeSchema,
+    models: fakeModels,
+    model(name) {
+      if (!fakeModels[name]) fakeModels[name] = createFakeModel(store, name);
+      return fakeModels[name];
+    }
+  };
+
+  const fakeExpress = createFakeExpress();
+  const fakeSocket = {
+    attachSocketServer() {},
+    getIo() { return null; },
+    isUserOnline() { return false; },
+    isUserViewingChat() { return false; },
+    getOnlineUserIds() { return []; },
+    emitToUser(ids, event, payload) { directEmits.push({ ids, event, payload }); return true; },
+    emitToChat() { return true; },
+    emitToLiveRoom() { return true; },
+    emitBroadcast(event, payload) { broadcasts.push({ event, payload }); return true; }
+  };
+
+  const noopMiddleware = (req, res, next) => next();
+  Module._load = function patchedLoad(request, parent, isMain) {
+    if (request === 'mongoose') return mongooseStub;
+    if (request === 'express') return fakeExpress;
+    if (request === 'bcryptjs') return { async compare() { return true; }, async hash() { return 'hash'; } };
+    if (request === 'jsonwebtoken') return { sign() { return 'tok'; }, verify() { return {}; } };
+    if (request === 'firebase-admin') return { apps: [], initializeApp() {}, messaging() { return { async send() {} }; } };
+    if (request === 'cloudinary') return { v2: { config() {}, uploader: { async destroy() { return { result: 'ok' }; } } } };
+    if (request === '../realtime/socketServer' || request === './realtime/socketServer') return fakeSocket;
+    if (request === '../middleware/auth') {
+      return { requireAuth: noopMiddleware, requireEmailVerified: noopMiddleware, verifyChallengeToken() { return {}; }, signAuthToken() { return 'tok'; } };
+    }
+    if (request === '../middleware/rateLimiters') {
+      return { postRateLimiter: noopMiddleware, commentRateLimiter: noopMiddleware, chatMessageRateLimiter: noopMiddleware };
+    }
+    if (request === '../config/firebase') return { admin: null, hasServiceAccount: false };
+    return originalLoad.call(this, request, parent, isMain);
+  };
+
+  try {
+    for (const key of Object.keys(require.cache)) {
+      if (key.startsWith(srcRoot)) delete require.cache[key];
+    }
+
+    const models = require(path.join(srcRoot, 'models/index.js'));
+    const privacy = require(path.join(srcRoot, 'utils/privacy.js'));
+    const moderation = require(path.join(srcRoot, 'utils/moderation.js'));
+    const notifService = require(path.join(srcRoot, 'services/notificationService.js'));
+    const usersRouter = require(path.join(srcRoot, 'routes/users.js'));
+    const friendsRouter = require(path.join(srcRoot, 'routes/friends.js'));
+    const chatsRouter = require(path.join(srcRoot, 'routes/chats.js'));
+    const feedRouter = require(path.join(srcRoot, 'routes/feed.js'));
+    const postsRouter = require(path.join(srcRoot, 'routes/posts.js'));
+    const safetyRouter = require(path.join(srcRoot, 'routes/safety.js'));
+    const statusRouter = require(path.join(srcRoot, 'routes/status.js'));
+    const commentsRouter = require(path.join(srcRoot, 'routes/comments.js'));
+    const videosRouter = require(path.join(srcRoot, 'routes/videos.js'));
+
+    return {
+      store,
+      models,
+      privacy,
+      moderation,
+      notifService,
+      broadcasts,
+      directEmits,
+      routers: { usersRouter, friendsRouter, chatsRouter, feedRouter, postsRouter, safetyRouter, statusRouter, commentsRouter, videosRouter }
+    };
+  } finally {
+    Module._load = originalLoad;
+  }
+}
+
+async function seedAccounts(env) {
+  const mkUser = (userId, displayName, overrides = {}) => ({
+    userId,
+    username: userId,
+    displayName,
+    accountStatus: 'active',
+    privacyPosts: 'Everyone',
+    privacyFollow: 'Everyone',
+    privacyMessage: 'Everyone',
+    privacyFriends: 'Everyone',
+    searchableByUsername: true,
+    blockedUsers: [],
+    mutedUsers: [],
+    following: [],
+    followers: [],
+    followingCount: 0,
+    followersCount: 0,
+    notifFollowingPosts: true,
+    notifPush: true,
+    ...overrides
+  });
+
+  const A = await env.models.User.create(mkUser('user_a', 'Alice'));
+  const B = await env.models.User.create(mkUser('user_b', 'Bob Stranger'));
+  const C = await env.models.User.create(mkUser('user_c', 'Carol Friend'));
+  const D = await env.models.User.create(mkUser('user_d', 'Dan FoF'));
+
+  // C is mutual friend with A; D is mutual friend with C (so D is FoF of A, B is stranger)
+  await env.models.Friendship.create({
+    pairKey: env.privacy.buildPairKey('user_a', 'user_c'),
+    userIds: ['user_a', 'user_c'],
+    user1Id: 'user_a',
+    user2Id: 'user_c'
+  });
+  await env.models.Friendship.create({
+    pairKey: env.privacy.buildPairKey('user_c', 'user_d'),
+    userIds: ['user_c', 'user_d'],
+    user1Id: 'user_c',
+    user2Id: 'user_d'
+  });
+
+  // B follows A one-way (must NOT grant Friends access!)
+  await env.models.UserFollow.create({ userId: 'user_b', targetUserId: 'user_a', targetName: 'Alice' });
+  await env.models.UserFollow.create({ userId: 'user_c', targetUserId: 'user_a', targetName: 'Alice' });
+  await env.models.UserFollow.create({ userId: 'user_a', targetUserId: 'user_c', targetName: 'Carol Friend' });
+  await env.models.User.updateOne({ userId: 'user_a' }, { $set: { following: ['user_c'], followers: ['user_b', 'user_c'], followingCount: 1, followersCount: 2 } });
+  await env.models.User.updateOne({ userId: 'user_b' }, { $set: { following: ['user_a'], followingCount: 1 } });
+  await env.models.User.updateOne({ userId: 'user_c' }, { $set: { following: ['user_a'], followers: ['user_a'], followingCount: 1, followersCount: 1 } });
+
+  return { A: A.toObject(), B: B.toObject(), C: C.toObject(), D: D.toObject() };
+}
+
+test('new user privacy defaults and Friends of Friends normalization', () => {
+  const env = createPrivacyTestEnv();
+  assert.equal(env.moderation.normalizePostPrivacy('Friends of Friends'), 'Friends of Friends');
+  assert.equal(env.moderation.normalizePostPrivacy('fof'), 'Friends of Friends');
+  assert.equal(env.moderation.normalizePostPrivacy('Friends Only'), 'Friends Only');
+  assert.equal(env.moderation.normalizePostPrivacy('Only Me'), 'Only Me');
+  assert.equal(env.moderation.normalizePostPrivacy('Everyone'), 'Public');
+
+  const userSchema = env.models.User.db && fs.readFileSync(path.join(srcRoot, 'models/User.js'), 'utf8');
+  assert.match(userSchema, /privacyPosts:\s*\{[^}]*default:\s*'Everyone'/);
+  assert.match(userSchema, /privacyFollow:\s*\{[^}]*default:\s*'Everyone'/);
+  assert.match(userSchema, /privacyMessage:\s*\{[^}]*default:\s*'Everyone'/);
+  assert.match(userSchema, /privacyFriends:\s*\{[^}]*default:\s*'Everyone'/);
+});
+
+test('two-account posts privacy: Friends Only & Friends of Friends enforced across feed, profile, interactions, and notifications', async () => {
+  const env = createPrivacyTestEnv();
+  const { A, B, C, D } = await seedAccounts(env);
+
+  // Account A creates Friends Only post and Friends of Friends post
+  const friendsPostRes = await env.routers.feedRouter.invoke('POST', '/posts', {
+    userId: 'user_a',
+    user: A,
+    body: { content: 'Secret friends post', privacy: 'Friends Only' }
+  });
+  assert.equal(friendsPostRes.statusCode, 201);
+  const friendsPostId = friendsPostRes.body.post.id;
+
+  // Non-public post must NOT trigger global broadcast
+  assert.equal(env.broadcasts.length, 0);
+  // Direct socket event only goes to C (mutual friend), NOT B (one-way follower)
+  const sentIds = env.directEmits.flatMap((e) => e.ids);
+  assert.ok(sentIds.includes('user_c'));
+  assert.ok(!sentIds.includes('user_b'));
+
+  // Wait briefly for fire-and-forget notification promise
+  await new Promise((r) => setTimeout(r, 20));
+  const notifsForB = env.store.UserNotification.filter((n) => n.userId === 'user_b');
+  const notifsForC = env.store.UserNotification.filter((n) => n.userId === 'user_c');
+  assert.equal(notifsForB.length, 0, 'Stranger follower B must not get notified about Friends Only post');
+  assert.equal(notifsForC.length, 1, 'Mutual friend C must get notified about Friends Only post');
+
+  const fofPostRes = await env.routers.feedRouter.invoke('POST', '/posts', {
+    userId: 'user_a',
+    user: A,
+    body: { content: 'FoF post', privacy: 'Friends of Friends' }
+  });
+  assert.equal(fofPostRes.statusCode, 201);
+  const fofPostId = fofPostRes.body.post.id;
+  assert.equal(fofPostRes.body.post.privacy, 'Friends of Friends');
+
+  // Feed visibility
+  const bFeed = await env.routers.feedRouter.invoke('GET', '/posts', { userId: 'user_b', user: B });
+  const cFeed = await env.routers.feedRouter.invoke('GET', '/posts', { userId: 'user_c', user: C });
+  const dFeed = await env.routers.feedRouter.invoke('GET', '/posts', { userId: 'user_d', user: D });
+  assert.equal(bFeed.body.posts.length, 0, 'Stranger B must see neither post in Home');
+  assert.equal(cFeed.body.posts.length, 2, 'Friend C must see both posts in Home');
+  assert.deepEqual(dFeed.body.posts.map((p) => p.id), [fofPostId], 'FoF D must see only FoF post');
+
+  // Profile visibility
+  const bProf = await env.routers.usersRouter.invoke('GET', '/:userId/profile', { userId: 'user_b', user: B, params: { userId: 'user_a' } });
+  const cProf = await env.routers.usersRouter.invoke('GET', '/:userId/profile', { userId: 'user_c', user: C, params: { userId: 'user_a' } });
+  const dProf = await env.routers.usersRouter.invoke('GET', '/:userId/profile', { userId: 'user_d', user: D, params: { userId: 'user_a' } });
+  assert.equal(bProf.body.posts.length, 0);
+  assert.equal(cProf.body.posts.length, 2);
+  assert.equal(dProf.body.posts.length, 1);
+  assert.equal(dProf.body.posts[0].id, fofPostId);
+
+  // Stranger B blocked from liking, commenting, reading comments, saving, and sharing Friends Only post
+  const bLike = await env.routers.feedRouter.invoke('POST', '/posts/:postId/like', { userId: 'user_b', user: B, params: { postId: friendsPostId } });
+  const bComment = await env.routers.feedRouter.invoke('POST', '/posts/:postId/comments', { userId: 'user_b', user: B, params: { postId: friendsPostId }, body: { text: 'Sneaking in' } });
+  const bReadComments = await env.routers.feedRouter.invoke('GET', '/posts/:postId/comments', { userId: 'user_b', user: B, params: { postId: friendsPostId } });
+  const bSave = await env.routers.feedRouter.invoke('POST', '/posts/:postId/save', { userId: 'user_b', user: B, params: { postId: friendsPostId } });
+  const bSaveAlt = await env.routers.postsRouter.invoke('POST', '/:id/save', { userId: 'user_b', user: B, params: { id: friendsPostId } });
+  const bShare = await env.routers.feedRouter.invoke('POST', '/posts/:postId/share', { userId: 'user_b', user: B, params: { postId: friendsPostId } });
+  assert.equal(bLike.statusCode, 403);
+  assert.equal(bComment.statusCode, 403);
+  assert.equal(bReadComments.statusCode, 403);
+  assert.equal(bSave.statusCode, 403);
+  assert.equal(bSaveAlt.statusCode, 403);
+  assert.equal(bShare.statusCode, 403);
+
+  // Friend C CAN like & save
+  const cLike = await env.routers.feedRouter.invoke('POST', '/posts/:postId/like', { userId: 'user_c', user: C, params: { postId: friendsPostId } });
+  assert.equal(cLike.statusCode, 200);
+});
+
+test('two-account messaging, follow/request, friends list, and searchability privacy enforcement', async () => {
+  const env = createPrivacyTestEnv();
+  const { A, B, C, D } = await seedAccounts(env);
+
+  // 1) A sets messages to No One
+  await env.models.User.updateOne({ userId: 'user_a' }, { $set: { privacyMessage: 'No One', privacy: { whoCanSeePosts: 'Everyone', whoCanMessage: 'No One' } } });
+  const bStartNoOne = await env.routers.chatsRouter.invoke('POST', '/start', { userId: 'user_b', user: B, body: { peerId: 'user_a' } });
+  const cStartNoOne = await env.routers.chatsRouter.invoke('POST', '/start', { userId: 'user_c', user: C, body: { peerId: 'user_a' } });
+  assert.equal(bStartNoOne.statusCode, 403);
+  assert.equal(cStartNoOne.statusCode, 403);
+
+  // 2) A sets messages to Friends -> B (one-way follower) blocked, C (mutual friend) allowed
+  await env.models.User.updateOne({ userId: 'user_a' }, { $set: { privacyMessage: 'Friends', privacy: { whoCanSeePosts: 'Everyone', whoCanMessage: 'Friends' } } });
+  const bStartFriends = await env.routers.chatsRouter.invoke('POST', '/start', { userId: 'user_b', user: B, body: { peerId: 'user_a' } });
+  const cStartFriends = await env.routers.chatsRouter.invoke('POST', '/start', { userId: 'user_c', user: C, body: { peerId: 'user_a' } });
+  assert.equal(bStartFriends.statusCode, 403);
+  assert.equal(cStartFriends.statusCode, 200);
+
+  // Direct send on an existing thread still checks privacyMessage
+  const dmKeyAB = `dm_${['user_a', 'user_b'].sort().join('__')}`;
+  await env.models.ChatThread.create({ chatId: dmKeyAB, participantIds: ['user_a', 'user_b'], isGroup: false });
+  const bSend = await env.routers.chatsRouter.invoke('POST', '/:chatId/messages', {
+    userId: 'user_b',
+    user: B,
+    params: { chatId: dmKeyAB },
+    body: { text: 'Can I bypass?' }
+  });
+  assert.equal(bSend.statusCode, 403);
+
+  // 3) A sets friends list to Only Me
+  await env.models.User.updateOne({ userId: 'user_a' }, { $set: { privacyFriends: 'Only Me' } });
+  const cFriendsOnlyMe = await env.routers.usersRouter.invoke('GET', '/:userId/friends', { userId: 'user_c', user: C, params: { userId: 'user_a' } });
+  const aFriendsSelf = await env.routers.usersRouter.invoke('GET', '/:userId/friends', { userId: 'user_a', user: A, params: { userId: 'user_a' } });
+  const bProfileOnlyMe = await env.routers.usersRouter.invoke('GET', '/:userId/profile', { userId: 'user_b', user: B, params: { userId: 'user_a' } });
+  assert.equal(cFriendsOnlyMe.statusCode, 403);
+  assert.equal(aFriendsSelf.statusCode, 200);
+  assert.equal(bProfileOnlyMe.body.canSeeFriendsList, false);
+  assert.equal(bProfileOnlyMe.body.friendsCount, 0);
+  assert.equal(bProfileOnlyMe.body.previewFriends.length, 0);
+
+  // Friends list set to Friends -> B denied, C allowed
+  await env.models.User.updateOne({ userId: 'user_a' }, { $set: { privacyFriends: 'Friends' } });
+  const bFriendsList = await env.routers.usersRouter.invoke('GET', '/:userId/friends', { userId: 'user_b', user: B, params: { userId: 'user_a' } });
+  const cFriendsList = await env.routers.usersRouter.invoke('GET', '/:userId/friends', { userId: 'user_c', user: C, params: { userId: 'user_a' } });
+  assert.equal(bFriendsList.statusCode, 403);
+  assert.equal(cFriendsList.statusCode, 200);
+
+  // 4) A sets privacyFollow to Friends of Friends -> B blocked, D allowed
+  await env.models.User.updateOne({ userId: 'user_a' }, { $set: { privacyFollow: 'Friends of Friends' } });
+  const bReq = await env.routers.friendsRouter.invoke('POST', '/requests', { userId: 'user_b', user: B, body: { targetUserId: 'user_a' } });
+  const bAdd = await env.routers.friendsRouter.invoke('POST', '/add', { userId: 'user_b', user: B, body: { targetUserId: 'user_a' } });
+  const bFollow = await env.routers.usersRouter.invoke('POST', '/:targetId/follow', { userId: 'user_b', user: B, params: { targetId: 'user_a' } });
+  const dReq = await env.routers.friendsRouter.invoke('POST', '/requests', { userId: 'user_d', user: D, body: { targetUserId: 'user_a' } });
+  assert.equal(bReq.statusCode, 403);
+  assert.equal(bAdd.statusCode, 403);
+  assert.equal(bFollow.statusCode, 403);
+  assert.equal(dReq.statusCode, 200);
+
+  // 5) searchableByUsername = false hides A from /public for B, keeps for self
+  await env.models.User.updateOne({ userId: 'user_a' }, { $set: { searchableByUsername: false } });
+  const bPublic = await env.routers.usersRouter.invoke('GET', '/public', { userId: 'user_b', user: B });
+  const aPublic = await env.routers.usersRouter.invoke('GET', '/public', { userId: 'user_a', user: A });
+  assert.ok(!bPublic.body.users.some((u) => u.userId === 'user_a'));
+  assert.ok(aPublic.body.users.some((u) => u.userId === 'user_a'));
+});
+
+test('blocking cleans up relationships and blocks reads, interactions, notifications, and presence', async () => {
+  const env = createPrivacyTestEnv();
+  const { A, C } = await seedAccounts(env);
+
+  const dmKeyAC = `dm_${['user_a', 'user_c'].sort().join('__')}`;
+  await env.models.ChatThread.create({ chatId: dmKeyAC, participantIds: ['user_a', 'user_c'], isGroup: false });
+  await env.models.FriendRequest.create({ senderId: 'user_c', receiverId: 'user_a', status: 'pending' });
+  const statusA = await env.models.Status.create({ authorId: 'user_a', text: 'Hi', mediaType: 'text', expiresAt: new Date(Date.now() + 60000) });
+  const reelA = await env.models.VideoReel.create({ authorId: 'user_a', title: 'Reel', visibility: 'public' });
+  const postA = await env.models.Post.create({ authorId: 'user_a', content: 'Public post', privacy: 'Public', visibility: 'public' });
+  const commentC = await env.models.Comment.create({ parentType: 'post', parentId: String(postA._id), authorId: 'user_c', text: 'Old comment' });
+  await env.models.UserNotification.create({ userId: 'user_a', actorId: 'user_c', title: 'From C', body: 'hi' });
+
+  // A blocks C
+  const blockRes = await env.routers.usersRouter.invoke('POST', '/:id/block', {
+    userId: 'user_a',
+    user: A,
+    params: { id: 'user_c' }
+  });
+  assert.equal(blockRes.statusCode, 200);
+
+  // Friendship, follows both ways, and pending requests removed
+  assert.equal(await env.models.Friendship.exists({ pairKey: env.privacy.buildPairKey('user_a', 'user_c') }), null);
+  assert.equal(await env.models.UserFollow.exists({ userId: 'user_a', targetUserId: 'user_c' }), null);
+  assert.equal(await env.models.UserFollow.exists({ userId: 'user_c', targetUserId: 'user_a' }), null);
+  assert.equal(await env.models.FriendRequest.exists({ senderId: 'user_c', receiverId: 'user_a' }), null);
+
+  // C cannot read profile, friends, DM history, send DM, view status, share reel, react to comment, or find A
+  const cProf = await env.routers.usersRouter.invoke('GET', '/:userId/profile', { userId: 'user_c', user: C, params: { userId: 'user_a' } });
+  const cReadDm = await env.routers.chatsRouter.invoke('GET', '/:chatId/messages', { userId: 'user_c', user: C, params: { chatId: dmKeyAC } });
+  const cSendDm = await env.routers.chatsRouter.invoke('POST', '/:chatId/messages', { userId: 'user_c', user: C, params: { chatId: dmKeyAC }, body: { text: 'hey' } });
+  const cStatus = await env.routers.statusRouter.invoke('POST', '/:id/view', { userId: 'user_c', user: C, params: { id: String(statusA._id) } });
+  const cShareReel = await env.routers.videosRouter.invoke('POST', '/:videoId/share', { userId: 'user_c', user: C, params: { videoId: String(reelA._id) } });
+  const aReactC = await env.routers.commentsRouter.invoke('POST', '/:id/react', { userId: 'user_a', user: A, params: { id: String(commentC._id) }, body: { emoji: '👍' } });
+  const cPublic = await env.routers.usersRouter.invoke('GET', '/public', { userId: 'user_c', user: C });
+  const aNotifs = await env.routers.safetyRouter.invoke('GET', '/notifications', { userId: 'user_a', user: A });
+
+  assert.equal(cProf.statusCode, 403);
+  assert.equal(cReadDm.statusCode, 403);
+  assert.equal(cSendDm.statusCode, 403);
+  assert.equal(cStatus.statusCode, 403);
+  assert.equal(cShareReel.statusCode, 403);
+  assert.equal(aReactC.statusCode, 403);
+  assert.ok(!cPublic.body.users.some((u) => u.userId === 'user_a'));
+  assert.equal(aNotifs.body.notifications.length, 0);
+
+  // Socket presence must not globally broadcast user:presence
+  const socketSrc = fs.readFileSync(path.join(srcRoot, 'realtime/socketServer.js'), 'utf8');
+  assert.equal(socketSrc.includes("io.emit('user:presence'"), false);
+  assert.equal(socketSrc.includes('emitPresenceToAllowedUsers'), true);
+});

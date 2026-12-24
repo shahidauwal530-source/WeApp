@@ -236,15 +236,8 @@ fun SearchScreen(
         val isBlocked = u.userId in blockedIds
         val isMuted = u.userId in mutedIds
         val targetDisplayName = u.displayName.ifBlank { u.username }
-        val canFollow = when (u.privacyFollow) {
-            "Friends of Friends" -> isFollowing || u.followersCount > 0
-            else -> true
-        }
-        val canMessage = !isBlocked && when (u.privacyMessage) {
-            "No One" -> false
-            "Friends" -> isFollowing
-            else -> true
-        }
+        val canFollow = !isBlocked
+        val canMessage = !isBlocked && u.privacyMessage != "No One"
 
         AlertDialog(
             onDismissRequest = { inspectedUser = null },

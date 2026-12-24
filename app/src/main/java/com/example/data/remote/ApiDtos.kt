@@ -149,6 +149,9 @@ data class FriendProfileResponse(
     val friendshipStatus: String = "none",
     val pendingRequestId: String = "",
     val canSeeFriendsOnlyPosts: Boolean = false,
+    val canSeeFriendsList: Boolean = true,
+    val canMessage: Boolean = true,
+    val canFollow: Boolean = true,
     val hiddenFriendsOnlyCount: Int = 0,
     val posts: List<Post> = emptyList(),
     val photos: List<String> = emptyList()

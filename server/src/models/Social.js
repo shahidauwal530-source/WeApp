@@ -59,7 +59,7 @@ const PostSchema = new Schema(
     mediaType: { type: String, enum: ['none', 'image', 'video'], default: 'none' },
     category: { type: String, default: 'Social' },
     postPrivacy: { type: String, default: 'Public' },
-    privacy: { type: String, enum: ['Public', 'Friends Only', 'Only Me'], default: 'Public', index: true },
+    privacy: { type: String, enum: ['Public', 'Friends Only', 'Friends of Friends', 'Only Me'], default: 'Public', index: true },
     visibility: { type: String, default: 'public', index: true },
     moderationStatus: { type: String, enum: ['active', 'hidden_moderation', 'hidden_reports'], default: 'active', index: true },
     moderationReason: { type: String, default: '' },

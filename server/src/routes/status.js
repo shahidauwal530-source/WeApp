@@ -2,7 +2,8 @@ const express = require('express');
 const { Status, Friendship, serializeEntity } = require('../models');
 const { requireAuth } = require('../middleware/auth');
 const { cleanString, sanitizeHttpsMediaUrl, rejectSuspiciousPayload } = require('../middleware/sanitize');
-const { getBlockedAndMutedUserIdsFor } = require('../utils/blocks');
+const { getBlockedAndMutedUserIdsFor, areUsersBlocked } = require('../utils/blocks');
+const { areUsersFriends } = require('../utils/privacy');
 const { destroyCloudinaryMedia } = require('../config/cloudinary');
 const { buildThumbnailUrl } = require('../utils/mediaUrls');
 
@@ -127,6 +128,17 @@ router.post('/:id/view', requireAuth, async (req, res, next) => {
     const doc = await Status.findById(id);
     if (!doc || (doc.expiresAt && new Date(doc.expiresAt).getTime() <= Date.now())) {
       return res.status(404).json({ error: 'Status not found or expired.' });
+    }
+    if (doc.authorId !== req.userId) {
+      if (await areUsersBlocked(req.userId, doc.authorId)) {
+        return res.status(403).json({ error: 'Status unavailable due to block settings.' });
+      }
+      if (doc.visibility && doc.visibility !== 'public') {
+        const isFriend = await areUsersFriends(req.userId, doc.authorId);
+        if (!isFriend) {
+          return res.status(403).json({ error: 'This status is only visible to friends.' });
+        }
+      }
     }
 
     const existing = Array.isArray(doc.viewers) ? doc.viewers : [];

@@ -8,6 +8,7 @@ const {
 const { requireAuth } = require('../middleware/auth');
 const { cleanString } = require('../middleware/sanitize');
 const { getBlockedUserIdsFor, areUsersBlocked } = require('../utils/blocks');
+const { canSendFriendRequestOrFollow } = require('../utils/privacy');
 const { notifyUser } = require('../services/notificationService');
 
 const router = express.Router();
@@ -114,6 +115,11 @@ router.post('/requests', requireAuth, async (req, res, next) => {
       return res.json({ ok: true, alreadyFriends: true });
     }
 
+    const requestCheck = await canSendFriendRequestOrFollow(req.userId, targetUser, { isFriend: false, skipBlockCheck: true });
+    if (!requestCheck.allowed) {
+      return res.status(403).json({ error: requestCheck.reason || 'Friend request restricted by privacy settings.' });
+    }
+
     // Check if target already sent a pending request to caller -> auto-confirm
     const reversePending = await FriendRequest.findOne({
       senderId: targetId,
@@ -209,6 +215,9 @@ router.post('/requests/:requestId/confirm', requireAuth, async (req, res, next) 
     if (requestDoc.receiverId !== req.userId) {
       return res.status(403).json({ error: 'You are not authorized to confirm this friend request.' });
     }
+    if (await areUsersBlocked(req.userId, requestDoc.senderId)) {
+      return res.status(403).json({ error: 'Action blocked by safety settings.' });
+    }
 
     requestDoc.status = 'accepted';
     await requestDoc.save();
@@ -280,6 +289,11 @@ router.post('/add', requireAuth, async (req, res, next) => {
     const alreadyFriends = await Friendship.exists({ pairKey });
     if (alreadyFriends) {
       return res.json({ ok: true, alreadyFriends: true, status: 'friends' });
+    }
+
+    const requestCheck = await canSendFriendRequestOrFollow(req.userId, targetUser, { isFriend: false, skipBlockCheck: true });
+    if (!requestCheck.allowed) {
+      return res.status(403).json({ error: requestCheck.reason || 'Friend request restricted by privacy settings.' });
     }
 
     const reversePending = await FriendRequest.findOne({

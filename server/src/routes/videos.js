@@ -288,8 +288,12 @@ router.post('/:videoId/comments', requireAuth, commentRateLimiter, async (req, r
 router.post('/:videoId/share', requireAuth, async (req, res, next) => {
   try {
     const videoId = cleanString(req.params.videoId, 64);
-    const updated = await VideoReel.findByIdAndUpdate(videoId, { $inc: { sharesCount: 1 } }, { new: true }).lean();
-    if (!updated) return res.status(404).json({ error: 'Video reel not found.' });
+    const existing = await VideoReel.findById(videoId).lean();
+    if (!existing || existing.isDeleted) return res.status(404).json({ error: 'Video reel not found.' });
+    if (await areUsersBlocked(req.userId, existing.authorId)) {
+      return res.status(403).json({ error: 'Cannot interact with blocked user content.' });
+    }
+    await VideoReel.updateOne({ _id: videoId }, { $inc: { sharesCount: 1 } });
     return res.json({ ok: true });
   } catch (err) {
     return next(err);

@@ -1956,7 +1956,7 @@ class WeAppRepository(
         val cleanCat = category.trim().ifBlank { "Social" }.take(40)
         val cleanMediaUrl = mediaUrl.trim()
         val safeMediaType = if (cleanMediaUrl.isNotEmpty() && mediaType in listOf("image", "video")) mediaType else "none"
-        val safePrivacy = if (privacy in listOf("Public", "Friends Only", "Only Me")) privacy else "Public"
+        val safePrivacy = if (privacy in listOf("Public", "Friends Only", "Friends of Friends", "Only Me")) privacy else "Public"
         if (cleanContent.isEmpty() && cleanMediaUrl.isEmpty()) {
             return Result.failure(IllegalArgumentException("Post content or media cannot be empty"))
         }
@@ -3113,6 +3113,9 @@ class WeAppRepository(
                     friendshipStatus = res.friendshipStatus,
                     pendingRequestId = res.pendingRequestId,
                     canSeeFriendsOnlyPosts = res.canSeeFriendsOnlyPosts,
+                    canSeeFriendsList = res.canSeeFriendsList,
+                    canMessage = res.canMessage,
+                    canFollow = res.canFollow,
                     hiddenFriendsOnlyCount = res.hiddenFriendsOnlyCount,
                     posts = res.posts,
                     photos = res.photos

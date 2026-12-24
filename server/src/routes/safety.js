@@ -9,6 +9,8 @@ const {
 } = require('../models');
 const { requireAuth } = require('../middleware/auth');
 const { cleanString, rejectSuspiciousPayload } = require('../middleware/sanitize');
+const { getBlockedUserIdsFor } = require('../utils/blocks');
+const { cleanupRelationshipsOnBlock } = require('../utils/privacy');
 
 const router = express.Router();
 
@@ -44,10 +46,7 @@ router.put('/list/:targetUserId', requireAuth, async (req, res, next) => {
     );
 
     if (listType === 'blocked') {
-      await User.updateOne(
-        { userId: req.userId },
-        { $addToSet: { blockedUsers: targetUserId }, $pull: { mutedUsers: targetUserId } }
-      );
+      await cleanupRelationshipsOnBlock(req.userId, targetUserId);
     } else if (listType === 'muted') {
       await User.updateOne(
         { userId: req.userId },
@@ -133,12 +132,17 @@ router.post('/reports', requireAuth, async (req, res, next) => {
 
 router.get('/notifications', requireAuth, async (req, res, next) => {
   try {
-    const docs = await UserNotification.find({ userId: req.userId })
-      .sort({ createdAt: -1 })
-      .limit(100)
-      .lean();
+    const [blockedIds, docs] = await Promise.all([
+      getBlockedUserIdsFor(req.userId),
+      UserNotification.find({ userId: req.userId })
+        .sort({ createdAt: -1 })
+        .limit(100)
+        .lean()
+    ]);
     return res.json({
-      notifications: docs.map((n) => serializeEntity(n))
+      notifications: docs
+        .filter((n) => !n.actorId || !blockedIds.has(n.actorId))
+        .map((n) => serializeEntity(n))
     });
   } catch (err) {
     return next(err);

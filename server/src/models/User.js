@@ -250,6 +250,7 @@ function toPublicUser(doc) {
     postsCount: Number(doc.postsCount || 0),
     privacyMessage: doc.privacy?.whoCanMessage || doc.privacyMessage || 'Everyone',
     privacyFollow: doc.privacyFollow || 'Everyone',
+    privacyFriends: doc.privacyFriends || 'Everyone',
     searchableByUsername: doc.searchableByUsername !== false,
     accountStatus: doc.accountStatus || 'active',
     visibility: doc.visibility || 'public'

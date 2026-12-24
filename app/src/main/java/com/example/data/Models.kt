@@ -106,6 +106,7 @@ data class PublicUser(
     val postsCount: Long = 0L,
     val privacyMessage: String = "Everyone",
     val privacyFollow: String = "Everyone",
+    val privacyFriends: String = "Everyone",
     val searchableByUsername: Boolean = true,
     val accountStatus: String = "active",
     val visibility: String = "public",
@@ -221,6 +222,9 @@ data class FriendProfileData(
     val friendshipStatus: String = "none", // self | friends | pending_sent | pending_received | none
     val pendingRequestId: String = "",
     val canSeeFriendsOnlyPosts: Boolean = false,
+    val canSeeFriendsList: Boolean = true,
+    val canMessage: Boolean = true,
+    val canFollow: Boolean = true,
     val hiddenFriendsOnlyCount: Int = 0,
     val posts: List<Post> = emptyList(),
     val photos: List<String> = emptyList()

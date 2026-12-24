@@ -5,6 +5,7 @@ const { requireAuth } = require('../middleware/auth');
 const { chatMessageRateLimiter } = require('../middleware/rateLimiters');
 const { cleanString, cleanInt, cleanBoolean, sanitizeHttpsMediaUrl, rejectSuspiciousPayload } = require('../middleware/sanitize');
 const { getBlockedUserIdsFor, areUsersBlocked } = require('../utils/blocks');
+const { canMessageUser } = require('../utils/privacy');
 const { emitToChat, emitToUser, isUserOnline } = require('../realtime/socketServer');
 const { notifyUsers } = require('../services/notificationService');
 const {
@@ -125,11 +126,15 @@ router.post('/start', requireAuth, async (req, res, next) => {
       $or: [{ userId: rawPeerId }, { firebaseUid: rawPeerId }],
       accountStatus: { $ne: 'deleted' }
     }).lean();
-    const peerId = peerUser?.userId || rawPeerId;
-    const peerName = cleanString(req.body.peerName, 60, peerUser?.displayName || 'WeApp User');
+    if (!peerUser) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+    const peerId = peerUser.userId;
+    const peerName = cleanString(req.body.peerName, 60, peerUser.displayName || 'WeApp User');
 
-    if (await areUsersBlocked(req.userId, peerId)) {
-      return res.status(403).json({ error: 'Cannot message a blocked user.' });
+    const msgCheck = await canMessageUser(req.userId, peerUser);
+    if (!msgCheck.allowed) {
+      return res.status(403).json({ error: msgCheck.reason || 'Cannot message this user.' });
     }
 
     const chatId = directChatKey(req.userId, peerId);
@@ -336,6 +341,13 @@ router.get('/:chatId/messages', requireAuth, async (req, res, next) => {
     const thread = await ChatThread.findOne({ chatId, participantIds: req.userId }).lean();
     if (!thread) return res.status(404).json({ error: 'Chat thread not found or access denied.' });
 
+    if (!thread.isGroup) {
+      const peerId = (thread.participantIds || []).find((p) => p !== req.userId);
+      if (peerId && (await areUsersBlocked(req.userId, peerId))) {
+        return res.status(403).json({ error: 'Chat unavailable due to block settings.' });
+      }
+    }
+
     const now = new Date();
     const mState = getMemberState(thread, req.userId);
 
@@ -434,8 +446,18 @@ router.post('/:chatId/messages', requireAuth, chatMessageRateLimiter, async (req
 
     if (!thread.isGroup) {
       const peerId = (thread.participantIds || []).find((p) => p !== req.userId);
-      if (peerId && (await areUsersBlocked(req.userId, peerId))) {
-        return res.status(403).json({ error: 'Cannot send message to blocked user.' });
+      if (peerId) {
+        const peerUser = await User.findOne({
+          $or: [{ userId: peerId }, { firebaseUid: peerId }],
+          accountStatus: { $ne: 'deleted' }
+        }).lean();
+        if (!peerUser) {
+          return res.status(404).json({ error: 'Recipient account is no longer available.' });
+        }
+        const msgCheck = await canMessageUser(req.userId, peerUser);
+        if (!msgCheck.allowed) {
+          return res.status(403).json({ error: msgCheck.reason || 'Cannot send message to this user.' });
+        }
       }
     }
 

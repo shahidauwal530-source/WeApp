@@ -64,6 +64,7 @@ function detectBadLanguage(text) {
 
 function normalizePostPrivacy(raw) {
   const val = String(raw || '').trim().toLowerCase();
+  if (val === 'friends of friends' || val === 'fof') return 'Friends of Friends';
   if (val === 'friends only' || val === 'friends') return 'Friends Only';
   if (val === 'only me' || val === 'private') return 'Only Me';
   return 'Public';

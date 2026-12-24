@@ -9,6 +9,8 @@ const {
 } = require('../models');
 const { requireAuth } = require('../middleware/auth');
 const { cleanString, rejectSuspiciousPayload } = require('../middleware/sanitize');
+const { areUsersBlocked } = require('../utils/blocks');
+const { canViewerAccessPost } = require('../utils/privacy');
 const { emitBroadcast } = require('../realtime/socketServer');
 
 const router = express.Router();
@@ -120,6 +122,18 @@ router.post('/:id/react', requireAuth, async (req, res, next) => {
 
     const comment = await Comment.findById(commentId);
     if (!comment || comment.isDeleted) return res.status(404).json({ error: 'Comment not found.' });
+    if (await areUsersBlocked(req.userId, comment.authorId)) {
+      return res.status(403).json({ error: 'Cannot interact with blocked user content.' });
+    }
+    if (comment.parentType === 'post') {
+      const parentPost = await Post.findById(comment.parentId).lean();
+      if (parentPost) {
+        const access = await canViewerAccessPost(parentPost, req.userId);
+        if (!access.allowed) {
+          return res.status(403).json({ error: access.reason || 'Post unavailable.' });
+        }
+      }
+    }
 
     const current = Array.isArray(comment.reactions) ? comment.reactions : [];
     const existing = current.find((r) => r.userId === req.userId);

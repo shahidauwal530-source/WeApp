@@ -21,7 +21,16 @@ const {
 const { requireAuth, verifyChallengeToken, signAuthToken } = require('../middleware/auth');
 const { cleanString, cleanBoolean, sanitizeHttpsMediaUrl, rejectSuspiciousPayload } = require('../middleware/sanitize');
 const { getBlockedUserIdsFor, areUsersBlocked } = require('../utils/blocks');
-const { normalizePostPrivacy } = require('../utils/moderation');
+const {
+  buildPairKey,
+  normalizePostPrivacy,
+  hasMutualFriend,
+  canViewPostByPrivacy,
+  canMessageUser,
+  canSendFriendRequestOrFollow,
+  canViewFriendsList,
+  cleanupRelationshipsOnBlock
+} = require('../utils/privacy');
 const { destroyCloudinaryMedia } = require('../config/cloudinary');
 const { notifyUser } = require('../services/notificationService');
 
@@ -39,6 +48,7 @@ router.get('/public', requireAuth, async (req, res, next) => {
 
     const users = docs
       .filter((u) => !blockedIds.has(u.userId) && !(u.firebaseUid && blockedIds.has(u.firebaseUid)))
+      .filter((u) => u.userId === req.userId || u.searchableByUsername !== false)
       .map(toPublicUser);
 
     return res.json({ users });
@@ -472,6 +482,11 @@ router.post('/:targetId/follow', requireAuth, async (req, res, next) => {
     const target = await User.findOne({ $or: [{ userId: targetId }, { firebaseUid: targetId }], accountStatus: { $ne: 'deleted' } });
     if (!target) return res.status(404).json({ error: 'User not found.' });
 
+    const followCheck = await canSendFriendRequestOrFollow(req.userId, target);
+    if (!followCheck.allowed) {
+      return res.status(403).json({ error: followCheck.reason || 'Follow restricted by privacy settings.' });
+    }
+
     const canonicalTargetId = target.userId;
     const targetName = cleanString(req.body.targetName, 60, target.displayName);
 
@@ -548,7 +563,7 @@ router.get('/:userId/profile', requireAuth, async (req, res, next) => {
       return res.status(403).json({ error: 'Profile unavailable due to privacy or block settings.' });
     }
 
-    const pairKey = [req.userId, targetId].sort().join('::');
+    const pairKey = buildPairKey(req.userId, targetId);
     const [friendshipDoc, outgoingReq, incomingReq, targetFriendships, rawPosts] = await Promise.all([
       targetId === req.userId ? Promise.resolve(null) : Friendship.findOne({ pairKey }).lean(),
       targetId === req.userId ? Promise.resolve(null) : FriendRequest.findOne({ senderId: req.userId, receiverId: targetId, status: 'pending' }).lean(),
@@ -573,15 +588,25 @@ router.get('/:userId/profile', requireAuth, async (req, res, next) => {
       }
     }
     const uniqueFriendIds = Array.from(new Set(friendIdList));
-    const previewUsers = uniqueFriendIds.length > 0
+    const isSelf = targetId === req.userId;
+    const isFriend = Boolean(friendshipDoc);
+    const hasMutual = !isSelf && !isFriend ? await hasMutualFriend(req.userId, targetId) : false;
+
+    const [canSeeFriendsList, msgCheck, followCheck] = await Promise.all([
+      canViewFriendsList(req.userId, targetUser, { isFriend, skipBlockCheck: true }),
+      canMessageUser(req.userId, targetUser, { isFriend, skipBlockCheck: true }),
+      canSendFriendRequestOrFollow(req.userId, targetUser, { isFriend, hasMutual, skipBlockCheck: true })
+    ]);
+
+    const previewUsers = canSeeFriendsList && uniqueFriendIds.length > 0
       ? await User.find({ userId: { $in: uniqueFriendIds.slice(0, 3) }, accountStatus: { $nin: ['deleted', 'deactivated'] } })
           .select('userId username displayName photoUrl photoURL city')
           .lean()
       : [];
 
-    const isSelf = targetId === req.userId;
-    const isFriend = Boolean(friendshipDoc);
     const canSeeFriendsOnlyPosts = isSelf || isFriend;
+    const friendSet = isFriend ? new Set([targetId]) : new Set();
+    const fofSet = hasMutual ? new Set([targetId]) : new Set();
 
     let friendshipStatus = 'none';
     if (isSelf) friendshipStatus = 'self';
@@ -593,9 +618,10 @@ router.get('/:userId/profile', requireAuth, async (req, res, next) => {
     const visiblePosts = [];
     for (const p of rawPosts) {
       const privacy = normalizePostPrivacy(p.privacy || p.postPrivacy || 'Public');
-      if (privacy === 'Only Me' && !isSelf) continue;
-      if (privacy === 'Friends Only' && !canSeeFriendsOnlyPosts) {
-        hiddenFriendsOnlyCount += 1;
+      if (!canViewPostByPrivacy(p, req.userId, friendSet, fofSet)) {
+        if (privacy === 'Friends Only' || privacy === 'Friends of Friends') {
+          hiddenFriendsOnlyCount += 1;
+        }
         continue;
       }
       visiblePosts.push(
@@ -618,11 +644,14 @@ router.get('/:userId/profile', requireAuth, async (req, res, next) => {
 
     return res.json({
       user: toPublicUser(targetUser),
-      friendsCount: uniqueFriendIds.length,
-      previewFriends: previewUsers.map(toPublicUser),
+      friendsCount: canSeeFriendsList ? uniqueFriendIds.length : 0,
+      previewFriends: canSeeFriendsList ? previewUsers.map(toPublicUser) : [],
       friendshipStatus,
       pendingRequestId: incomingReq ? String(incomingReq._id) : '',
       canSeeFriendsOnlyPosts,
+      canSeeFriendsList,
+      canMessage: msgCheck.allowed,
+      canFollow: followCheck.allowed,
       hiddenFriendsOnlyCount,
       posts: visiblePosts,
       photos
@@ -638,13 +667,13 @@ router.get('/:userId/friends', requireAuth, async (req, res, next) => {
     const targetUser = await User.findOne({
       $or: [{ userId: rawTarget }, { firebaseUid: rawTarget }],
       accountStatus: { $nin: ['deleted', 'deactivated'] }
-    }).select('userId').lean();
+    }).select('userId privacyFriends').lean();
 
     if (!targetUser) return res.status(404).json({ error: 'User not found.' });
     const targetId = targetUser.userId;
 
-    if (targetId !== req.userId && (await areUsersBlocked(req.userId, targetId))) {
-      return res.status(403).json({ error: 'Friends list unavailable.' });
+    if (!(await canViewFriendsList(req.userId, targetUser))) {
+      return res.status(403).json({ error: 'Friends list is private.' });
     }
 
     const friendships = await Friendship.find({ userIds: targetId }).limit(500).lean();
@@ -690,16 +719,7 @@ router.post('/:id/block', requireAuth, async (req, res, next) => {
         { $set: { targetName, listType: 'blocked' } },
         { upsert: true }
       ),
-      User.updateOne(
-        { userId: req.userId },
-        { $addToSet: { blockedUsers: targetUserId }, $pull: { mutedUsers: targetUserId, following: targetUserId } }
-      ),
-      UserFollow.deleteMany({
-        $or: [
-          { userId: req.userId, targetUserId },
-          { userId: targetUserId, targetUserId: req.userId }
-        ]
-      })
+      cleanupRelationshipsOnBlock(req.userId, targetUserId)
     ]);
 
     return res.json({ ok: true, blocked: true, targetUserId });

@@ -365,12 +365,18 @@ async function notifyFollowersOfNewContent({
   avatarUrl = '',
   kind = 'post', // 'post' | 'reel'
   targetId,
-  previewText = ''
+  previewText = '',
+  allowedReceiverIds = null
 }) {
   try {
     if (!authorId || !targetId) return { ok: false, skipped: true };
     const followRows = await UserFollow.find({ targetUserId: authorId }).select('userId').limit(500).lean();
-    const followerIds = followRows.map((r) => String(r.userId || '').trim()).filter((id) => id && id !== authorId);
+    const allowedSet = allowedReceiverIds
+      ? (allowedReceiverIds instanceof Set ? allowedReceiverIds : new Set(allowedReceiverIds))
+      : null;
+    const followerIds = followRows
+      .map((r) => String(r.userId || '').trim())
+      .filter((id) => id && id !== authorId && (!allowedSet || allowedSet.has(id)));
     if (followerIds.length === 0) return { ok: true, notified: 0 };
 
     const optedInUsers = await User.find({
@@ -393,7 +399,7 @@ async function notifyFollowersOfNewContent({
         notifyUser({
           receiverId: u.userId,
           actorId: authorId,
-          actorName,
+          actorName: authorName,
           avatarUrl,
           notifType,
           title,

@@ -23,10 +23,17 @@ const {
   rejectSuspiciousPayload
 } = require('../middleware/sanitize');
 const { getBlockedAndMutedUserIdsFor, areUsersBlocked } = require('../utils/blocks');
-const { detectBadLanguage, normalizePostPrivacy } = require('../utils/moderation');
+const { detectBadLanguage } = require('../utils/moderation');
+const {
+  normalizePostPrivacy,
+  getFriendIdsFor,
+  getFriendsOfFriendsIdsFor,
+  canViewPostByPrivacy,
+  canViewerAccessPost
+} = require('../utils/privacy');
 const { destroyCloudinaryMedia } = require('../config/cloudinary');
 const { notifyUser, notifyFollowersOfNewContent } = require('../services/notificationService');
-const { emitBroadcast } = require('../realtime/socketServer');
+const { emitBroadcast, emitToUser } = require('../realtime/socketServer');
 const { buildThumbnailUrl } = require('../utils/mediaUrls');
 
 const router = express.Router();
@@ -46,16 +53,8 @@ function serializePost(doc) {
   });
 }
 
-function canUserViewPost(post, viewerId, friendIds) {
-  if (!post) return false;
-  if (post.authorId === viewerId) return true;
-  if (post.moderationStatus && post.moderationStatus !== 'active') return false;
-  if (post.visibility && post.visibility !== 'public') return false;
-
-  const privacy = normalizePostPrivacy(post.privacy || post.postPrivacy || 'Public');
-  if (privacy === 'Only Me') return false;
-  if (privacy === 'Friends Only') return friendIds.has(post.authorId);
-  return true;
+function canUserViewPost(post, viewerId, friendIds, friendsOfFriendsIds = new Set()) {
+  return canViewPostByPrivacy(post, viewerId, friendIds, friendsOfFriendsIds);
 }
 
 function buildWeightedFeed(visiblePosts, friendIds, followingIds, negativeAuthorIds = new Set(), negativeCategories = new Set()) {
@@ -189,6 +188,7 @@ router.get('/posts', requireAuth, async (req, res, next) => {
         if (id && id !== req.userId) friendIds.add(id);
       }
     }
+    const friendsOfFriendsIds = await getFriendsOfFriendsIdsFor(req.userId, friendIds);
     const followingIds = new Set(follows.map((f) => f.targetUserId).filter(Boolean));
     const negativeAuthorIds = new Set(negativeSignals.map((s) => s.authorId).filter(Boolean));
     const negativeCategories = new Set(
@@ -211,7 +211,7 @@ router.get('/posts', requireAuth, async (req, res, next) => {
       .limit(200)
       .lean();
 
-    const visibleDocs = candidateDocs.filter((p) => canUserViewPost(p, req.userId, friendIds));
+    const visibleDocs = candidateDocs.filter((p) => canUserViewPost(p, req.userId, friendIds, friendsOfFriendsIds));
     const rankedDocs = buildWeightedFeed(visibleDocs, friendIds, followingIds, negativeAuthorIds, negativeCategories);
     const pageSlice = rankedDocs.slice(skip, skip + limit);
     const hasMore = rankedDocs.length > skip + limit;
@@ -249,12 +249,15 @@ router.get('/new-counts', requireAuth, async (req, res, next) => {
       Friendship.find({ userIds: req.userId }).select('userIds').lean()
     ]);
 
-    const friendIds = [];
+    const friendIdSet = new Set();
     for (const fs of friendships) {
       for (const id of fs.userIds || []) {
-        if (id && id !== req.userId) friendIds.push(id);
+        if (id && id !== req.userId) friendIdSet.add(id);
       }
     }
+    const friendIds = Array.from(friendIdSet);
+    const fofIds = Array.from(await getFriendsOfFriendsIdsFor(req.userId, friendIdSet));
+    const fofAudienceIds = Array.from(new Set([...friendIds, ...fofIds]));
     const excludedAuthors = Array.from(new Set([...blockedOrMuted, req.userId]));
 
     const postFilter = {
@@ -268,6 +271,9 @@ router.get('/new-counts', requireAuth, async (req, res, next) => {
         { postPrivacy: 'Public' },
         ...(friendIds.length > 0
           ? [{ authorId: { $in: friendIds }, privacy: { $in: ['Friends Only', 'Friends'] } }]
+          : []),
+        ...(fofAudienceIds.length > 0
+          ? [{ authorId: { $in: fofAudienceIds }, privacy: 'Friends of Friends' }]
           : [])
       ],
       ...(homeSince ? { createdAt: { $gt: homeSince } } : {})
@@ -415,7 +421,7 @@ router.post('/posts', requireAuth, requireEmailVerified, postRateLimiter, async 
 
     await User.updateOne({ userId: req.userId }, { $inc: { postsCount: 1, rankPoints: 2 } });
 
-    if (privacy !== 'Only Me') {
+    if (privacy === 'Public') {
       emitBroadcast('feed:new_post', {
         postId: String(created._id),
         authorId: req.userId,
@@ -429,6 +435,28 @@ router.post('/posts', requireAuth, requireEmailVerified, postRateLimiter, async 
         targetId: String(created._id),
         previewText: content || 'Shared a new photo or video'
       }).catch(() => {});
+    } else if (privacy === 'Friends Only' || privacy === 'Friends of Friends') {
+      const friendIds = await getFriendIdsFor(req.userId);
+      const audienceIds = privacy === 'Friends of Friends'
+        ? new Set([...friendIds, ...(await getFriendsOfFriendsIdsFor(req.userId, friendIds))])
+        : friendIds;
+      const audienceList = Array.from(audienceIds);
+      if (audienceList.length > 0) {
+        emitToUser(audienceList, 'feed:new_post', {
+          postId: String(created._id),
+          authorId: req.userId,
+          createdAt: Date.now()
+        });
+        notifyFollowersOfNewContent({
+          authorId: req.userId,
+          authorName: req.user.displayName,
+          avatarUrl: req.user.photoUrl || req.user.photoURL || '',
+          kind: 'post',
+          targetId: String(created._id),
+          previewText: content || 'Shared a new photo or video',
+          allowedReceiverIds: audienceIds
+        }).catch(() => {});
+      }
     }
 
     return res.status(201).json({ post: serializePost(created.toObject()) });
@@ -497,8 +525,10 @@ router.delete('/posts/:postId', requireAuth, async (req, res, next) => {
 router.post('/posts/:postId/save', requireAuth, async (req, res, next) => {
   try {
     const postId = cleanString(req.params.postId, 64);
-    const exists = await Post.exists({ _id: postId, isDeleted: { $ne: true } });
-    if (!exists) return res.status(404).json({ error: 'Post not found.' });
+    const post = await Post.findById(postId).lean();
+    if (!post || post.isDeleted) return res.status(404).json({ error: 'Post not found.' });
+    const access = await canViewerAccessPost(post, req.userId);
+    if (!access.allowed) return res.status(403).json({ error: access.reason || 'Post unavailable.' });
     await Promise.all([
       Post.updateOne({ _id: postId }, { $addToSet: { savedBy: req.userId } }),
       SavedPost.findOneAndUpdate(
@@ -530,7 +560,11 @@ router.get('/saved', requireAuth, async (req, res, next) => {
   try {
     const savedDocs = await SavedPost.find({ userId: req.userId }).sort({ createdAt: -1 }).limit(100).lean();
     const ids = savedDocs.map((s) => s.postId).filter(Boolean);
-    const blockedOrMuted = await getBlockedAndMutedUserIdsFor(req.userId);
+    const [blockedOrMuted, friendIds] = await Promise.all([
+      getBlockedAndMutedUserIdsFor(req.userId),
+      getFriendIdsFor(req.userId)
+    ]);
+    const fofIds = await getFriendsOfFriendsIdsFor(req.userId, friendIds);
     const docs = await Post.find({
       $or: [
         ...(ids.length > 0 ? [{ _id: { $in: ids } }] : []),
@@ -543,7 +577,7 @@ router.get('/saved', requireAuth, async (req, res, next) => {
     const orderedIds = Array.from(new Set([...ids, ...docs.map((d) => String(d._id))]));
     const posts = orderedIds
       .map((id) => byId.get(id))
-      .filter((d) => d && !blockedOrMuted.has(d.authorId))
+      .filter((d) => d && !blockedOrMuted.has(d.authorId) && canViewPostByPrivacy(d, req.userId, friendIds, fofIds))
       .map(serializePost);
     return res.json({ posts });
   } catch (err) {
@@ -555,9 +589,10 @@ router.post('/posts/:postId/like', requireAuth, async (req, res, next) => {
   try {
     const postId = cleanString(req.params.postId, 64);
     const post = await Post.findById(postId).lean();
-    if (!post) return res.status(404).json({ error: 'Post not found.' });
-    if (await areUsersBlocked(req.userId, post.authorId)) {
-      return res.status(403).json({ error: 'Cannot interact with blocked user content.' });
+    if (!post || post.isDeleted) return res.status(404).json({ error: 'Post not found.' });
+    const access = await canViewerAccessPost(post, req.userId);
+    if (!access.allowed) {
+      return res.status(403).json({ error: access.reason || 'Cannot interact with this post.' });
     }
 
     const inserted = await UserLike.updateOne(
@@ -601,6 +636,12 @@ router.delete('/posts/:postId/like', requireAuth, async (req, res, next) => {
 router.get('/posts/:postId/comments', requireAuth, async (req, res, next) => {
   try {
     const postId = cleanString(req.params.postId, 64);
+    const post = await Post.findById(postId).lean();
+    if (!post || post.isDeleted) return res.status(404).json({ error: 'Post not found.' });
+    const access = await canViewerAccessPost(post, req.userId);
+    if (!access.allowed) {
+      return res.status(403).json({ error: access.reason || 'Comments unavailable.' });
+    }
     const blockedOrMuted = await getBlockedAndMutedUserIdsFor(req.userId);
     const docs = await Comment.find({
       parentType: 'post',
@@ -628,8 +669,9 @@ router.post('/posts/:postId/comments', requireAuth, commentRateLimiter, async (r
 
     const post = await Post.findById(postId).lean();
     if (!post || post.isDeleted) return res.status(404).json({ error: 'Post not found.' });
-    if (await areUsersBlocked(req.userId, post.authorId)) {
-      return res.status(403).json({ error: 'Cannot comment on blocked user post.' });
+    const access = await canViewerAccessPost(post, req.userId);
+    if (!access.allowed) {
+      return res.status(403).json({ error: access.reason || 'Cannot comment on this post.' });
     }
 
     const clientCommentId = cleanString(req.body.clientCommentId, 120, '');
@@ -684,7 +726,19 @@ router.post('/comments/:commentId/like', requireAuth, async (req, res, next) => 
   try {
     const commentId = cleanString(req.params.commentId, 64);
     const comment = await Comment.findById(commentId).lean();
-    if (!comment) return res.status(404).json({ error: 'Comment not found.' });
+    if (!comment || comment.isDeleted) return res.status(404).json({ error: 'Comment not found.' });
+    if (await areUsersBlocked(req.userId, comment.authorId)) {
+      return res.status(403).json({ error: 'Cannot interact with blocked user content.' });
+    }
+    if (comment.parentType === 'post') {
+      const parentPost = await Post.findById(comment.parentId).lean();
+      if (parentPost) {
+        const access = await canViewerAccessPost(parentPost, req.userId);
+        if (!access.allowed) {
+          return res.status(403).json({ error: access.reason || 'Post unavailable.' });
+        }
+      }
+    }
 
     const inserted = await UserLike.updateOne(
       { userId: req.userId, targetType: 'comment', targetId: commentId },
@@ -775,8 +829,13 @@ router.delete('/comments/:commentId', requireAuth, async (req, res, next) => {
 router.post('/posts/:postId/share', requireAuth, async (req, res, next) => {
   try {
     const postId = cleanString(req.params.postId, 64);
-    const post = await Post.findByIdAndUpdate(postId, { $inc: { sharesCount: 1 } }, { new: true }).lean();
-    if (!post) return res.status(404).json({ error: 'Post not found.' });
+    const existingPost = await Post.findById(postId).lean();
+    if (!existingPost || existingPost.isDeleted) return res.status(404).json({ error: 'Post not found.' });
+    const access = await canViewerAccessPost(existingPost, req.userId);
+    if (!access.allowed) {
+      return res.status(403).json({ error: access.reason || 'Cannot share this post.' });
+    }
+    await Post.updateOne({ _id: postId }, { $inc: { sharesCount: 1 } });
     return res.json({ ok: true });
   } catch (err) {
     return next(err);

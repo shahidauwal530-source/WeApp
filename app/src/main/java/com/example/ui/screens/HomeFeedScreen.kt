@@ -149,7 +149,15 @@ fun HomeFeedScreen(
     val feedListState = rememberLazyListState()
     var postText by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("Social") }
-    var selectedPrivacy by remember { mutableStateOf("Public") }
+    val defaultPostPrivacy = remember(currentUser.privacyPosts) {
+        when (currentUser.privacyPosts) {
+            "Friends", "Friends Only" -> "Friends Only"
+            "Friends of Friends" -> "Friends of Friends"
+            "Only Me" -> "Only Me"
+            else -> "Public"
+        }
+    }
+    var selectedPrivacy by remember(currentUser.userId, defaultPostPrivacy) { mutableStateOf(defaultPostPrivacy) }
     var postLocation by remember(currentUser.city) { mutableStateOf(currentUser.city) }
     var showLocationInput by remember { mutableStateOf(false) }
     var showCreatePostScreen by remember { mutableStateOf(false) }
@@ -798,7 +806,6 @@ fun HomeFeedScreen(
                         val isSelf = post.authorId == currentUser.userId
                         val allowedByPrivacy = when (post.postPrivacy) {
                             "Only Me" -> isSelf
-                            "Friends Only", "Friends" -> isSelf || post.authorId in followingIds
                             else -> true
                         }
                         post.id !in hiddenPostIds &&
@@ -1086,7 +1093,7 @@ fun HomeFeedScreen(
                                     selectedMediaType = "none"
                                     previewVideoUri = null
                                     selectedCategory = "Social"
-                                    selectedPrivacy = "Public"
+                                    selectedPrivacy = defaultPostPrivacy
                                     showLocationInput = false
                                     showCreatePostScreen = false
                                 }
@@ -1140,7 +1147,7 @@ fun HomeFeedScreen(
                             maxLines = 12
                         )
 
-                        // Audience Selector: Public (default) | Friends Only | Only Me
+                        // Audience Selector: Public | Friends of Friends | Friends Only | Only Me
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
                                 text = "Audience",
@@ -1151,6 +1158,7 @@ fun HomeFeedScreen(
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 val privacyOptions = listOf(
                                     Triple("Public", Icons.Outlined.Public, "privacy_public"),
+                                    Triple("Friends of Friends", Icons.Outlined.Groups, "privacy_fof"),
                                     Triple("Friends Only", Icons.Outlined.Group, "privacy_friends"),
                                     Triple("Only Me", Icons.Outlined.Lock, "privacy_only_me")
                                 )

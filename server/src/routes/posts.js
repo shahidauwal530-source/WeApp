@@ -10,7 +10,8 @@ const {
 } = require('../models');
 const { requireAuth } = require('../middleware/auth');
 const { cleanString, rejectSuspiciousPayload } = require('../middleware/sanitize');
-const { detectBadLanguage, normalizePostPrivacy } = require('../utils/moderation');
+const { detectBadLanguage } = require('../utils/moderation');
+const { normalizePostPrivacy, canViewerAccessPost } = require('../utils/privacy');
 const { emitBroadcast } = require('../realtime/socketServer');
 const { buildThumbnailUrl } = require('../utils/mediaUrls');
 
@@ -108,6 +109,10 @@ router.post('/:id/save', requireAuth, async (req, res, next) => {
     const postId = cleanString(req.params.id, 64);
     const post = await Post.findById(postId);
     if (!post || post.isDeleted) return res.status(404).json({ error: 'Post not found.' });
+    const access = await canViewerAccessPost(post, req.userId);
+    if (!access.allowed) {
+      return res.status(403).json({ error: access.reason || 'Cannot save this post.' });
+    }
 
     const currentlySaved =
       (Array.isArray(post.savedBy) && post.savedBy.includes(req.userId)) ||
