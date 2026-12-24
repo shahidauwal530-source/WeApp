@@ -45,6 +45,7 @@ import com.example.ui.components.EmailVerificationCard
 import com.example.ui.components.WeAppAvatar
 import com.example.ui.components.WeAppButton
 import com.example.ui.components.WeAppEmptyState
+import com.example.ui.components.WeAppFullScreenOverlay
 import com.example.ui.components.WeAppGradientButton
 import com.example.ui.components.WeAppIconButton
 import com.example.ui.components.WeAppOutlinedButton
@@ -499,37 +500,75 @@ fun BlockedUsersScreen(
     }
 
     if (showAddDialog) {
-        val users = ((publicUsersState as? UiState.Success)?.data ?: emptyList())
-            .filter { it.userId != currentUser.userId }
-        AlertDialog(
-            onDismissRequest = { showAddDialog = false },
-            title = { Text("Add to $activeTab list") },
-            text = {
-                if (users.isEmpty()) {
-                    Text("No other registered users available.")
-                } else {
-                    LazyColumn(modifier = Modifier.heightIn(max = 280.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(users, key = { it.userId }) { u ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        onSetSafety(u.userId, u.displayName.ifBlank { u.username }, activeTab)
-                                        showAddDialog = false
-                                    }
-                                    .padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                WeAppAvatar(name = u.displayName.ifBlank { u.username }, size = 36.dp)
-                                Text("${u.displayName} (${u.countryFlag} ${u.city})")
+        var query by remember { mutableStateOf("") }
+        val users = remember(publicUsersState, currentUser.userId, query) {
+            val q = query.trim().lowercase()
+            ((publicUsersState as? UiState.Success)?.data ?: emptyList())
+                .filter { it.userId != currentUser.userId }
+                .filter {
+                    q.isEmpty() ||
+                        it.displayName.lowercase().contains(q) ||
+                        it.username.lowercase().contains(q) ||
+                        it.city.lowercase().contains(q)
+                }
+        }
+        WeAppFullScreenOverlay(
+            title = "Add to $activeTab list",
+            subtitle = "Select a person on WeApp",
+            onDismiss = { showAddDialog = false },
+            backTestTag = "safety_add_back_button"
+        ) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Search name or username...") },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = WePurple) },
+                singleLine = true,
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            )
+            if (users.isEmpty()) {
+                WeAppEmptyState(
+                    icon = Icons.Outlined.People,
+                    title = "No users found",
+                    subtitle = "No matching WeApp users available."
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(users, key = { it.userId }) { u ->
+                        val label = u.displayName.ifBlank { u.username }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .clickable {
+                                    onSetSafety(u.userId, label, activeTab)
+                                    showAddDialog = false
+                                }
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            WeAppAvatar(name = label, size = 44.dp, photoUrl = u.photoUrl)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text(
+                                    "@${u.username} • ${u.countryFlag} ${u.city}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }
                 }
-            },
-            confirmButton = { WeAppTextButton(onClick = { showAddDialog = false }) { Text("Close") } }
-        )
+            }
+        }
     }
 }
 

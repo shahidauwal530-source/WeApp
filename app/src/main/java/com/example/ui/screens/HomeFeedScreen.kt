@@ -38,6 +38,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
+import com.example.ui.components.WeAppFullScreenOverlay
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -2195,40 +2196,93 @@ fun ReportContentDialog(
     var selectedReason by remember { mutableStateOf(ReportReasons.all.first()) }
     var details by remember { mutableStateOf("") }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Select reason:", style = MaterialTheme.typography.labelLarge)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(ReportReasons.all) { reason ->
-                        FilterChip(
-                            selected = selectedReason == reason,
-                            onClick = { selectedReason = reason },
-                            label = { Text(reason) }
-                        )
+    WeAppFullScreenOverlay(
+        title = title,
+        subtitle = "Help keep WeApp safe",
+        onDismiss = onDismiss,
+        backTestTag = "report_back_button",
+        bottomBar = {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                WeAppOutlinedButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                ) { Text("Cancel") }
+                WeAppButton(
+                    onClick = { onSubmit(selectedReason, details) },
+                    colors = ButtonDefaults.buttonColors(containerColor = WeRose),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("submit_report_button")
+                ) {
+                    Text("Submit Report", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(
+                text = "Select a reason",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                ReportReasons.all.forEach { reason ->
+                    val selected = selectedReason == reason
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) WePurple.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(
+                            width = if (selected) 1.5.dp else 1.dp,
+                            color = if (selected) WePurple else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable { selectedReason = reason }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = reason,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) WePurple else MaterialTheme.colorScheme.onSurface
+                            )
+                            if (selected) {
+                                Icon(Icons.Filled.CheckCircle, contentDescription = "Selected", tint = WePurple)
+                            }
+                        }
                     }
                 }
-                OutlinedTextField(
-                    value = details,
-                    onValueChange = { details = it.take(500) },
-                    label = { Text("Additional details (optional)") },
-                    maxLines = 3,
-                    modifier = Modifier.fillMaxWidth()
-                )
             }
-        },
-        confirmButton = {
-            WeAppButton(
-                onClick = { onSubmit(selectedReason, details) },
-                colors = ButtonDefaults.buttonColors(containerColor = WeRose)
-            ) {
-                Text("Submit Report", color = Color.White)
-            }
-        },
-        dismissButton = { WeAppTextButton(onClick = onDismiss) { Text("Cancel") } }
-    )
+            OutlinedTextField(
+                value = details,
+                onValueChange = { details = it.take(500) },
+                label = { Text("Additional details (optional)") },
+                minLines = 3,
+                maxLines = 6,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)

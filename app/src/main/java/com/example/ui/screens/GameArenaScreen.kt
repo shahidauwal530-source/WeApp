@@ -48,11 +48,50 @@ fun GameArenaScreen(
     strings: AppStrings,
     loadingActions: Set<String> = emptySet(),
     onSelectGame: (String) -> Unit,
-    onCreateChallenge: (gameName: String, mode: String, note: String, stakeCoins: Long) -> Unit,
+    onCreateChallenge: (gameName: String, mode: String, note: String, stakeCoins: Long, opponentId: String?) -> Unit,
     onAcceptChallenge: (String) -> Unit,
-    onCompleteChallenge: (String) -> Unit
+    onCompleteChallenge: (String) -> Unit,
+    onSendTeamInvite: (targetUserId: String, gameName: String, onResult: (Boolean) -> Unit) -> Unit = { _, _, _ -> },
+    onOpenUserProfile: (String) -> Unit = {}
 ) {
     var dialogMode by remember { mutableStateOf<String?>(null) }
+    var invitedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    if (dialogMode == "Find Team") {
+        FindTeamFullScreen(
+            currentUserId = currentUser.userId,
+            initialGame = selectedGame,
+            publicUsersState = publicUsersState,
+            invitedKeys = invitedKeys,
+            loadingActions = loadingActions,
+            onBack = { dialogMode = null },
+            onInvitePlayer = { userId, gameName ->
+                onSendTeamInvite(userId, gameName) { ok ->
+                    if (ok) {
+                        invitedKeys = invitedKeys + "${userId}_$gameName"
+                    }
+                }
+            },
+            onOpenProfile = { uid -> onOpenUserProfile(uid) }
+        )
+        return
+    }
+
+    if (dialogMode == "Challenge") {
+        ChallengePlayerFullScreen(
+            currentUser = currentUser,
+            initialGame = selectedGame,
+            publicUsersState = publicUsersState,
+            isSendingChallenge = MainViewModel.ACTION_CREATE_CHALLENGE in loadingActions,
+            onBack = { dialogMode = null },
+            onSendChallenge = { opponent, gameName ->
+                val oppName = opponent.displayName.ifBlank { opponent.username }
+                onCreateChallenge(gameName, "Challenge", "1v1 Challenge vs $oppName", 50L, opponent.userId)
+                dialogMode = null
+            }
+        )
+        return
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -370,88 +409,4 @@ fun GameArenaScreen(
             }
         }
     }
-
-    dialogMode?.let { activeMode ->
-        CreateChallengeDialog(
-            mode = activeMode,
-            defaultGame = selectedGame,
-            isLoading = MainViewModel.ACTION_CREATE_CHALLENGE in loadingActions,
-            onDismiss = { dialogMode = null },
-            onSubmit = { game, note, stake ->
-                onCreateChallenge(game, activeMode, note, stake)
-                dialogMode = null
-            }
-        )
-    }
-}
-
-@Composable
-private fun CreateChallengeDialog(
-    mode: String,
-    defaultGame: String,
-    isLoading: Boolean = false,
-    onDismiss: () -> Unit,
-    onSubmit: (game: String, note: String, stakeCoins: Long) -> Unit
-) {
-    var game by remember { mutableStateOf(defaultGame) }
-    var note by remember { mutableStateOf("") }
-    var stakeText by remember { mutableStateOf("50") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = "$mode • $game",
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(SupportedGames.all) { g ->
-                        FilterChip(
-                            selected = game == g,
-                            onClick = { game = g },
-                            label = {
-                                Text(
-                                    text = g,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            },
-                            modifier = Modifier.testTag("dialog_game_chip_${g.replace(" ", "_")}")
-                        )
-                    }
-                }
-                OutlinedTextField(
-                    value = note,
-                    onValueChange = { note = it.take(200) },
-                    label = { Text("Match / Squad Note") },
-                    placeholder = { Text("1v1 room or 4-player squad") },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = stakeText,
-                    onValueChange = { stakeText = it.filter { ch -> ch.isDigit() }.take(5) },
-                    label = { Text("Stake WeCoins") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            WeAppButton(
-                isLoading = isLoading,
-                onClick = {
-                    val stake = stakeText.toLongOrNull() ?: 0L
-                    onSubmit(game, note, stake)
-                }
-            ) { Text("Create") }
-        },
-        dismissButton = { WeAppTextButton(onClick = onDismiss) { Text("Cancel") } }
-    )
 }

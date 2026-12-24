@@ -26,6 +26,7 @@ import com.example.ui.components.PlanBadge
 import com.example.ui.components.WeAppAvatar
 import com.example.ui.components.WeAppButton
 import com.example.ui.components.WeAppEmptyState
+import com.example.ui.components.WeAppFullScreenOverlay
 import com.example.ui.components.WeAppOutlinedButton
 import com.example.ui.components.WeAppTextButton
 import com.example.ui.components.WeSecondaryTopBar
@@ -239,109 +240,115 @@ fun SearchScreen(
         val canFollow = !isBlocked
         val canMessage = !isBlocked && u.privacyMessage != "No One"
 
-        AlertDialog(
-            onDismissRequest = { inspectedUser = null },
-            title = {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.weight(1f)
+        WeAppFullScreenOverlay(
+            title = targetDisplayName,
+            subtitle = "@${u.username} • ${u.countryFlag} ${u.city}",
+            onDismiss = { inspectedUser = null },
+            backTestTag = "search_user_back_button",
+            trailingAction = {
+                if (!isSelf) {
+                    WeAppIconButton(
+                        onClick = { showProfileOptionsFor = u },
+                        modifier = Modifier.testTag("search_user_profile_options_${u.userId}")
                     ) {
-                        WeAppAvatar(name = targetDisplayName, size = 44.dp, photoUrl = u.photoUrl)
-                        Column {
-                            Text(targetDisplayName, style = MaterialTheme.typography.titleMedium)
-                            Text("@${u.username} • ${u.countryFlag} ${u.city}", style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
-                    if (!isSelf) {
-                        WeAppIconButton(
-                            onClick = { showProfileOptionsFor = u },
-                            modifier = Modifier.testTag("search_user_profile_options_${u.userId}")
-                        ) {
-                            Icon(Icons.Filled.MoreVert, contentDescription = "Profile Options", tint = WePink)
-                        }
+                        Icon(Icons.Filled.MoreVert, contentDescription = "Profile Options", tint = WePink)
                     }
                 }
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (u.bio.isNotBlank()) Text(u.bio, style = MaterialTheme.typography.bodyMedium)
-                    if (u.work.isNotBlank()) Text("💼 ${u.work}", style = MaterialTheme.typography.labelMedium)
-                    if (u.education.isNotBlank()) Text("🎓 ${u.education}", style = MaterialTheme.typography.labelMedium)
-                    Text("${u.followersCount} ${strings.followersLabel} • ${u.rankPoints} Rank Pts", style = MaterialTheme.typography.labelMedium, color = WePurpleLight)
-                    if (!isSelf) {
-                        HorizontalDivider()
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (canFollow && !isBlocked) {
-                                WeAppButton(
-                                    onClick = { onToggleFollow(u.userId, targetDisplayName) },
-                                    isLoading = "follow_${u.userId}" in loadingActions,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text(if (isFollowing) strings.following else strings.follow)
-                                }
-                            }
-                            if (canMessage) {
-                                WeAppOutlinedButton(
-                                    onClick = {
-                                        inspectedUser = null
-                                        onStartChat(u.userId, targetDisplayName)
-                                    },
-                                    isLoading = "start_chat_${u.userId}" in loadingActions,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text("Message")
-                                }
-                            } else {
-                                Text(
-                                    if (isBlocked) "User is blocked" else "Messages restricted by user privacy",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+            }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    WeAppAvatar(name = targetDisplayName, size = 64.dp, photoUrl = u.photoUrl)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(targetDisplayName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text(
+                            "@${u.username} • ${u.countryFlag} ${u.city}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            "${u.followersCount} ${strings.followersLabel} • ${u.rankPoints} Rank Pts",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = WePurpleLight,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                if (u.bio.isNotBlank()) Text(u.bio, style = MaterialTheme.typography.bodyLarge)
+                if (u.work.isNotBlank()) Text("💼 ${u.work}", style = MaterialTheme.typography.bodyMedium)
+                if (u.education.isNotBlank()) Text("🎓 ${u.education}", style = MaterialTheme.typography.bodyMedium)
+                if (!isSelf) {
+                    HorizontalDivider()
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        if (canFollow && !isBlocked) {
+                            WeAppButton(
+                                onClick = { onToggleFollow(u.userId, targetDisplayName) },
+                                isLoading = "follow_${u.userId}" in loadingActions,
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                            ) {
+                                Text(if (isFollowing) strings.following else strings.follow)
                             }
                         }
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = WePink.copy(alpha = 0.10f),
-                            border = BorderStroke(1.dp, WePink.copy(alpha = 0.28f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .clickable { showProfileOptionsFor = u }
-                                .testTag("search_open_pink_profile_options")
+                        if (canMessage) {
+                            WeAppOutlinedButton(
+                                onClick = {
+                                    inspectedUser = null
+                                    onStartChat(u.userId, targetDisplayName)
+                                },
+                                isLoading = "start_chat_${u.userId}" in loadingActions,
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                            ) {
+                                Text("Message")
+                            }
+                        } else {
+                            Text(
+                                if (isBlocked) "User is blocked" else "Messages restricted by user privacy",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = WePink.copy(alpha = 0.10f),
+                        border = BorderStroke(1.dp, WePink.copy(alpha = 0.28f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable { showProfileOptionsFor = u }
+                            .testTag("search_open_pink_profile_options")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(Icons.Filled.Shield, contentDescription = null, tint = WePink, modifier = Modifier.size(18.dp))
-                                    Text(
-                                        text = if (isBlocked) "Unblock / Profile Options" else "Block, Mute or Report User",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = WePink,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                                Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = WePink)
+                                Icon(Icons.Filled.Shield, contentDescription = null, tint = WePink, modifier = Modifier.size(18.dp))
+                                Text(
+                                    text = if (isBlocked) "Unblock / Profile Options" else "Block, Mute or Report User",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = WePink,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
+                            Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = WePink)
                         }
                     }
                 }
-            },
-            confirmButton = {
-                WeAppTextButton(onClick = { inspectedUser = null }) { Text("Close") }
             }
-        )
+        }
     }
 
     showProfileOptionsFor?.let { u ->

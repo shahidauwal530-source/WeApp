@@ -1004,6 +1004,9 @@ class WeAppRepository(
                             t.copy(peerIsOnline = isOnline, peerLastSeenAt = lastSeenAt ?: t.peerLastSeenAt)
                         } else t
                     }
+                    _publicUsers.value = _publicUsers.value.map { u ->
+                        if (u.userId == presenceUserId) u.copy(isOnline = isOnline) else u
+                    }
                 }
             }
             "chat:thread_updated" -> {
@@ -2729,13 +2732,27 @@ class WeAppRepository(
         gameName: String,
         mode: String,
         note: String,
-        stakeCoins: Long
+        stakeCoins: Long,
+        opponentId: String? = null
     ): Result<Unit> = runApiMutation {
         val safeGame = if (gameName in SupportedGames.all) gameName else "Free Fire"
         val safeMode = if (mode in listOf("Challenge", "Find Team")) mode else "Challenge"
         val safeStake = stakeCoins.coerceIn(0L, 50000L)
-        api().createChallenge(CreateChallengeRequest(safeGame, safeMode, note.trim().take(200), safeStake))
+        api().createChallenge(
+            CreateChallengeRequest(
+                gameName = safeGame,
+                mode = safeMode,
+                note = note.trim().take(200),
+                stakeCoins = safeStake,
+                opponentId = opponentId?.takeIf { it.isNotBlank() }
+            )
+        )
         _challenges.value = api().getChallenges().challenges
+    }
+
+    suspend fun sendTeamInvite(targetUserId: String, gameName: String): Result<Unit> = runApiMutation {
+        val safeGame = if (gameName in SupportedGames.all) gameName else "Free Fire"
+        api().sendTeamInvite(TeamInviteRequest(targetUserId = targetUserId, gameName = safeGame))
     }
 
     suspend fun acceptGameChallenge(challengeId: String): Result<Unit> = runApiMutation {

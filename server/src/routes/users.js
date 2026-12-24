@@ -33,6 +33,7 @@ const {
 } = require('../utils/privacy');
 const { destroyCloudinaryMedia } = require('../config/cloudinary');
 const { notifyUser } = require('../services/notificationService');
+const { isUserOnline } = require('../realtime/socketServer');
 
 const router = express.Router();
 
@@ -49,7 +50,7 @@ router.get('/public', requireAuth, async (req, res, next) => {
     const users = docs
       .filter((u) => !blockedIds.has(u.userId) && !(u.firebaseUid && blockedIds.has(u.firebaseUid)))
       .filter((u) => u.userId === req.userId || u.searchableByUsername !== false)
-      .map(toPublicUser);
+      .map((u) => ({ ...toPublicUser(u), isOnline: isUserOnline(u.userId) }));
 
     return res.json({ users });
   } catch (err) {

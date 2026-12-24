@@ -1542,13 +1542,17 @@ private fun MainWeAppScaffold(
                             strings = strings,
                             loadingActions = loadingActions,
                             onSelectGame = { viewModel.selectGame(it) },
-                            onCreateChallenge = { game, mode, note, stake ->
-                                viewModel.createGameChallenge(game, mode, note, stake)
+                            onCreateChallenge = { game, mode, note, stake, opponentId ->
+                                viewModel.createGameChallenge(game, mode, note, stake, opponentId)
                             },
                             onAcceptChallenge = { chId ->
                                 viewModel.acceptChallenge(chId)
                             },
-                            onCompleteChallenge = { viewModel.completeChallenge(it) }
+                            onCompleteChallenge = { viewModel.completeChallenge(it) },
+                            onSendTeamInvite = { targetUserId, gameName, onResult ->
+                                viewModel.sendTeamInvite(targetUserId, gameName, onResult)
+                            },
+                            onOpenUserProfile = { uid -> openUserProfile(uid) }
                         )
                         MainTab.CHAT -> ChatScreen(
                             currentUser = profile,

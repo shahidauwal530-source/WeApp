@@ -6,7 +6,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -26,6 +28,7 @@ import com.example.ui.MainViewModel
 import com.example.ui.UiState
 import com.example.ui.components.WeAppButton
 import com.example.ui.components.WeAppEmptyState
+import com.example.ui.components.WeAppFullScreenOverlay
 import com.example.ui.components.WeAppGradientButton
 import com.example.ui.components.WeAppIconButton
 import com.example.ui.components.WeAppOutlinedButton
@@ -268,88 +271,114 @@ fun WalletScreen(
         val idempotencyKey = remember { java.util.UUID.randomUUID().toString() }
         val isWithdrawing = "withdraw_coins" in loadingActions
 
-        AlertDialog(
-            onDismissRequest = { if (!isWithdrawing) showWithdrawDialog = false },
-            title = { Text("Withdraw WeCoins", fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (!canWithdraw) {
+        WeAppFullScreenOverlay(
+            title = "Withdraw WeCoins",
+            subtitle = "Available: ${currentUser.coins} WeCoins",
+            onDismiss = { if (!isWithdrawing) showWithdrawDialog = false },
+            backTestTag = "withdraw_back_button",
+            bottomBar = {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    WeAppOutlinedButton(
+                        onClick = { if (!isWithdrawing) showWithdrawDialog = false },
+                        enabled = !isWithdrawing,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    ) { Text("Cancel") }
+                    WeAppButton(
+                        onClick = {
+                            val coins = amountInput.toLongOrNull() ?: 0L
+                            if (coins < 1000L) {
+                                localError = "Minimum withdrawal is 1,000 WeCoins."
+                                return@WeAppButton
+                            }
+                            if (destinationInput.trim().length < 4) {
+                                localError = "Enter valid payout account details."
+                                return@WeAppButton
+                            }
+                            onWithdrawCoins(coins, payoutMethod, destinationInput.trim(), idempotencyKey) {
+                                showWithdrawDialog = false
+                            }
+                        },
+                        enabled = !isWithdrawing,
+                        isLoading = isWithdrawing,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("submit_withdraw_button")
+                    ) {
+                        Text("Submit Request")
+                    }
+                }
+            }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                if (!canWithdraw) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = WeRose.copy(alpha = 0.1f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         Text(
                             text = "Note: Server requires >= 1,000 WeCoins, verified email or phone, and 24h+ account age.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = WeRose
+                            color = WeRose,
+                            modifier = Modifier.padding(12.dp)
                         )
-                    }
-                    OutlinedTextField(
-                        value = amountInput,
-                        onValueChange = { raw ->
-                            amountInput = raw.filter { it.isDigit() }.take(7)
-                            localError = null
-                        },
-                        label = { Text("Amount (min 1000 WeCoins)") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("withdraw_amount_input")
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = payoutMethod == "bank_transfer",
-                            onClick = { payoutMethod = "bank_transfer" },
-                            label = { Text("Bank Transfer") }
-                        )
-                        FilterChip(
-                            selected = payoutMethod == "mobile_money",
-                            onClick = { payoutMethod = "mobile_money" },
-                            label = { Text("Mobile Money") }
-                        )
-                    }
-                    OutlinedTextField(
-                        value = destinationInput,
-                        onValueChange = {
-                            destinationInput = it.take(120)
-                            localError = null
-                        },
-                        label = { Text(if (payoutMethod == "mobile_money") "Mobile Money Number" else "Bank Name & Account Number") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("withdraw_destination_input")
-                    )
-                    if (localError != null) {
-                        Text(localError ?: "", style = MaterialTheme.typography.bodySmall, color = WeRose)
                     }
                 }
-            },
-            confirmButton = {
-                WeAppButton(
-                    onClick = {
-                        val coins = amountInput.toLongOrNull() ?: 0L
-                        if (coins < 1000L) {
-                            localError = "Minimum withdrawal is 1,000 WeCoins."
-                            return@WeAppButton
-                        }
-                        if (destinationInput.trim().length < 4) {
-                            localError = "Enter valid payout account details."
-                            return@WeAppButton
-                        }
-                        onWithdrawCoins(coins, payoutMethod, destinationInput.trim(), idempotencyKey) {
-                            showWithdrawDialog = false
-                        }
+                OutlinedTextField(
+                    value = amountInput,
+                    onValueChange = { raw ->
+                        amountInput = raw.filter { it.isDigit() }.take(7)
+                        localError = null
                     },
-                    enabled = !isWithdrawing,
-                    isLoading = isWithdrawing,
-                    modifier = Modifier.testTag("submit_withdraw_button")
-                ) {
-                    Text("Submit Request")
+                    label = { Text("Amount (min 1000 WeCoins)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("withdraw_amount_input")
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FilterChip(
+                        selected = payoutMethod == "bank_transfer",
+                        onClick = { payoutMethod = "bank_transfer" },
+                        label = { Text("Bank Transfer") }
+                    )
+                    FilterChip(
+                        selected = payoutMethod == "mobile_money",
+                        onClick = { payoutMethod = "mobile_money" },
+                        label = { Text("Mobile Money") }
+                    )
                 }
-            },
-            dismissButton = {
-                WeAppTextButton(onClick = { if (!isWithdrawing) showWithdrawDialog = false }) {
-                    Text("Cancel")
+                OutlinedTextField(
+                    value = destinationInput,
+                    onValueChange = {
+                        destinationInput = it.take(120)
+                        localError = null
+                    },
+                    label = { Text(if (payoutMethod == "mobile_money") "Mobile Money Number" else "Bank Name & Account Number") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("withdraw_destination_input")
+                )
+                if (localError != null) {
+                    Text(localError ?: "", style = MaterialTheme.typography.bodySmall, color = WeRose)
                 }
             }
-        )
+        }
     }
 }
 
@@ -467,43 +496,79 @@ fun MarketplaceScreen(
         var category by remember { mutableStateOf("Electronics") }
         var localPriceInput by remember { mutableStateOf("") }
 
-        AlertDialog(
-            onDismissRequest = { showSellDialog = false },
-            title = { Text(strings.sellItem) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = title, onValueChange = { title = it.take(100) }, label = { Text("Item Title") }, singleLine = true)
-                    OutlinedTextField(value = desc, onValueChange = { desc = it.take(500) }, label = { Text("Description") }, maxLines = 3)
-                    OutlinedTextField(
-                        value = localPriceInput,
-                        onValueChange = { localPriceInput = it.filter { c -> c.isDigit() }.take(8) },
-                        label = { Text("Price (${userCountry.currencySymbol} ${userCountry.currencyCode})") },
-                        singleLine = true
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("Electronics", "Gaming", "Fashion").forEach { cat ->
-                            FilterChip(selected = category == cat, onClick = { category = cat }, label = { Text(cat) })
-                        }
+        WeAppFullScreenOverlay(
+            title = strings.sellItem,
+            subtitle = "Marketplace • ${userCountry.currencyCode}",
+            onDismiss = { showSellDialog = false },
+            backTestTag = "sell_item_back_button",
+            bottomBar = {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    WeAppOutlinedButton(
+                        onClick = { showSellDialog = false },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    ) { Text("Cancel") }
+                    WeAppButton(
+                        onClick = {
+                            val entered = localPriceInput.toLongOrNull() ?: 0L
+                            val normalizedNgn = if (userCountry.code == "NG" || userCountry.ngnConversionRate <= 0.0) entered
+                            else (entered / userCountry.ngnConversionRate).toLong().coerceIn(0L, 100_000_000L)
+                            if (title.isNotBlank() && desc.isNotBlank()) {
+                                onCreateListing(title, desc, category, normalizedNgn)
+                                showSellDialog = false
+                            }
+                        },
+                        enabled = title.isNotBlank() && desc.isNotBlank(),
+                        isLoading = MainViewModel.ACTION_CREATE_LISTING in loadingActions,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    ) { Text(strings.postBtn) }
+                }
+            }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it.take(100) },
+                    label = { Text("Item Title") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = desc,
+                    onValueChange = { desc = it.take(500) },
+                    label = { Text("Description") },
+                    minLines = 3,
+                    maxLines = 6,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = localPriceInput,
+                    onValueChange = { localPriceInput = it.filter { c -> c.isDigit() }.take(8) },
+                    label = { Text("Price (${userCountry.currencySymbol} ${userCountry.currencyCode})") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text("Category", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("Electronics", "Gaming", "Fashion").forEach { cat ->
+                        FilterChip(selected = category == cat, onClick = { category = cat }, label = { Text(cat) })
                     }
                 }
-            },
-            confirmButton = {
-                WeAppButton(
-                    onClick = {
-                        val entered = localPriceInput.toLongOrNull() ?: 0L
-                        val normalizedNgn = if (userCountry.code == "NG" || userCountry.ngnConversionRate <= 0.0) entered
-                        else (entered / userCountry.ngnConversionRate).toLong().coerceIn(0L, 100_000_000L)
-                        if (title.isNotBlank() && desc.isNotBlank()) {
-                            onCreateListing(title, desc, category, normalizedNgn)
-                            showSellDialog = false
-                        }
-                    },
-                    enabled = title.isNotBlank() && desc.isNotBlank(),
-                    isLoading = MainViewModel.ACTION_CREATE_LISTING in loadingActions
-                ) { Text(strings.postBtn) }
-            },
-            dismissButton = { WeAppTextButton(onClick = { showSellDialog = false }) { Text("Cancel") } }
-        )
+            }
+        }
     }
 }
 
@@ -687,29 +752,62 @@ fun LiveScreen(
     if (showGoLiveDialog) {
         var title by remember { mutableStateOf("") }
         var topic by remember { mutableStateOf("Hangout") }
-        AlertDialog(
-            onDismissRequest = { showGoLiveDialog = false },
-            title = { Text(strings.goLive) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = title, onValueChange = { title = it.take(100) }, label = { Text("Room Title") }, singleLine = true)
-                    OutlinedTextField(value = topic, onValueChange = { topic = it.take(50) }, label = { Text("Topic") }, singleLine = true)
-                }
-            },
-            confirmButton = {
-                WeAppButton(
-                    onClick = {
-                        if (title.isNotBlank()) {
-                            onCreateAndJoinRoom(title, topic)
-                            showGoLiveDialog = false
+        WeAppFullScreenOverlay(
+            title = strings.goLive,
+            subtitle = "Start a live hangout room",
+            onDismiss = { showGoLiveDialog = false },
+            backTestTag = "go_live_back_button",
+            bottomBar = {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    WeAppOutlinedButton(
+                        onClick = { showGoLiveDialog = false },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    ) { Text("Cancel") }
+                    WeAppGradientButton(
+                        text = strings.goLive,
+                        enabled = title.isNotBlank(),
+                        isLoading = MainViewModel.ACTION_CREATE_LIVE in loadingActions,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        onClick = {
+                            if (title.isNotBlank()) {
+                                onCreateAndJoinRoom(title, topic)
+                                showGoLiveDialog = false
+                            }
                         }
-                    },
-                    enabled = title.isNotBlank(),
-                    isLoading = MainViewModel.ACTION_CREATE_LIVE in loadingActions
-                ) { Text(strings.goLive) }
-            },
-            dismissButton = { WeAppTextButton(onClick = { showGoLiveDialog = false }) { Text("Cancel") } }
-        )
+                    )
+                }
+            }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it.take(100) },
+                    label = { Text("Room Title") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = topic,
+                    onValueChange = { topic = it.take(50) },
+                    label = { Text("Topic") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
     }
 }
 

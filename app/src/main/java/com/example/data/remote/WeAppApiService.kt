@@ -369,6 +369,9 @@ interface WeAppApiService {
     @POST("api/games/challenges/{challengeId}/complete")
     suspend fun completeChallenge(@Path("challengeId") challengeId: String): OkResponse
 
+    @POST("api/games/invite")
+    suspend fun sendTeamInvite(@Body body: TeamInviteRequest): OkResponse
+
     // --- Chats ---
 
     @GET("api/chats")

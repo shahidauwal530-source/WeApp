@@ -736,7 +736,14 @@ data class CreateChallengeRequest(
     val gameName: String,
     val mode: String,
     val note: String,
-    val stakeCoins: Long
+    val stakeCoins: Long,
+    val opponentId: String? = null
+)
+
+@Keep
+data class TeamInviteRequest(
+    val targetUserId: String,
+    val gameName: String
 )
 
 @Keep

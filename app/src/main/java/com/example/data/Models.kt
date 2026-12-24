@@ -108,6 +108,7 @@ data class PublicUser(
     val privacyFollow: String = "Everyone",
     val privacyFriends: String = "Everyone",
     val searchableByUsername: Boolean = true,
+    val isOnline: Boolean = false,
     val accountStatus: String = "active",
     val visibility: String = "public",
     val createdAt: Long? = null,

@@ -43,6 +43,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
+import com.example.ui.components.WeAppFullScreenOverlay
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material3.*
@@ -737,159 +738,33 @@ fun ChatScreen(
     }
 
     if (showNewChatDialog) {
-        val creators = ((publicUsersState as? UiState.Success)?.data ?: emptyList())
-            .filter { it.userId != currentUser.userId && it.userId !in blockedIds }
-
-        AlertDialog(
-            onDismissRequest = { showNewChatDialog = false },
-            title = { Text(strings.newChat) },
-            text = {
-                if (creators.isEmpty()) {
-                    Text("No other registered WeApp users found yet.")
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.heightIn(max = 280.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(creators, key = { it.userId }) { user ->
-                            val startingChat = "start_chat_${user.userId}" in loadingActions
-                            val (rowLoading, handleRowClick) = rememberButtonTapLoader(
-                                isLoading = startingChat,
-                                autoTapLoading = true,
-                                onClick = {
-                                    showNewChatDialog = false
-                                    onStartChatWith(user.userId, user.displayName.ifBlank { user.username })
-                                }
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable(enabled = !rowLoading, onClick = handleRowClick)
-                                    .padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                WeAppAvatar(
-                                    name = user.displayName.ifBlank { user.username },
-                                    size = 38.dp,
-                                    photoUrl = user.photoUrl
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(user.displayName.ifBlank { user.username }, style = MaterialTheme.typography.titleMedium)
-                                    Text("@${user.username} • ${user.city}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                if (rowLoading) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        color = WePurple,
-                                        strokeWidth = 2.dp
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+        NewChatFullScreen(
+            currentUserId = currentUser.userId,
+            publicUsersState = publicUsersState,
+            blockedIds = blockedIds,
+            loadingActions = loadingActions,
+            onBack = { showNewChatDialog = false },
+            onOpenNewGroup = {
+                showNewChatDialog = false
+                showNewGroupDialog = true
             },
-            confirmButton = {
-                WeAppTextButton(onClick = { showNewChatDialog = false }) { Text("Close") }
+            onSelectUser = { userId, displayName ->
+                showNewChatDialog = false
+                onStartChatWith(userId, displayName)
             }
         )
     }
 
     if (showNewGroupDialog) {
-        val creators = ((publicUsersState as? UiState.Success)?.data ?: emptyList())
-            .filter { it.userId != currentUser.userId && it.userId !in blockedIds }
-        var groupName by remember { mutableStateOf("") }
-        var selectedIds by remember { mutableStateOf(setOf<String>()) }
-        val creatingGroup = MainViewModel.ACTION_CREATE_GROUP_CHAT in loadingActions
-
-        AlertDialog(
-            onDismissRequest = { showNewGroupDialog = false },
-            title = { Text("Create Group Chat") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = groupName,
-                        onValueChange = { groupName = it.take(60) },
-                        label = { Text("Group Name") },
-                        placeholder = { Text("e.g., Lagos Creators") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("group_name_input")
-                    )
-                    Text(
-                        text = "Select Members (${selectedIds.size})",
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                    if (creators.isEmpty()) {
-                        Text("No other registered WeApp users found yet.")
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier.heightIn(max = 220.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            items(creators, key = { it.userId }) { user ->
-                                val isChecked = user.userId in selectedIds
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            selectedIds = if (isChecked) selectedIds - user.userId
-                                            else selectedIds + user.userId
-                                        }
-                                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Checkbox(
-                                        checked = isChecked,
-                                        onCheckedChange = { checked ->
-                                            selectedIds = if (checked) selectedIds + user.userId
-                                            else selectedIds - user.userId
-                                        }
-                                    )
-                                    WeAppAvatar(
-                                        name = user.displayName.ifBlank { user.username },
-                                        size = 34.dp,
-                                        photoUrl = user.photoUrl
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = user.displayName.ifBlank { user.username },
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "@${user.username}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                WeAppGradientButton(
-                    text = "Create Group",
-                    enabled = groupName.trim().isNotEmpty() && selectedIds.isNotEmpty(),
-                    isLoading = creatingGroup,
-                    testTag = "create_group_confirm_button",
-                    onClick = {
-                        onCreateGroupChat(groupName.trim(), selectedIds.toList())
-                        showNewGroupDialog = false
-                    }
-                )
-            },
-            dismissButton = {
-                WeAppTextButton(onClick = { showNewGroupDialog = false }) { Text("Cancel") }
+        CreateGroupFullScreen(
+            currentUserId = currentUser.userId,
+            publicUsersState = publicUsersState,
+            blockedIds = blockedIds,
+            isCreating = MainViewModel.ACTION_CREATE_GROUP_CHAT in loadingActions,
+            onBack = { showNewGroupDialog = false },
+            onCreateGroup = { groupName, memberIds ->
+                onCreateGroupChat(groupName, memberIds)
+                showNewGroupDialog = false
             }
         )
     }
@@ -3004,56 +2879,73 @@ private fun ChatDetailView(
             .filter { it.isNotBlank() }
             .joinToString(", ")
         var placeText by remember { mutableStateOf(defaultPlace) }
-        AlertDialog(
-            onDismissRequest = { showLocationDialog = false },
-            title = { Text("Share Location", fontFamily = PoppinsFamily, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Enter a place, city, or landmark to send in this chat.",
-                        fontFamily = PoppinsFamily,
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedTextField(
-                        value = placeText,
-                        onValueChange = { placeText = it.take(120) },
-                        label = { Text("Place / Address") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("chat_location_input")
+        WeAppFullScreenOverlay(
+            title = "Share Location",
+            subtitle = "Send a place in this chat",
+            onDismiss = { showLocationDialog = false },
+            backTestTag = "chat_location_back_button",
+            bottomBar = {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    WeAppOutlinedButton(
+                        onClick = { showLocationDialog = false },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    ) { Text(strings.cancel) }
+                    WeAppGradientButton(
+                        text = "Send Location",
+                        enabled = placeText.trim().isNotEmpty(),
+                        testTag = "chat_send_location_button",
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        onClick = {
+                            val r = replyingToMessage
+                            onSend(
+                                "Location: ${placeText.trim()}",
+                                "location",
+                                "",
+                                placeText.trim(),
+                                "",
+                                0,
+                                emptyList(),
+                                r?.id.orEmpty(),
+                                r?.senderName.orEmpty(),
+                                r?.text.orEmpty()
+                            )
+                            replyingToMessage = null
+                            showLocationDialog = false
+                        }
                     )
                 }
-            },
-            confirmButton = {
-                WeAppGradientButton(
-                    text = "Send Location",
-                    enabled = placeText.trim().isNotEmpty(),
-                    testTag = "chat_send_location_button",
-                    onClick = {
-                        val r = replyingToMessage
-                        onSend(
-                            "Location: ${placeText.trim()}",
-                            "location",
-                            "",
-                            placeText.trim(),
-                            "",
-                            0,
-                            emptyList(),
-                            r?.id.orEmpty(),
-                            r?.senderName.orEmpty(),
-                            r?.text.orEmpty()
-                        )
-                        replyingToMessage = null
-                        showLocationDialog = false
-                    }
-                )
-            },
-            dismissButton = {
-                WeAppTextButton(onClick = { showLocationDialog = false }) { Text(strings.cancel) }
             }
-        )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Enter a place, city, or landmark to send in this chat.",
+                    fontFamily = PoppinsFamily,
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = placeText,
+                    onValueChange = { placeText = it.take(120) },
+                    label = { Text("Place / Address") },
+                    leadingIcon = { Icon(Icons.Filled.LocationOn, contentDescription = null, tint = WePink) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("chat_location_input")
+                )
+            }
+        }
     }
 
     if (showContactPickerDialog) {
@@ -3067,87 +2959,95 @@ private fun ChatDetailView(
                         u.username.contains(q, ignoreCase = true))
             }
         }
-        AlertDialog(
-            onDismissRequest = { showContactPickerDialog = false },
-            title = { Text("Share Contact", fontFamily = PoppinsFamily, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = contactQuery,
-                        onValueChange = { contactQuery = it },
-                        placeholder = { Text("Search users...") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("chat_contact_search_input")
+        WeAppFullScreenOverlay(
+            title = "Share Contact",
+            subtitle = "Choose a contact to send",
+            onDismiss = { showContactPickerDialog = false },
+            backTestTag = "chat_contact_back_button"
+        ) {
+            OutlinedTextField(
+                value = contactQuery,
+                onValueChange = { contactQuery = it },
+                placeholder = { Text("Search name or username...") },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = WePurple) },
+                singleLine = true,
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .testTag("chat_contact_search_input")
+            )
+            if (candidates.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "No matching contacts found.",
+                        fontFamily = PoppinsFamily,
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (candidates.isEmpty()) {
-                        Text(
-                            text = "No matching contacts found.",
-                            fontFamily = PoppinsFamily,
-                            fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier.heightIn(max = 260.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            items(candidates, key = { "contact_${it.userId}" }) { user ->
-                                val label = user.displayName.ifBlank { user.username }
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable {
-                                            val r = replyingToMessage
-                                            val handle = if (user.username.isNotBlank()) " (@${user.username})" else ""
-                                            onSend(
-                                                "Contact: $label$handle",
-                                                "contact",
-                                                "",
-                                                label,
-                                                "",
-                                                0,
-                                                emptyList(),
-                                                r?.id.orEmpty(),
-                                                r?.senderName.orEmpty(),
-                                                r?.text.orEmpty()
-                                            )
-                                            replyingToMessage = null
-                                            showContactPickerDialog = false
-                                        }
-                                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    ChatGradientAvatar(name = label, size = 38.dp, photoUrl = user.photoUrl)
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = label,
-                                            fontFamily = PoppinsFamily,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "@${user.username}",
-                                            fontFamily = PoppinsFamily,
-                                            fontSize = 12.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(candidates, key = { "contact_${it.userId}" }) { user ->
+                        val label = user.displayName.ifBlank { user.username }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    val r = replyingToMessage
+                                    val handle = if (user.username.isNotBlank()) " (@${user.username})" else ""
+                                    onSend(
+                                        "Contact: $label$handle",
+                                        "contact",
+                                        "",
+                                        label,
+                                        "",
+                                        0,
+                                        emptyList(),
+                                        r?.id.orEmpty(),
+                                        r?.senderName.orEmpty(),
+                                        r?.text.orEmpty()
+                                    )
+                                    replyingToMessage = null
+                                    showContactPickerDialog = false
                                 }
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            ChatGradientAvatar(name = label, size = 44.dp, photoUrl = user.photoUrl)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = label,
+                                    fontFamily = PoppinsFamily,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "@${user.username}",
+                                    fontFamily = PoppinsFamily,
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }
                 }
-            },
-            confirmButton = {
-                WeAppTextButton(onClick = { showContactPickerDialog = false }) { Text("Close") }
             }
-        )
+        }
     }
 
     if (showStarredScreen) {

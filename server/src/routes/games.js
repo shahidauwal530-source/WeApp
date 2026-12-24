@@ -48,20 +48,94 @@ router.post('/challenges', requireAuth, async (req, res, next) => {
       });
     }
 
-    await GameChallenge.create({
+    let opponentId = null;
+    let opponentName = null;
+    const rawOpponentId = cleanString(req.body.opponentId, 80, '');
+    if (rawOpponentId) {
+      const oppUser = await User.findOne({
+        $or: [{ userId: rawOpponentId }, { firebaseUid: rawOpponentId }],
+        accountStatus: { $nin: ['deleted', 'deactivated'] }
+      }).select('userId displayName username').lean();
+      if (!oppUser) {
+        return res.status(404).json({ error: 'Opponent not found.' });
+      }
+      if (oppUser.userId === req.userId) {
+        return res.status(400).json({ error: 'You cannot challenge yourself.' });
+      }
+      if (await areUsersBlocked(req.userId, oppUser.userId)) {
+        return res.status(403).json({ error: 'Cannot challenge a blocked user.' });
+      }
+      opponentId = oppUser.userId;
+      opponentName = oppUser.displayName || oppUser.username || 'Player';
+    }
+
+    const created = await GameChallenge.create({
       gameName,
       mode: cleanString(req.body.mode, 30, '1v1'),
       creatorId: req.userId,
       creatorName: req.user.displayName,
       creatorIp: getClientIp(req),
       creatorDeviceKey: getDeviceKey(req),
+      ...(opponentId ? { opponentId, opponentName } : {}),
       city: req.user.city || 'Global',
       note: cleanString(req.body.note, 200, ''),
       stakeCoins,
       status: 'open'
     });
 
+    if (opponentId) {
+      notifyUser({
+        receiverId: opponentId,
+        actorId: req.userId,
+        actorName: req.user.displayName,
+        avatarUrl: req.user.photoUrl || req.user.photoURL || '',
+        notifType: 'challenge',
+        title: `New ${gameName} Challenge!`,
+        body: `${req.user.displayName} challenged you in ${gameName}.`,
+        targetId: String(created._id)
+      }).catch(() => {});
+    }
+
     return res.status(201).json({ ok: true });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/invite', requireAuth, async (req, res, next) => {
+  try {
+    const rawTarget = cleanString(req.body.targetUserId, 80, '');
+    const rawGame = cleanString(req.body.gameName, 40, 'Free Fire');
+    const gameName = rawGame.toUpperCase() === 'COD' || rawGame.toUpperCase() === 'CO' ? 'CODM' : rawGame;
+    if (!rawTarget || rawTarget === req.userId) {
+      return res.status(400).json({ error: 'Invalid player to invite.' });
+    }
+    const targetUser = await User.findOne({
+      $or: [{ userId: rawTarget }, { firebaseUid: rawTarget }],
+      accountStatus: { $nin: ['deleted', 'deactivated'] }
+    }).select('userId displayName').lean();
+    if (!targetUser) {
+      return res.status(404).json({ error: 'Player not found.' });
+    }
+    if (targetUser.userId === req.userId) {
+      return res.status(400).json({ error: 'You cannot invite yourself.' });
+    }
+    if (await areUsersBlocked(req.userId, targetUser.userId)) {
+      return res.status(403).json({ error: 'Cannot invite a blocked user.' });
+    }
+
+    await notifyUser({
+      receiverId: targetUser.userId,
+      actorId: req.userId,
+      actorName: req.user.displayName,
+      avatarUrl: req.user.photoUrl || req.user.photoURL || '',
+      notifType: 'challenge',
+      title: `${gameName} Team Invite`,
+      body: `${req.user.displayName} invited you to join their ${gameName} team!`,
+      targetId: req.userId
+    });
+
+    return res.json({ ok: true });
   } catch (err) {
     return next(err);
   }

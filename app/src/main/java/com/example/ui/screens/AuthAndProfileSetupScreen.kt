@@ -35,6 +35,8 @@ import com.example.localization.AppStrings
 import com.example.security.PhoneSendEvent
 import com.example.security.PhoneVerificationService
 import com.example.security.PhoneVerifyOutcome
+import com.example.ui.components.WeAppButton
+import com.example.ui.components.WeAppFullScreenOverlay
 import com.example.ui.components.WeAppGradientButton
 import com.example.ui.components.WeAppIconButton
 import com.example.ui.components.WeAppOutlinedButton
@@ -144,57 +146,84 @@ fun CountryPickerDialog(
     onDismiss: () -> Unit,
     onSelect: (CountryInfo) -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
+    var searchQuery by remember { mutableStateOf("") }
+    val filteredCountries = remember(searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) GlobalCountries.all
+        else GlobalCountries.all.filter {
+            it.name.contains(q, ignoreCase = true) ||
+                it.dialCode.contains(q, ignoreCase = true) ||
+                it.defaultCity.contains(q, ignoreCase = true)
+        }
+    }
+    WeAppFullScreenOverlay(
+        title = title,
+        onDismiss = onDismiss,
         containerColor = Color.White,
-        titleContentColor = Color(0xFF0F172A),
-        textContentColor = Color(0xFF0F172A),
-        title = { Text(title, fontWeight = FontWeight.Bold) },
-        text = {
-            LazyColumn(
-                modifier = Modifier.heightIn(max = 360.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                items(GlobalCountries.all, key = { it.code }) { c ->
+        topBarColor = Color.White,
+        titleColor = Color(0xFF0F172A),
+        backIconTint = Color(0xFF0F172A),
+        backTestTag = "country_picker_back_button"
+    ) {
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = { Text("Search country or code...") },
+            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = WePurple) },
+            singleLine = true,
+            shape = RoundedCornerShape(24.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = Color(0xFF0F172A),
+                unfocusedTextColor = Color(0xFF0F172A),
+                focusedBorderColor = WePurple,
+                unfocusedBorderColor = Color(0xFFCBD5E1)
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        )
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            items(filteredCountries, key = { it.code }) { c ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onSelect(c) }
+                        .background(
+                            if (c.code == selectedCode) WePurple.copy(alpha = 0.12f)
+                            else Color.Transparent
+                        )
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onSelect(c) }
-                            .background(
-                                if (c.code == selectedCode) WePurple.copy(alpha = 0.12f)
-                                else Color.Transparent
-                            )
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(c.flag, style = MaterialTheme.typography.titleLarge)
-                            Column {
-                                Text(c.name, style = MaterialTheme.typography.titleMedium, color = Color(0xFF0F172A))
-                                Text(
-                                    "${c.dialCode} • ${c.defaultCity} • ${c.currencyCode} (${c.currencySymbol})",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFF475569)
-                                )
-                            }
+                        Text(c.flag, style = MaterialTheme.typography.titleLarge)
+                        Column {
+                            Text(c.name, style = MaterialTheme.typography.titleMedium, color = Color(0xFF0F172A))
+                            Text(
+                                "${c.dialCode} • ${c.defaultCity} • ${c.currencyCode} (${c.currencySymbol})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF475569)
+                            )
                         }
-                        if (c.code == selectedCode) {
-                            Icon(Icons.Filled.Check, contentDescription = "Selected", tint = WePurple)
-                        }
+                    }
+                    if (c.code == selectedCode) {
+                        Icon(Icons.Filled.Check, contentDescription = "Selected", tint = WePurple)
                     }
                 }
             }
-        },
-        confirmButton = {
-            WeAppTextButton(onClick = onDismiss) { Text("Close", color = WePurple, fontWeight = FontWeight.Bold) }
         }
-    )
+    }
 }
 
 @Composable
@@ -212,83 +241,81 @@ fun StatePickerDialog(
         else country.states.filter { it.contains(q, ignoreCase = true) }
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text("${country.flag} $title (${country.name})")
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search state in ${country.name}...") },
-                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
+    WeAppFullScreenOverlay(
+        title = "${country.flag} $title",
+        subtitle = country.name,
+        onDismiss = onDismiss,
+        backTestTag = "state_picker_back_button"
+    ) {
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = { Text("Search state in ${country.name}...") },
+            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+            singleLine = true,
+            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .testTag("state_search_input")
+        )
+
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            items(filteredStates, key = { it }) { stateName ->
+                val isSelected = stateName.equals(selectedState, ignoreCase = true)
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("state_search_input")
-                )
-
-                LazyColumn(
-                    modifier = Modifier.heightIn(max = 320.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                        .heightIn(min = 52.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onSelect(stateName) }
+                        .background(
+                            if (isSelected) WePurple.copy(alpha = 0.16f)
+                            else Color.Transparent
+                        )
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    items(filteredStates, key = { it }) { stateName ->
-                        val isSelected = stateName.equals(selectedState, ignoreCase = true)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { onSelect(stateName) }
-                                .background(
-                                    if (isSelected) WePurple.copy(alpha = 0.16f)
-                                    else Color.Transparent
-                                )
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = stateName,
-                                style = MaterialTheme.typography.titleMedium
-                            )
-                            if (isSelected) {
-                                Icon(Icons.Filled.Check, contentDescription = null, tint = WePurple)
-                            }
-                        }
-                    }
-
-                    val trimmed = searchQuery.trim()
-                    if (trimmed.isNotEmpty() && filteredStates.none { it.equals(trimmed, ignoreCase = true) }) {
-                        item(key = "custom_state_option") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable { onSelect(trimmed) }
-                                    .background(WePurple.copy(alpha = 0.12f))
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Use \"$trimmed\"",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = WePurple
-                                )
-                                Icon(Icons.Filled.AddCircleOutline, contentDescription = null, tint = WePurple)
-                            }
-                        }
+                    Text(
+                        text = stateName,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    if (isSelected) {
+                        Icon(Icons.Filled.Check, contentDescription = null, tint = WePurple)
                     }
                 }
             }
-        },
-        confirmButton = {
-            WeAppTextButton(onClick = onDismiss) { Text("Close") }
+
+            val trimmed = searchQuery.trim()
+            if (trimmed.isNotEmpty() && filteredStates.none { it.equals(trimmed, ignoreCase = true) }) {
+                item(key = "custom_state_option") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onSelect(trimmed) }
+                            .background(WePurple.copy(alpha = 0.12f))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Use \"$trimmed\"",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = WePurple
+                        )
+                        Icon(Icons.Filled.AddCircleOutline, contentDescription = null, tint = WePurple)
+                    }
+                }
+            }
         }
-    )
+    }
 }
 
 @Composable
@@ -382,203 +409,207 @@ internal fun PhoneOtpAuthDialog(
         }
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
+    WeAppFullScreenOverlay(
+        title = "Continue with Phone",
+        subtitle = "6-digit SMS verification",
+        onDismiss = onDismiss,
         containerColor = Color.White,
-        titleContentColor = Color(0xFF0F172A),
-        textContentColor = Color(0xFF0F172A),
-        title = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(Icons.Filled.PhoneAndroid, contentDescription = null, tint = WePurple)
-                Text("Continue with Phone", fontWeight = FontWeight.Bold)
-            }
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    text = "Enter your mobile number from any country to receive a 6-digit SMS code.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF475569)
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedCard(
-                        onClick = { if (!isSending && !isVerifying) showDialPicker = true },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.outlinedCardColors(
-                            containerColor = Color(0xFFF8FAFC),
-                            contentColor = Color(0xFF0F172A)
-                        ),
-                        border = BorderStroke(1.dp, Color(0xFFCBD5E1)),
-                        modifier = Modifier
-                            .height(56.dp)
-                            .testTag("phone_otp_dial_picker")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .padding(horizontal = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                "${dialCountry.flag} ${dialCountry.dialCode}",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFF0F172A)
-                            )
-                            Icon(Icons.Filled.ArrowDropDown, contentDescription = "Select country code", tint = Color(0xFF475569))
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = phoneDigits,
-                        onValueChange = {
-                            phoneDigits = it.filter { ch -> ch.isDigit() || ch == ' ' || ch == '+' }.take(18)
-                            statusMessage = null
-                        },
-                        label = { Text("Phone Number") },
-                        placeholder = { Text("801 234 5678") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                        singleLine = true,
-                        colors = lightFieldColors,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("phone_otp_number_input")
-                    )
-                }
-
-                if (!codeSent) {
-                    OutlinedTextField(
-                        value = fullNameInput,
-                        onValueChange = { fullNameInput = it.take(50) },
-                        label = { Text("Full Name (for new users)") },
-                        placeholder = { Text("Optional if you already have an account") },
-                        leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
-                        singleLine = true,
-                        colors = lightFieldColors,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("phone_otp_name_input")
-                    )
-                }
-
-                WeAppOutlinedButton(
-                    onClick = ::requestOtp,
-                    enabled = !isSending && cooldownSeconds == 0,
-                    isLoading = isSending,
-                    autoTapLoading = false,
-                    border = BorderStroke(1.2.dp, WePurple),
-                    spinnerColor = WePurple,
+        topBarColor = Color.White,
+        titleColor = Color(0xFF0F172A),
+        subtitleColor = Color(0xFF475569),
+        backIconTint = Color(0xFF0F172A),
+        backTestTag = "phone_otp_back_button",
+        bottomBar = {
+            if (codeSent) {
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("phone_otp_send_button")
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
                 ) {
-                    Text(
-                        text = when {
-                            cooldownSeconds > 0 -> "Resend OTP in ${cooldownSeconds}s"
-                            codeSent -> "Resend SMS Code"
-                            else -> "Send 6-Digit SMS Code"
-                        },
-                        color = if (cooldownSeconds > 0) Color(0xFF64748B) else WePurple,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                if (codeSent) {
-                    OutlinedTextField(
-                        value = otpCode,
-                        onValueChange = {
-                            otpCode = it.filter { ch -> ch.isDigit() }.take(6)
-                            statusMessage = null
-                        },
-                        label = { Text("6-Digit OTP Code") },
-                        placeholder = { Text("123456") },
-                        leadingIcon = { Icon(Icons.Filled.Pin, contentDescription = null) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        colors = lightFieldColors,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("phone_otp_code_input")
-                    )
-                    if (expirySeconds > 0) {
-                        val mins = expirySeconds / 60
-                        val secs = expirySeconds % 60
-                        Text(
-                            text = "Code expires in %d:%02d".format(mins, secs),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFF475569)
-                        )
-                    }
-                }
-
-                if (statusMessage != null) {
-                    Text(
-                        text = statusMessage ?: "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (isError) WeRose else WeEmerald,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            if (codeSent) {
-                WeAppGradientButton(
-                    text = "Verify & Continue",
-                    isLoading = isVerifying,
-                    enabled = !isVerifying && otpCode.length == 6,
-                    autoTapLoading = false,
-                    testTag = "phone_otp_verify_button",
-                    onClick = {
-                        if (isVerifying) return@WeAppGradientButton
-                        scope.launch {
-                            isVerifying = true
-                            isError = false
-                            val targetPhone = sentE164.ifBlank {
-                                PhoneVerificationService.formatE164Phone(dialCountry.dialCode, phoneDigits)
-                            }
-                            when (
-                                val outcome = PhoneVerificationService.verifyPhoneOtp(
-                                    context = context,
-                                    e164Phone = targetPhone,
-                                    code = otpCode,
-                                    displayName = fullNameInput,
-                                    country = dialCountry,
-                                    language = currentLanguage
-                                )
-                            ) {
-                                is PhoneVerifyOutcome.Verified -> {
-                                    onAuthSuccess(outcome.token, outcome.user)
+                    WeAppGradientButton(
+                        text = "Verify & Continue",
+                        isLoading = isVerifying,
+                        enabled = !isVerifying && otpCode.length == 6,
+                        autoTapLoading = false,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                        testTag = "phone_otp_verify_button",
+                        onClick = {
+                            if (isVerifying) return@WeAppGradientButton
+                            scope.launch {
+                                isVerifying = true
+                                isError = false
+                                val targetPhone = sentE164.ifBlank {
+                                    PhoneVerificationService.formatE164Phone(dialCountry.dialCode, phoneDigits)
                                 }
-                                is PhoneVerifyOutcome.Failed -> {
-                                    isError = true
-                                    statusMessage = outcome.message
+                                when (
+                                    val outcome = PhoneVerificationService.verifyPhoneOtp(
+                                        context = context,
+                                        e164Phone = targetPhone,
+                                        code = otpCode,
+                                        displayName = fullNameInput,
+                                        country = dialCountry,
+                                        language = currentLanguage
+                                    )
+                                ) {
+                                    is PhoneVerifyOutcome.Verified -> {
+                                        onAuthSuccess(outcome.token, outcome.user)
+                                    }
+                                    is PhoneVerifyOutcome.Failed -> {
+                                        isError = true
+                                        statusMessage = outcome.message
+                                    }
                                 }
+                                isVerifying = false
                             }
-                            isVerifying = false
                         }
-                    }
-                )
-            }
-        },
-        dismissButton = {
-            WeAppTextButton(onClick = onDismiss) {
-                Text("Cancel", color = Color(0xFF475569))
+                    )
+                }
             }
         }
-    )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(
+                text = "Enter your mobile number from any country to receive a 6-digit SMS code.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = Color(0xFF475569)
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedCard(
+                    onClick = { if (!isSending && !isVerifying) showDialPicker = true },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.outlinedCardColors(
+                        containerColor = Color(0xFFF8FAFC),
+                        contentColor = Color(0xFF0F172A)
+                    ),
+                    border = BorderStroke(1.dp, Color(0xFFCBD5E1)),
+                    modifier = Modifier
+                        .height(56.dp)
+                        .testTag("phone_otp_dial_picker")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            "${dialCountry.flag} ${dialCountry.dialCode}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF0F172A)
+                        )
+                        Icon(Icons.Filled.ArrowDropDown, contentDescription = "Select country code", tint = Color(0xFF475569))
+                    }
+                }
+
+                OutlinedTextField(
+                    value = phoneDigits,
+                    onValueChange = {
+                        phoneDigits = it.filter { ch -> ch.isDigit() || ch == ' ' || ch == '+' }.take(18)
+                        statusMessage = null
+                    },
+                    label = { Text("Phone Number") },
+                    placeholder = { Text("801 234 5678") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    singleLine = true,
+                    colors = lightFieldColors,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("phone_otp_number_input")
+                )
+            }
+
+            if (!codeSent) {
+                OutlinedTextField(
+                    value = fullNameInput,
+                    onValueChange = { fullNameInput = it.take(50) },
+                    label = { Text("Full Name (for new users)") },
+                    placeholder = { Text("Optional if you already have an account") },
+                    leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
+                    singleLine = true,
+                    colors = lightFieldColors,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("phone_otp_name_input")
+                )
+            }
+
+            WeAppOutlinedButton(
+                onClick = ::requestOtp,
+                enabled = !isSending && cooldownSeconds == 0,
+                isLoading = isSending,
+                autoTapLoading = false,
+                border = BorderStroke(1.2.dp, WePurple),
+                spinnerColor = WePurple,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("phone_otp_send_button")
+            ) {
+                Text(
+                    text = when {
+                        cooldownSeconds > 0 -> "Resend OTP in ${cooldownSeconds}s"
+                        codeSent -> "Resend SMS Code"
+                        else -> "Send 6-Digit SMS Code"
+                    },
+                    color = if (cooldownSeconds > 0) Color(0xFF64748B) else WePurple,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            if (codeSent) {
+                OutlinedTextField(
+                    value = otpCode,
+                    onValueChange = {
+                        otpCode = it.filter { ch -> ch.isDigit() }.take(6)
+                        statusMessage = null
+                    },
+                    label = { Text("6-Digit OTP Code") },
+                    placeholder = { Text("123456") },
+                    leadingIcon = { Icon(Icons.Filled.Pin, contentDescription = null) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    colors = lightFieldColors,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("phone_otp_code_input")
+                )
+                if (expirySeconds > 0) {
+                    val mins = expirySeconds / 60
+                    val secs = expirySeconds % 60
+                    Text(
+                        text = "Code expires in %d:%02d".format(mins, secs),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF475569)
+                    )
+                }
+            }
+
+            if (statusMessage != null) {
+                Text(
+                    text = statusMessage ?: "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isError) WeRose else WeEmerald,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+    }
 
     if (showDialPicker) {
         CountryPickerDialog(

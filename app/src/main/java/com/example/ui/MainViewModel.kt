@@ -1098,9 +1098,39 @@ class MainViewModel(
         gameName: String,
         mode: String,
         note: String,
-        stakeCoins: Long
-    ) = launchMutation(ACTION_CREATE_CHALLENGE, "$mode created for $gameName!") { repo ->
-        repo.createGameChallenge(gameName, mode, note, stakeCoins)
+        stakeCoins: Long,
+        opponentId: String? = null
+    ) = launchMutation(
+        ACTION_CREATE_CHALLENGE,
+        if (opponentId != null) "Challenge sent" else "$mode created for $gameName!"
+    ) { repo ->
+        repo.createGameChallenge(gameName, mode, note, stakeCoins, opponentId)
+    }
+
+    fun sendTeamInvite(
+        targetUserId: String,
+        gameName: String,
+        onResult: (Boolean) -> Unit = {}
+    ) {
+        val key = "invite_team_${targetUserId}_$gameName"
+        if (key in _loadingActions.value) return
+        viewModelScope.launch {
+            beginAction(key)
+            try {
+                repository.sendTeamInvite(targetUserId, gameName).fold(
+                    onSuccess = {
+                        _statusBanner.value = "Invite sent!"
+                        onResult(true)
+                    },
+                    onFailure = { e ->
+                        _statusBanner.value = e.localizedMessage ?: "Failed to send invite"
+                        onResult(false)
+                    }
+                )
+            } finally {
+                endAction(key)
+            }
+        }
     }
 
     fun acceptChallenge(challengeId: String) =
