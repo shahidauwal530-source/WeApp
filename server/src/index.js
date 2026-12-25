@@ -10,6 +10,7 @@ const { connectDatabase, requireDatabase } = require('./config/db');
 const { sanitizeInputs } = require('./middleware/sanitize');
 const { attachSocketServer } = require('./realtime/socketServer');
 const { logSecurityEvent } = require('./utils/securityAudit');
+const { seedInitialContent } = require('./utils/seedContent');
 
 const healthRoutes = require('./routes/health');
 const authRoutes = require('./routes/auth');
@@ -158,9 +159,16 @@ app.use(async (err, req, res, _next) => {
 });
 
 async function start() {
-  await connectDatabase().catch((err) => {
+  const connected = await connectDatabase().catch((err) => {
     console.error('[DB] Initial MongoDB connection failed:', err?.message || err);
+    return false;
   });
+
+  if (connected && process.env.SEED_SAMPLE_CONTENT !== 'false') {
+    await seedInitialContent().catch((err) => {
+      console.warn('[SEED] Startup seed skipped:', err?.message || err);
+    });
+  }
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`[WeApp API v2] Listening on port ${PORT} (MongoDB + Cloudinary + Socket.IO)`);

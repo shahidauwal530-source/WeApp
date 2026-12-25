@@ -684,3 +684,105 @@ test('FCM multi-device tokens, logout cleanup, active-chat suppression, channels
   assert.equal(chatData.channelId, 'weapp_messages');
   assert.equal(chatData.muted, 'false');
 });
+
+test('seedContent provides 15 posts and 15 reels (30 total), passes moderation, uses safe creators, and is idempotent', async () => {
+  const moderation = require(path.join(serverRoot, 'src/utils/moderation.js'));
+  const validMusicIds = new Set(['', 'afrobeat_pulse', 'arewa_groove', 'trap_hiphop', 'lofi_chill', 'dance_pop']);
+  const validFilters = new Set(['normal', 'beauty', 'bw', 'vintage', 'funny']);
+  const validThemes = new Set(['purple_blue', 'neon_cyan', 'sunset_fire', 'emerald_pulse']);
+
+  const stores = {
+    users: new Map(),
+    posts: new Map(),
+    reels: new Map()
+  };
+
+  const makeModel = (store, keyFn) => ({
+    async updateOne(filter, update, opts) {
+      assert.equal(opts?.upsert, true);
+      assert.ok(update.$setOnInsert || update.$inc);
+      const key = keyFn(filter);
+      if (update.$setOnInsert) {
+        if (!store.has(key)) {
+          store.set(key, { ...update.$setOnInsert });
+          return { upsertedCount: 1, modifiedCount: 0 };
+        }
+        return { upsertedCount: 0, modifiedCount: 0 };
+      }
+      if (update.$inc && store.has(key)) {
+        const doc = store.get(key);
+        for (const [f, d] of Object.entries(update.$inc)) {
+          doc[f] = (doc[f] || 0) + d;
+        }
+      }
+      return { upsertedCount: 0, modifiedCount: 1 };
+    }
+  });
+
+  const originalLoad = Module._load;
+  Module._load = function mockedSeedLoad(request, parent, isMain) {
+    if (request === '../models') {
+      return {
+        User: makeModel(stores.users, (f) => f.userId),
+        Post: makeModel(stores.posts, (f) => `${f.authorId}::${f.clientPostId}`),
+        VideoReel: makeModel(stores.reels, (f) => `${f.authorId}::${f.clientReelId}`)
+      };
+    }
+    return originalLoad.call(this, request, parent, isMain);
+  };
+
+  let seedMod;
+  try {
+    const seedPath = path.join(serverRoot, 'src/utils/seedContent.js');
+    delete require.cache[seedPath];
+    seedMod = require(seedPath);
+  } finally {
+    Module._load = originalLoad;
+  }
+
+  assert.equal(seedMod.SEED_POSTS.length, 15);
+  assert.equal(seedMod.SEED_REELS.length, 15);
+  assert.equal(seedMod.SEED_POSTS.length + seedMod.SEED_REELS.length, 30);
+
+  const creatorIds = new Set(seedMod.SEED_CREATORS.map((c) => c.userId));
+  for (const c of seedMod.SEED_CREATORS) {
+    assert.equal(Object.hasOwn(c, 'email'), false, `Creator ${c.userId} must not have email`);
+    assert.equal(Object.hasOwn(c, 'phone'), false, `Creator ${c.userId} must not have phone`);
+    assert.equal(Object.hasOwn(c, 'passwordHash'), false, `Creator ${c.userId} must not have passwordHash`);
+  }
+
+  const seenPostIds = new Set();
+  for (const p of seedMod.SEED_POSTS) {
+    assert.equal(creatorIds.has(p.authorId), true);
+    assert.equal(seenPostIds.has(p.clientPostId), false, `Duplicate post id ${p.clientPostId}`);
+    seenPostIds.add(p.clientPostId);
+    assert.equal(moderation.detectBadLanguage(p.content).flagged, false, `Flagged post: ${p.clientPostId}`);
+  }
+
+  const seenReelIds = new Set();
+  for (const r of seedMod.SEED_REELS) {
+    assert.equal(creatorIds.has(r.authorId), true);
+    assert.equal(seenReelIds.has(r.clientReelId), false, `Duplicate reel id ${r.clientReelId}`);
+    seenReelIds.add(r.clientReelId);
+    assert.equal(validMusicIds.has(r.musicId), true, `Invalid musicId ${r.musicId}`);
+    assert.equal(validFilters.has(r.filterType), true, `Invalid filterType ${r.filterType}`);
+    assert.equal(validThemes.has(r.accentTheme), true, `Invalid accentTheme ${r.accentTheme}`);
+    assert.equal(moderation.detectBadLanguage(`${r.title} ${r.caption}`).flagged, false, `Flagged reel: ${r.clientReelId}`);
+  }
+
+  const silentLogger = { log() {} };
+  const firstRun = await seedMod.seedInitialContent({ logger: silentLogger });
+  assert.equal(firstRun.insertedPosts, 15);
+  assert.equal(firstRun.insertedReels, 15);
+  assert.equal(stores.posts.size, 15);
+  assert.equal(stores.reels.size, 15);
+
+  const secondRun = await seedMod.seedInitialContent({ logger: silentLogger });
+  assert.equal(secondRun.insertedPosts, 0);
+  assert.equal(secondRun.insertedReels, 0);
+  assert.equal(stores.posts.size, 15);
+  assert.equal(stores.reels.size, 15);
+
+  const indexSrc = fs.readFileSync(path.join(serverRoot, 'src/index.js'), 'utf8');
+  assert.match(indexSrc, /seedInitialContent\(\)/);
+});
