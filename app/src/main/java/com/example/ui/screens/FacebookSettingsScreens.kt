@@ -336,16 +336,26 @@ fun PrivacySettingsScreen(
         privacyBirthday: String,
         searchableByEmail: Boolean,
         searchableByPhone: Boolean,
-        searchableByUsername: Boolean
+        searchableByUsername: Boolean,
+        privacyReels: String,
+        privacyStatus: String,
+        privacyLastSeen: String,
+        privacyLeaderboard: String,
+        privacyProfileInfo: String
     ) -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
 
     var pPosts by remember(currentUser.userId) { mutableStateOf(currentUser.privacyPosts) }
+    var pReels by remember(currentUser.userId) { mutableStateOf(currentUser.privacyReels) }
+    var pStatus by remember(currentUser.userId) { mutableStateOf(currentUser.privacyStatus) }
     var pFollow by remember(currentUser.userId) { mutableStateOf(currentUser.privacyFollow) }
     var pMessage by remember(currentUser.userId) { mutableStateOf(currentUser.privacyMessage) }
     var pFriends by remember(currentUser.userId) { mutableStateOf(currentUser.privacyFriends) }
+    var pLastSeen by remember(currentUser.userId) { mutableStateOf(currentUser.privacyLastSeen) }
+    var pLeaderboard by remember(currentUser.userId) { mutableStateOf(currentUser.privacyLeaderboard) }
+    var pProfileInfo by remember(currentUser.userId) { mutableStateOf(currentUser.privacyProfileInfo) }
     var pTag by remember(currentUser.userId) { mutableStateOf(currentUser.privacyTag) }
     var pContact by remember(currentUser.userId) { mutableStateOf(currentUser.privacyContact) }
     var pBirthday by remember(currentUser.userId) { mutableStateOf(currentUser.privacyBirthday) }
@@ -369,9 +379,14 @@ fun PrivacySettingsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             PrivacyChoiceCard("Who can see my posts?", listOf("Everyone", "Friends", "Friends of Friends", "Only Me"), pPosts) { pPosts = it }
+            PrivacyChoiceCard("Who can see my reels?", listOf("Everyone", "Friends", "Friends of Friends"), pReels) { pReels = it }
+            PrivacyChoiceCard("Who can see my status?", listOf("Everyone", "Friends", "Friends of Friends"), pStatus) { pStatus = it }
             PrivacyChoiceCard("Who can send friend request / follow me?", listOf("Everyone", "Friends of Friends"), pFollow) { pFollow = it }
             PrivacyChoiceCard("Who can message me?", listOf("Everyone", "Friends", "No One"), pMessage) { pMessage = it }
             PrivacyChoiceCard("Who can see my friends list?", listOf("Everyone", "Friends", "Only Me"), pFriends) { pFriends = it }
+            PrivacyChoiceCard("Who can see last seen / online?", listOf("Everyone", "Friends", "Nobody"), pLastSeen) { pLastSeen = it }
+            PrivacyChoiceCard("Who can see me on leaderboard / challenge me?", listOf("Everyone", "Friends", "Nobody"), pLeaderboard) { pLeaderboard = it }
+            PrivacyChoiceCard("Who can see profile bio / city?", listOf("Everyone", "Friends"), pProfileInfo) { pProfileInfo = it }
             PrivacyChoiceCard("Who can tag me in posts?", listOf("Everyone", "Friends", "No One"), pTag) { pTag = it }
             PrivacyChoiceCard("Who can see my phone number / email?", listOf("Only Me", "Friends"), pContact) { pContact = it }
             PrivacyChoiceCard("Who can see my birthday?", listOf("Everyone", "Friends", "Only Me"), pBirthday) { pBirthday = it }
@@ -397,7 +412,11 @@ fun PrivacySettingsScreen(
                 modifier = Modifier.fillMaxWidth(),
                 testTag = "save_privacy_button",
                 onClick = {
-                    onSavePrivacy(pPosts, pFollow, pMessage, pFriends, pTag, pContact, pBirthday, sEmail, sPhone, sUsername)
+                    onSavePrivacy(
+                        pPosts, pFollow, pMessage, pFriends, pTag, pContact, pBirthday,
+                        sEmail, sPhone, sUsername,
+                        pReels, pStatus, pLastSeen, pLeaderboard, pProfileInfo
+                    )
                 }
             )
             Spacer(Modifier.height(16.dp))
@@ -1238,6 +1257,7 @@ private fun SettingsToggleRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PrivacyChoiceCard(
     title: String,
@@ -1252,12 +1272,15 @@ private fun PrivacyChoiceCard(
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(options) { opt ->
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                options.forEach { opt ->
                     FilterChip(
                         selected = selected == opt,
                         onClick = { onSelect(opt) },
-                        label = { Text(opt) }
+                        label = { Text(opt, maxLines = 1, softWrap = false) }
                     )
                 }
             }

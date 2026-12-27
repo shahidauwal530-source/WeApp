@@ -8,14 +8,25 @@ const {
 const { requireAuth } = require('../middleware/auth');
 const { cleanString, rejectSuspiciousPayload } = require('../middleware/sanitize');
 const { getBlockedAndMutedUserIdsFor } = require('../utils/blocks');
+const { canView, getFriendIdsFor, getFriendsOfFriendsIdsFor } = require('../utils/privacy');
+const { destroyCloudinaryMedia } = require('../config/cloudinary');
 const { detectBadLanguage } = require('../utils/moderation');
 const { emitBroadcast } = require('../realtime/socketServer');
+const { normalizePostPrivacy } = require('../utils/privacy');
+const { handleForYouReels, handleReelInteraction } = require('./videos');
 
 const router = express.Router();
 
+router.get('/for-you', requireAuth, handleForYouReels);
+router.post('/:id/interaction', requireAuth, handleReelInteraction);
+
 router.get('/saved', requireAuth, async (req, res, next) => {
   try {
-    const blockedOrMuted = await getBlockedAndMutedUserIdsFor(req.userId);
+    const [blockedOrMuted, friendIds] = await Promise.all([
+      getBlockedAndMutedUserIdsFor(req.userId),
+      getFriendIdsFor(req.userId)
+    ]);
+    const fofIds = await getFriendsOfFriendsIdsFor(req.userId, friendIds);
     const docs = await VideoReel.find({
       savedBy: req.userId,
       isDeleted: { $ne: true },
@@ -25,7 +36,20 @@ router.get('/saved', requireAuth, async (req, res, next) => {
       .sort({ createdAt: -1 })
       .limit(100)
       .lean();
-    const videos = docs.filter((v) => !blockedOrMuted.has(v.authorId)).map((v) => serializeEntity(v));
+    const videos = [];
+    for (const v of docs) {
+      if (blockedOrMuted.has(v.authorId)) continue;
+      if (v.authorId !== req.userId) {
+        const allowed = await canView(req.userId, v.authorId, 'reels', {
+          friendIds,
+          fofIds,
+          skipBlockCheck: true,
+          itemPrivacy: v.privacy || 'Public'
+        });
+        if (!allowed) continue;
+      }
+      videos.push(serializeEntity(v));
+    }
     return res.json({ videos });
   } catch (err) {
     return next(err);
@@ -69,6 +93,9 @@ router.patch('/:id', requireAuth, async (req, res, next) => {
     }
     reel.isEdited = true;
     reel.editedAt = new Date();
+    if (req.body.privacy || req.body.postPrivacy) {
+      reel.privacy = normalizePostPrivacy(req.body.privacy || req.body.postPrivacy);
+    }
     if (modCheck.flagged) {
       reel.visibility = 'hidden';
       reel.moderationStatus = 'hidden_moderation';
@@ -96,6 +123,13 @@ router.delete('/:id', requireAuth, async (req, res, next) => {
     reel.visibility = 'deleted';
     await reel.save();
 
+    if (reel.videoUrl) {
+      destroyCloudinaryMedia(reel.videoUrl, 'video').catch(() => {});
+    }
+    if (reel.thumbnailUrl && reel.thumbnailUrl !== reel.videoUrl) {
+      destroyCloudinaryMedia(reel.thumbnailUrl, 'image').catch(() => {});
+    }
+
     emitBroadcast('reel:deleted', { reelId });
 
     return res.json({ ok: true, reelId });
@@ -109,6 +143,12 @@ router.post('/:id/save', requireAuth, async (req, res, next) => {
     const reelId = cleanString(req.params.id, 64);
     const reel = await VideoReel.findById(reelId);
     if (!reel || reel.isDeleted) return res.status(404).json({ error: 'Reel not found.' });
+    if (reel.authorId !== req.userId) {
+      const allowed = await canView(req.userId, reel.authorId, 'reels', { itemPrivacy: reel.privacy || 'Public' });
+      if (!allowed) {
+        return res.status(403).json({ error: 'You cannot save this reel due to privacy or block settings.' });
+      }
+    }
 
     const currentlySaved = Array.isArray(reel.savedBy) && reel.savedBy.includes(req.userId);
     const shouldSave = typeof req.body?.saved === 'boolean' ? req.body.saved : !currentlySaved;
@@ -212,6 +252,15 @@ router.get('/:id/download', requireAuth, async (req, res, next) => {
     const blockedOrMuted = await getBlockedAndMutedUserIdsFor(req.userId);
     if (blockedOrMuted.has(reel.authorId)) {
       return res.status(403).json({ error: 'You cannot download this reel.' });
+    }
+    if (reel.authorId !== req.userId) {
+      const allowed = await canView(req.userId, reel.authorId, 'reels', {
+        skipBlockCheck: true,
+        itemPrivacy: reel.privacy || 'Public'
+      });
+      if (!allowed) {
+        return res.status(403).json({ error: 'You cannot download this reel.' });
+      }
     }
     if (reel.allowDownload === false) {
       return res.status(403).json({ error: 'Downloads are disabled for this reel.' });

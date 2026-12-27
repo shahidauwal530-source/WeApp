@@ -307,6 +307,18 @@ interface WeAppApiService {
         @Body body: ReportItemRequest
     ): OkResponse
 
+    @GET("api/reels/for-you")
+    suspend fun getReelsForYou(
+        @Query("limit") limit: Int = 10,
+        @Query("excludeIds") excludeIds: String? = null
+    ): VideosResponse
+
+    @POST("api/reels/{id}/interaction")
+    suspend fun recordReelInteraction(
+        @Path("id") reelId: String,
+        @Body body: ReelInteractionRequest
+    ): ReelInteractionResponse
+
     @GET("api/reels/saved")
     suspend fun getSavedReels(): VideosResponse
 
@@ -371,6 +383,27 @@ interface WeAppApiService {
 
     @POST("api/games/invite")
     suspend fun sendTeamInvite(@Body body: TeamInviteRequest): OkResponse
+
+    @GET("api/games/leaderboard")
+    suspend fun getLeaderboard(
+        @Query("scope") scope: String = "friends",
+        @Query("period") period: String = "week",
+        @Query("game") game: String = "ALL"
+    ): LeaderboardResponse
+
+    @GET("api/games/matchmaking")
+    suspend fun findMatchmakingOpponents(
+        @Query("gameName") gameName: String = "ALL",
+        @Query("waitSeconds") waitSeconds: Int = 0
+    ): MatchmakingResponse
+
+    @GET("api/games/find-team")
+    suspend fun findTeamCandidates(
+        @Query("gameName") gameName: String = "ALL"
+    ): FindTeamResponse
+
+    @GET("api/games/live-matches")
+    suspend fun getLiveMatches(): LiveMatchesResponse
 
     // --- Chats ---
 
@@ -603,6 +636,12 @@ interface WeAppApiService {
     suspend fun removePushToken(@Body body: RegisterPushTokenRequest): OkResponse
 
     // --- Media Upload ---
+
+    @POST("api/upload/signature")
+    suspend fun requestUploadSignature(@Body body: UploadSignatureRequest): UploadSignatureResponse
+
+    @POST("api/upload/complete")
+    suspend fun completeSignedUpload(@Body body: UploadCompleteRequest): UploadCompleteResponse
 
     @POST("api/upload")
     suspend fun uploadMedia(@Body body: UploadMediaRequest): UploadMediaResponse

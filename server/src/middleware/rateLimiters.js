@@ -54,9 +54,17 @@ const withdrawRateLimiter = createUserRateLimiter({
   message: 'Too many withdrawal attempts. Please wait 15 minutes and try again.'
 });
 
+const uploadSignatureRateLimiter = createUserRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  action: 'RATE_LIMIT_UPLOAD_SIGNATURE_EXCEEDED',
+  message: 'Upload limit reached (max 30 uploads per 15 minutes). Please slow down.'
+});
+
 module.exports = {
   postRateLimiter,
   commentRateLimiter,
   chatMessageRateLimiter,
-  withdrawRateLimiter
+  withdrawRateLimiter,
+  uploadSignatureRateLimiter
 };

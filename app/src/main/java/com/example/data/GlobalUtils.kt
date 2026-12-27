@@ -5,7 +5,9 @@ import android.net.Uri
 import android.util.Base64
 import com.example.BuildConfig
 import com.example.data.remote.ApiClient
+import com.example.data.remote.UploadCompleteRequest
 import com.example.data.remote.UploadMediaRequest
+import com.example.data.remote.UploadSignatureRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -863,12 +865,210 @@ object CloudinaryUploader {
         }
     }
 
+    private suspend fun uploadSignedBytes(
+        uploadType: String,
+        resourceType: String,
+        fileName: String,
+        mimeType: String,
+        bytes: ByteArray,
+        durationSec: Int = 0
+    ): Result<String> {
+        return try {
+            val sig = ApiClient.service().requestUploadSignature(
+                UploadSignatureRequest(
+                    type = uploadType,
+                    resourceType = resourceType,
+                    sizeBytes = bytes.size.toLong(),
+                    durationSec = durationSec
+                )
+            )
+            if (sig.signature.isBlank() || sig.cloud_name.isBlank() || sig.api_key.isBlank() || sig.public_id.isBlank()) {
+                return Result.failure(IllegalStateException("Signed upload configuration incomplete."))
+            }
+            val targetResource = sig.resource_type.ifBlank { resourceType }
+            val requestBody = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("api_key", sig.api_key)
+                .addFormDataPart("timestamp", sig.timestamp.toString())
+                .addFormDataPart("signature", sig.signature)
+                .addFormDataPart("folder", sig.folder)
+                .addFormDataPart("public_id", sig.public_id)
+                .addFormDataPart(
+                    "file",
+                    fileName,
+                    RequestBody.create(mimeType.toMediaTypeOrNull(), bytes)
+                )
+                .build()
+
+            val client = OkHttpClient.Builder()
+                .connectTimeout(25, TimeUnit.SECONDS)
+                .writeTimeout(60, TimeUnit.SECONDS)
+                .readTimeout(45, TimeUnit.SECONDS)
+                .build()
+
+            val req = Request.Builder()
+                .url("https://api.cloudinary.com/v1_1/${sig.cloud_name}/$targetResource/upload")
+                .post(requestBody)
+                .build()
+
+            client.newCall(req).execute().use { resp ->
+                val rawBody = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return Result.failure(IllegalStateException("Upload error (${resp.code}). Please try again."))
+                }
+                val json = JSONObject(rawBody)
+                val secureUrl = json.optString("secure_url", "")
+                val fullPublicId = json.optString("public_id", "${sig.folder}/${sig.public_id}")
+                if (!secureUrl.startsWith("https://")) {
+                    return Result.failure(IllegalStateException("Upload service did not return a valid media URL."))
+                }
+                runCatching {
+                    ApiClient.service().completeSignedUpload(
+                        UploadCompleteRequest(
+                            public_id = fullPublicId,
+                            file_url = secureUrl,
+                            mimeType = mimeType,
+                            sizeBytes = bytes.size.toLong(),
+                            durationSec = durationSec
+                        )
+                    )
+                }
+                Result.success(secureUrl)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun uploadSignedStreamingVideo(
+        context: Context,
+        videoUri: Uri,
+        totalBytes: Long,
+        uploadType: String = "reel",
+        durationSec: Int = 0,
+        onProgress: (Float) -> Unit = {}
+    ): Result<String> {
+        return try {
+            val sig = ApiClient.service().requestUploadSignature(
+                UploadSignatureRequest(
+                    type = uploadType,
+                    resourceType = "video",
+                    sizeBytes = totalBytes.coerceAtLeast(0L),
+                    durationSec = durationSec
+                )
+            )
+            if (sig.signature.isBlank() || sig.cloud_name.isBlank() || sig.api_key.isBlank() || sig.public_id.isBlank()) {
+                return Result.failure(IllegalStateException("Signed upload configuration incomplete."))
+            }
+            val randomVideoName = "weapp_reel_${java.util.UUID.randomUUID()}.mp4"
+            val streamingBody = object : RequestBody() {
+                override fun contentType() = "video/mp4".toMediaTypeOrNull()
+                override fun contentLength(): Long = totalBytes
+                override fun writeTo(sink: BufferedSink) {
+                    val input = if (videoUri.scheme == "file") {
+                        File(videoUri.path ?: "").inputStream()
+                    } else {
+                        context.contentResolver.openInputStream(videoUri)
+                            ?: throw IllegalStateException("Unable to read selected video")
+                    }
+                    input.use { stream ->
+                        val buffer = ByteArray(32 * 1024)
+                        var uploaded = 0L
+                        while (true) {
+                            val read = stream.read(buffer)
+                            if (read <= 0) break
+                            sink.write(buffer, 0, read)
+                            uploaded += read
+                            if (totalBytes > 0L) {
+                                onProgress((uploaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 0.99f))
+                            }
+                        }
+                    }
+                }
+            }
+            val requestBody = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("api_key", sig.api_key)
+                .addFormDataPart("timestamp", sig.timestamp.toString())
+                .addFormDataPart("signature", sig.signature)
+                .addFormDataPart("folder", sig.folder)
+                .addFormDataPart("public_id", sig.public_id)
+                .addFormDataPart("file", randomVideoName, streamingBody)
+                .build()
+
+            val client = OkHttpClient.Builder()
+                .connectTimeout(30, TimeUnit.SECONDS)
+                .writeTimeout(180, TimeUnit.SECONDS)
+                .readTimeout(90, TimeUnit.SECONDS)
+                .build()
+
+            val req = Request.Builder()
+                .url("https://api.cloudinary.com/v1_1/${sig.cloud_name}/video/upload")
+                .post(requestBody)
+                .build()
+
+            client.newCall(req).execute().use { resp ->
+                val rawBody = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return Result.failure(IllegalStateException("Video upload error (${resp.code}). Please try again."))
+                }
+                val json = JSONObject(rawBody)
+                val secureUrl = json.optString("secure_url", "")
+                val fullPublicId = json.optString("public_id", "${sig.folder}/${sig.public_id}")
+                if (!secureUrl.startsWith("https://")) {
+                    return Result.failure(IllegalStateException("Upload service did not return a valid video URL."))
+                }
+                runCatching {
+                    ApiClient.service().completeSignedUpload(
+                        UploadCompleteRequest(
+                            public_id = fullPublicId,
+                            file_url = secureUrl,
+                            mimeType = "video/mp4",
+                            sizeBytes = totalBytes.coerceAtLeast(0L),
+                            durationSec = durationSec
+                        )
+                    )
+                }
+                onProgress(1f)
+                Result.success(secureUrl)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     suspend fun uploadImageWithBackendFallback(
         context: Context,
         imageUri: Uri,
         cloudName: String,
-        uploadPreset: String
+        uploadPreset: String,
+        uploadType: String = "post"
     ): Result<String> = withContext(Dispatchers.IO) {
+        val compressedForSigned = compressImageToWebpMax200Kb(
+            context = context,
+            uri = imageUri,
+            maxWidthPx = EfficiencyPolicy.MAX_UPLOAD_IMAGE_WIDTH_PX,
+            maxBytes = EfficiencyPolicy.MAX_UPLOAD_IMAGE_BYTES
+        )
+        if (compressedForSigned != null && compressedForSigned.isNotEmpty() && compressedForSigned.size <= MAX_UPLOAD_IMAGE_BYTES) {
+            val signedRes = uploadSignedBytes(
+                uploadType = uploadType,
+                resourceType = "image",
+                fileName = "weapp_${java.util.UUID.randomUUID()}.webp",
+                mimeType = "image/webp",
+                bytes = compressedForSigned
+            )
+            if (signedRes.isSuccess) {
+                return@withContext Result.success(
+                    CloudinaryUrlOptimizer.optimizeImageUrl(signedRes.getOrThrow(), ImageQualityMode.HIGH)
+                )
+            }
+        }
+
         if (cloudName.isNotBlank() && uploadPreset.isNotBlank()) {
             val cloudResult = uploadImage(context, imageUri, cloudName, uploadPreset)
             if (cloudResult.isSuccess) return@withContext cloudResult
@@ -910,16 +1110,25 @@ object CloudinaryUploader {
         videoUri: Uri,
         cloudName: String,
         uploadPreset: String,
-        onProgress: (Float) -> Unit = {}
+        onProgress: (Float) -> Unit = {},
+        uploadType: String = "reel"
     ): Result<String> = withContext(Dispatchers.IO) {
-        val cloudRes = uploadVideo(context, videoUri, cloudName, uploadPreset, onProgress)
-        if (cloudRes.isSuccess) return@withContext cloudRes
-
         val fileSize: Long = if (videoUri.scheme == "file") {
             File(videoUri.path ?: "").length()
         } else {
             context.contentResolver.openAssetFileDescriptor(videoUri, "r")?.use { it.length } ?: -1L
         }
+        val signedRes = uploadSignedStreamingVideo(
+            context = context,
+            videoUri = videoUri,
+            totalBytes = fileSize,
+            uploadType = uploadType,
+            onProgress = onProgress
+        )
+        if (signedRes.isSuccess) return@withContext signedRes
+
+        val cloudRes = uploadVideo(context, videoUri, cloudName, uploadPreset, onProgress)
+        if (cloudRes.isSuccess) return@withContext cloudRes
         // Only attempt JSON base64 upload for clips under 3.8MB (within Express 6MB JSON limit)
         if (fileSize in 1L..3_800_000L) {
             val rawBytes = runCatching {
@@ -991,7 +1200,19 @@ object CloudinaryUploader {
             resolvedName.endsWith(".aac", true) || resolvedName.endsWith(".ogg", true)
         ) resolvedName else "weapp_${java.util.UUID.randomUUID()}.m4a"
 
-        // Try unsigned Cloudinary video/upload endpoint first (Cloudinary stores audio under video resource_type)
+        // Try server-signed Cloudinary upload first
+        val signedAudio = uploadSignedBytes(
+            uploadType = "voice",
+            resourceType = "video",
+            fileName = safeFileName,
+            mimeType = inferredMime,
+            bytes = rawBytes
+        )
+        if (signedAudio.isSuccess) {
+            return@withContext signedAudio
+        }
+
+        // Fallback to unsigned Cloudinary video/upload endpoint if signed endpoint not deployed yet
         val cloudUrl = runCatching {
             val requestBody = MultipartBody.Builder()
                 .setType(MultipartBody.FORM)
@@ -1084,6 +1305,17 @@ object CloudinaryUploader {
 
         val ext = if (finalMime == "application/pdf") "pdf" else "txt"
         val uploadName = "weapp_${java.util.UUID.randomUUID()}.$ext"
+
+        val signedDoc = uploadSignedBytes(
+            uploadType = "document",
+            resourceType = "raw",
+            fileName = uploadName,
+            mimeType = finalMime,
+            bytes = rawBytes
+        )
+        if (signedDoc.isSuccess) {
+            return@withContext Result.success(Triple(signedDoc.getOrThrow(), resolvedName, finalMime))
+        }
 
         if (cleanCloud.isNotBlank() && cleanPreset.isNotBlank()) {
             val cloudUrl = runCatching {

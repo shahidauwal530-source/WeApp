@@ -19,6 +19,8 @@ const GameChallengeSchema = new Schema(
     opponentIp: { type: String, default: '' },
     opponentDeviceKey: { type: String, default: '' },
     winnerId: { type: String, default: null },
+    creatorConfirmedWinnerId: { type: String, default: '' },
+    opponentConfirmedWinnerId: { type: String, default: '' },
     completionIdempotencyKey: { type: String, default: '' },
     visibility: { type: String, default: 'public', index: true }
   },

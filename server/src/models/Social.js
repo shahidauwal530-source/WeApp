@@ -25,6 +25,7 @@ const StatusSchema = new Schema(
     clientStatusId: { type: String, default: undefined },
     text: { type: String, default: '', maxlength: 500 },
     backgroundColor: { type: String, default: '#7C3AED' },
+    privacy: { type: String, enum: ['Public', 'Friends Only', 'Friends of Friends', 'Only Me'], default: 'Public', index: true },
     viewers: { type: [Schema.Types.Mixed], default: [] },
     viewsCount: { type: Number, default: 0, min: 0 },
     expiresAt: {
@@ -106,6 +107,7 @@ const VideoReelSchema = new Schema(
     sourceVideoUrl: { type: String, default: '' },
     sourceAuthorName: { type: String, default: '' },
     accentTheme: { type: String, default: 'purple_blue' },
+    privacy: { type: String, enum: ['Public', 'Friends Only', 'Friends of Friends', 'Only Me'], default: 'Public', index: true },
     visibility: { type: String, default: 'public', index: true },
     moderationStatus: { type: String, enum: ['active', 'hidden_moderation', 'hidden_reports'], default: 'active', index: true },
     moderationReason: { type: String, default: '' },

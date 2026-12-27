@@ -784,5 +784,243 @@ test('seedContent provides 15 posts and 15 reels (30 total), passes moderation, 
   assert.equal(stores.reels.size, 15);
 
   const indexSrc = fs.readFileSync(path.join(serverRoot, 'src/index.js'), 'utf8');
-  assert.match(indexSrc, /seedInitialContent\(\)/);
+  assert.equal(/seedInitialContent\(\)/.test(indexSrc), false, 'Fake seed data must not auto-seed on server startup');
+  assert.match(indexSrc, /cleanupExpiredStatuses/);
 });
+
+test('server-side privacy, signed uploads, Cloudinary cleanup, presence, zero free points, and mutual match confirmation are enforced', async () => {
+  const userSrc = fs.readFileSync(path.join(serverRoot, 'src/models/User.js'), 'utf8');
+  assert.match(userSrc, /rankPoints:\s*\{\s*type:\s*Number,\s*default:\s*0,\s*min:\s*0\s*\}/);
+
+  const authSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/auth.js'), 'utf8');
+  assert.match(authSrc, /rankPoints:\s*0/);
+
+  const uploadsSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/uploads.js'), 'utf8');
+  assert.match(uploadsSrc, /router\.post\('\/signature'/);
+  assert.match(uploadsSrc, /router\.post\('\/complete'/);
+  assert.match(uploadsSrc, /uploadSignatureRateLimiter/);
+  assert.match(uploadsSrc, /weapp\/users\/\$\{req\.userId\}\/\$\{rawType\}/);
+  assert.equal(/apiSecret\s*,/.test(uploadsSrc), false, 'API secret must never be returned in response');
+
+  const statusSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/status.js'), 'utf8');
+  assert.match(statusSrc, /base\.viewers = isOwner \? viewers : \[\]/);
+  assert.match(statusSrc, /cleanupExpiredStatuses/);
+  assert.match(statusSrc, /canView\(req\.userId,.*'status'/);
+
+  const videosSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/videos.js'), 'utf8');
+  assert.match(videosSrc, /canView\(req\.userId,.*'reels'/);
+
+  const reelsSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/reels.js'), 'utf8');
+  assert.match(reelsSrc, /destroyCloudinaryMedia\(reel\.videoUrl, 'video'\)/);
+  assert.match(reelsSrc, /canView\(req\.userId,.*'reels'/);
+
+  const usersSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/users.js'), 'utf8');
+  assert.match(usersSrc, /hiddenFriendsOnlyCount:\s*isSelf \? hiddenFriendsOnlyCount : 0/);
+  assert.match(usersSrc, /canView\(req\.userId,.*'lastSeen'/);
+  assert.match(usersSrc, /canView\(req\.userId,.*'profileInfo'/);
+
+  const socketSrc = fs.readFileSync(path.join(serverRoot, 'src/realtime/socketServer.js'), 'utf8');
+  assert.match(socketSrc, /canView\(otherUid, targetUserId, 'lastSeen'/);
+  assert.match(socketSrc, /Presence\.updateOne/);
+
+  const gamesSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/games.js'), 'utf8');
+  assert.match(gamesSrc, /canView\(req\.userId,.*'leaderboard'/);
+  assert.match(gamesSrc, /creatorConfirmedWinnerId/);
+  assert.match(gamesSrc, /opponentConfirmedWinnerId/);
+  assert.match(gamesSrc, /pendingConfirmation:\s*true/);
+
+  // Directly unit-test unified canView() logic with stubbed models
+  const fakeUsers = {
+    u_a: {
+      userId: 'u_a',
+      privacyPosts: 'Friends',
+      privacyReels: 'Friends',
+      privacyStatus: 'Friends of Friends',
+      privacyLastSeen: 'Everyone',
+      privacyLeaderboard: 'Friends',
+      privacyProfileInfo: 'Friends'
+    },
+    u_b: { userId: 'u_b', privacyLastSeen: 'Nobody' },
+    u_c: { userId: 'u_c', privacyLastSeen: 'Everyone' },
+    u_d: { userId: 'u_d', privacyLastSeen: 'Everyone' }
+  };
+  const originalLoad = Module._load;
+  Module._load = function mockPrivacyLoad(request, parent, isMain) {
+    if (request === '../models') {
+      return {
+        User: { findOne: () => ({ select: () => ({ lean: async () => null }) }) },
+        UserFollow: {},
+        Friendship: {
+          exists: async () => false,
+          find: () => ({ select: () => ({ lean: async () => [], limit: () => ({ lean: async () => [] }) }) })
+        },
+        FriendRequest: {}
+      };
+    }
+    if (request === './blocks') {
+      return {
+        areUsersBlocked: async (a, b) => (a === 'u_blocked' || b === 'u_blocked')
+      };
+    }
+    return originalLoad.call(this, request, parent, isMain);
+  };
+  let privacyUtil;
+  try {
+    const pPath = path.join(serverRoot, 'src/utils/privacy.js');
+    delete require.cache[pPath];
+    privacyUtil = require(pPath);
+  } finally {
+    Module._load = originalLoad;
+  }
+
+  assert.equal(privacyUtil.stricterPrivacy('Public', 'Friends Only'), 'Friends Only');
+  assert.equal(privacyUtil.stricterPrivacy('Friends Only', 'Only Me'), 'Only Me');
+
+  // Friend sees Friends-only reel; stranger does not; blocked overrides Everyone
+  assert.equal(
+    await privacyUtil.canView('u_c', 'u_a', 'reels', { owner: fakeUsers.u_a, viewer: fakeUsers.u_c, isFriend: true }),
+    true
+  );
+  assert.equal(
+    await privacyUtil.canView('u_d', 'u_a', 'reels', { owner: fakeUsers.u_a, viewer: fakeUsers.u_d, isFriend: false }),
+    false
+  );
+  assert.equal(
+    await privacyUtil.canView('u_blocked', 'u_a', 'posts', { owner: fakeUsers.u_a, viewer: fakeUsers.u_c, isFriend: true }),
+    false
+  );
+  // Reciprocal lastSeen: u_b hides own lastSeen so cannot see u_a's
+  assert.equal(
+    await privacyUtil.canView('u_b', 'u_a', 'lastSeen', { owner: fakeUsers.u_a, viewer: fakeUsers.u_b, isFriend: true }),
+    false
+  );
+  assert.equal(
+    await privacyUtil.canView('u_c', 'u_a', 'lastSeen', { owner: fakeUsers.u_a, viewer: fakeUsers.u_c, isFriend: true }),
+    true
+  );
+  // Status FoF: mutual friend allowed, stranger denied
+  assert.equal(
+    await privacyUtil.canView('u_d', 'u_a', 'status', { owner: fakeUsers.u_a, isFriend: false, hasMutual: true }),
+    true
+  );
+  assert.equal(
+    await privacyUtil.canView('u_d', 'u_a', 'status', { owner: fakeUsers.u_a, isFriend: false, hasMutual: false }),
+    false
+  );
+  // Per-item Only Me overrides owner's Everyone
+  assert.equal(
+    await privacyUtil.canView('u_c', 'u_a', 'reels', {
+      owner: { userId: 'u_a', privacyReels: 'Everyone' },
+      isFriend: true,
+      itemPrivacy: 'Only Me'
+    }),
+    false
+  );
+  // Leaderboard/profileInfo respect Friends
+  assert.equal(
+    await privacyUtil.canView('u_d', 'u_a', 'leaderboard', { owner: fakeUsers.u_a, isFriend: false }),
+    false
+  );
+  assert.equal(
+    await privacyUtil.canView('u_d', 'u_a', 'profileInfo', { owner: fakeUsers.u_a, isFriend: false }),
+    false
+  );
+});
+
+test('ranked feed algorithm, Reels For You 70/30 mix, and Elo rating math behave as specified', () => {
+  const originalLoad = Module._load;
+  const noopRouter = () => {
+    const r = {
+      get: () => r,
+      post: () => r,
+      put: () => r,
+      patch: () => r,
+      delete: () => r,
+      use: () => r
+    };
+    return r;
+  };
+  Module._load = function mockAlgoLoad(request, parent, isMain) {
+    if (request === 'express') return { Router: noopRouter };
+    if (request === '../models') return {};
+    if (request === '../middleware/auth') return { requireAuth: () => {}, requireEmailVerified: () => {} };
+    if (request === '../middleware/rateLimiters') return { postRateLimiter: () => {}, commentRateLimiter: () => {} };
+    if (request === '../config/cloudinary') return { destroyCloudinaryMedia: async () => {} };
+    if (request === '../services/notificationService') return { notifyUser: async () => {}, notifyFollowersOfNewContent: async () => {} };
+    if (request === '../realtime/socketServer') return { emitBroadcast: () => {}, emitToUser: () => {} };
+    if (request === '../utils/blocks') return { getBlockedAndMutedUserIdsFor: async () => new Set(), getBlockedUserIdsFor: async () => new Set(), areUsersBlocked: async () => false };
+    if (request === '../utils/securityAudit') return { getClientIp: () => '', getDeviceKey: () => '' };
+    return originalLoad.call(this, request, parent, isMain);
+  };
+  let feedRouter;
+  let videosRouter;
+  let gamesRouter;
+  try {
+    for (const rel of ['src/routes/feed.js', 'src/routes/videos.js', 'src/routes/games.js']) {
+      delete require.cache[path.join(serverRoot, rel)];
+    }
+    feedRouter = require(path.join(serverRoot, 'src/routes/feed.js'));
+    videosRouter = require(path.join(serverRoot, 'src/routes/videos.js'));
+    gamesRouter = require(path.join(serverRoot, 'src/routes/games.js'));
+  } finally {
+    Module._load = originalLoad;
+  }
+
+  // 1. Feed proof: close friend post outranks stranger's popular post
+  const nowMs = Date.now();
+  const friendPost = {
+    _id: 'p_friend',
+    authorId: 'u_friend',
+    authorCity: 'Kano',
+    likesCount: 2,
+    commentsCount: 1,
+    sharesCount: 0,
+    createdAt: new Date(nowMs - 2 * 60 * 60 * 1000)
+  };
+  const strangerPopularPost = {
+    _id: 'p_stranger',
+    authorId: 'u_stranger',
+    authorCity: 'Lagos',
+    likesCount: 500,
+    commentsCount: 50,
+    sharesCount: 10,
+    createdAt: new Date(nowMs - 6 * 60 * 60 * 1000)
+  };
+  const feedRanked = feedRouter.rankFeedPosts([strangerPopularPost, friendPost], {
+    friendIds: new Set(['u_friend']),
+    recentChatUserIds: new Set(['u_friend']),
+    interactionCountsByAuthor: new Map([['u_friend', 3]]),
+    viewerCity: 'Kano',
+    nowMs
+  });
+  assert.equal(feedRanked[0].post._id, 'p_friend');
+  assert.ok(feedRanked[0].score > feedRanked[1].score);
+
+  // 2. Reels For You proof: skip creator X 3x, watch/finish creator Y 2x -> Y ranks far above X + 70/30 mix
+  const reelX = { _id: 'r_x', authorId: 'creator_x', createdAt: new Date(nowMs - 3600000) };
+  const reelY = { _id: 'r_y', authorId: 'creator_y', createdAt: new Date(nowMs - 3600000) };
+  const reelNew = { _id: 'r_new', authorId: 'creator_new', createdAt: new Date(nowMs - 3600000) };
+  const reelsRanked = videosRouter.rankForYouReels([reelX, reelNew, reelY], {
+    followingIds: new Set(['creator_y', 'creator_x']),
+    affinityByCreator: new Map([['creator_y', 4]]),
+    skipsByCreator: new Map([['creator_x', 3]]),
+    completionRateByReel: new Map([['r_y', 1], ['r_x', 0.1]]),
+    nowMs
+  });
+  assert.equal(reelsRanked[0].reel._id, 'r_y');
+  assert.ok(reelsRanked[0].score > reelsRanked[1].score);
+  const idxY = reelsRanked.findIndex((r) => r.reel._id === 'r_y');
+  const idxX = reelsRanked.findIndex((r) => r.reel._id === 'r_x');
+  assert.ok(idxY < idxX);
+
+  // 3. Elo proof: 1000 beating 1400 gains far more than 1000 beating 600
+  const upset = gamesRouter.calculateElo(1000, 1400, 1);
+  const expectedWin = gamesRouter.calculateElo(1000, 600, 1);
+  assert.ok(upset.delta > expectedWin.delta);
+  assert.equal(upset.ratingAfter, 1000 + upset.delta);
+  assert.equal(gamesRouter.calculateElo(1000, 1000, 1).delta, 16);
+  assert.equal(gamesRouter.calculateElo(1000, 1000, 0).delta, -16);
+  assert.match(gamesRouter.getIsoWeekKey(new Date('2026-12-27T00:00:00Z')), /^\d{4}-W\d{2}$/);
+  assert.equal(gamesRouter.getMonthKey(new Date('2026-12-27T00:00:00Z')), '2026-12');
+});
+

@@ -36,6 +36,167 @@ function resolveUserPrivacyFriends(user) {
   return 'Everyone';
 }
 
+function resolveUserPrivacyReels(user) {
+  return normalizePostPrivacy(user?.privacyReels || 'Everyone');
+}
+
+function resolveUserPrivacyStatus(user) {
+  return normalizePostPrivacy(user?.privacyStatus || 'Everyone');
+}
+
+function resolveUserPrivacyLastSeen(user) {
+  const raw = String(user?.privacyLastSeen || 'Everyone').trim();
+  if (raw === 'Nobody' || raw === 'No One' || raw === 'Only Me') return 'Nobody';
+  if (raw === 'Friends') return 'Friends';
+  return 'Everyone';
+}
+
+function resolveUserPrivacyLeaderboard(user) {
+  const raw = String(user?.privacyLeaderboard || 'Everyone').trim();
+  if (raw === 'Nobody' || raw === 'No One' || raw === 'Only Me') return 'Nobody';
+  if (raw === 'Friends') return 'Friends';
+  return 'Everyone';
+}
+
+function resolveUserPrivacyProfileInfo(user) {
+  const raw = String(user?.privacyProfileInfo || 'Everyone').trim();
+  if (raw === 'Friends') return 'Friends';
+  return 'Everyone';
+}
+
+const PRIVACY_RANK = {
+  Public: 0,
+  Everyone: 0,
+  'Friends of Friends': 1,
+  'Friends Only': 2,
+  Friends: 2,
+  'Only Me': 3,
+  'No One': 3,
+  Nobody: 3
+};
+
+function stricterPrivacy(a, b) {
+  const normA = normalizePostPrivacy(a || 'Public');
+  const normB = normalizePostPrivacy(b || 'Public');
+  return (PRIVACY_RANK[normA] ?? 0) >= (PRIVACY_RANK[normB] ?? 0) ? normA : normB;
+}
+
+/**
+ * Single authoritative privacy evaluator for WeApp.
+ * - Friends = accepted Friendship document ONLY (follow is NOT friend, pending is NOT friend)
+ * - Friends of Friends = direct friend OR mutual friend
+ * - Blocked overrides Everyone in ALL directions
+ * - lastSeen is reciprocal: viewer cannot see owner's lastSeen if viewer hides their own
+ */
+async function canView(viewerId, ownerId, setting, options = {}) {
+  if (!viewerId || !ownerId) return false;
+  if (viewerId === ownerId) return true;
+
+  if (!options.skipBlockCheck) {
+    const blocked = options.blockedIds
+      ? options.blockedIds.has(ownerId)
+      : await areUsersBlocked(viewerId, ownerId);
+    if (blocked) return false;
+  }
+
+  let owner = options.owner || null;
+  let viewer = options.viewer || null;
+  if (!owner) {
+    owner = await User.findOne({ $or: [{ userId: ownerId }, { firebaseUid: ownerId }] })
+      .select('userId privacy privacyPosts privacyReels privacyStatus privacyFollow privacyMessage privacyFriends privacyLastSeen privacyLeaderboard privacyProfileInfo')
+      .lean();
+  }
+  if (!owner) return false;
+
+  const isFriend = options.isFriend !== undefined
+    ? Boolean(options.isFriend)
+    : options.friendIds
+      ? options.friendIds.has(ownerId)
+      : await areUsersFriends(viewerId, ownerId);
+
+  const checkFof = async () => {
+    if (isFriend) return true;
+    if (options.hasMutual !== undefined) return Boolean(options.hasMutual);
+    if (options.fofIds) return options.fofIds.has(ownerId);
+    return hasMutualFriend(viewerId, ownerId, options.friendIds || null);
+  };
+
+  switch (setting) {
+    case 'posts': {
+      const effective = options.itemPrivacy
+        ? stricterPrivacy(options.itemPrivacy, resolveUserPrivacyPosts(owner))
+        : resolveUserPrivacyPosts(owner);
+      if (effective === 'Only Me') return false;
+      if (effective === 'Friends Only') return isFriend;
+      if (effective === 'Friends of Friends') return checkFof();
+      return true;
+    }
+    case 'reels': {
+      const effective = options.itemPrivacy
+        ? stricterPrivacy(options.itemPrivacy, resolveUserPrivacyReels(owner))
+        : resolveUserPrivacyReels(owner);
+      if (effective === 'Only Me') return false;
+      if (effective === 'Friends Only') return isFriend;
+      if (effective === 'Friends of Friends') return checkFof();
+      return true;
+    }
+    case 'status': {
+      const effective = options.itemPrivacy
+        ? stricterPrivacy(options.itemPrivacy, resolveUserPrivacyStatus(owner))
+        : resolveUserPrivacyStatus(owner);
+      if (effective === 'Only Me') return false;
+      if (effective === 'Friends Only') return isFriend;
+      if (effective === 'Friends of Friends') return checkFof();
+      return true;
+    }
+    case 'follow': {
+      const res = await canSendFriendRequestOrFollow(viewerId, owner, {
+        isFriend,
+        skipBlockCheck: true,
+        hasMutual: options.hasMutual
+      });
+      return res.allowed;
+    }
+    case 'message': {
+      const res = await canMessageUser(viewerId, owner, {
+        isFriend,
+        skipBlockCheck: true
+      });
+      return res.allowed;
+    }
+    case 'friends':
+      return canViewFriendsList(viewerId, owner, { isFriend, skipBlockCheck: true });
+    case 'lastSeen': {
+      const ownerSetting = resolveUserPrivacyLastSeen(owner);
+      if (ownerSetting === 'Nobody') return false;
+      if (!viewer) {
+        viewer = await User.findOne({ $or: [{ userId: viewerId }, { firebaseUid: viewerId }] })
+          .select('userId privacyLastSeen')
+          .lean();
+      }
+      const viewerSetting = resolveUserPrivacyLastSeen(viewer);
+      if (viewerSetting === 'Nobody') return false;
+      if (ownerSetting === 'Friends' || viewerSetting === 'Friends') {
+        return isFriend;
+      }
+      return true;
+    }
+    case 'leaderboard': {
+      const ownerSetting = resolveUserPrivacyLeaderboard(owner);
+      if (ownerSetting === 'Nobody') return false;
+      if (ownerSetting === 'Friends') return isFriend;
+      return true;
+    }
+    case 'profileInfo': {
+      const ownerSetting = resolveUserPrivacyProfileInfo(owner);
+      if (ownerSetting === 'Friends') return isFriend;
+      return true;
+    }
+    default:
+      return true;
+  }
+}
+
 async function getFriendIdsFor(userId) {
   const friendIds = new Set();
   if (!userId) return friendIds;
@@ -255,6 +416,13 @@ module.exports = {
   resolveUserPrivacyMessage,
   resolveUserPrivacyFollow,
   resolveUserPrivacyFriends,
+  resolveUserPrivacyReels,
+  resolveUserPrivacyStatus,
+  resolveUserPrivacyLastSeen,
+  resolveUserPrivacyLeaderboard,
+  resolveUserPrivacyProfileInfo,
+  stricterPrivacy,
+  canView,
   getFriendIdsFor,
   areUsersFriends,
   getFriendsOfFriendsIdsFor,

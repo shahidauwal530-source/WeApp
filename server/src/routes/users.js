@@ -34,12 +34,16 @@ const {
 const { destroyCloudinaryMedia } = require('../config/cloudinary');
 const { notifyUser } = require('../services/notificationService');
 const { isUserOnline } = require('../realtime/socketServer');
+const { canView, getFriendIdsFor } = require('../utils/privacy');
 
 const router = express.Router();
 
 router.get('/public', requireAuth, async (req, res, next) => {
   try {
-    const blockedIds = await getBlockedUserIdsFor(req.userId);
+    const [blockedIds, friendIds] = await Promise.all([
+      getBlockedUserIdsFor(req.userId),
+      getFriendIdsFor(req.userId)
+    ]);
     const docs = await User.find({
       accountStatus: { $nin: ['deleted', 'deactivated'] }
     })
@@ -47,10 +51,25 @@ router.get('/public', requireAuth, async (req, res, next) => {
       .limit(250)
       .lean();
 
-    const users = docs
+    const filtered = docs
       .filter((u) => !blockedIds.has(u.userId) && !(u.firebaseUid && blockedIds.has(u.firebaseUid)))
-      .filter((u) => u.userId === req.userId || u.searchableByUsername !== false)
-      .map((u) => ({ ...toPublicUser(u), isOnline: isUserOnline(u.userId) }));
+      .filter((u) => u.userId === req.userId || u.searchableByUsername !== false);
+
+    const users = [];
+    for (const u of filtered) {
+      const onlineVisible =
+        u.userId === req.userId ||
+        (await canView(req.userId, u.userId, 'lastSeen', {
+          owner: u,
+          viewer: req.user,
+          isFriend: friendIds.has(u.userId),
+          skipBlockCheck: true
+        }));
+      users.push({
+        ...toPublicUser(u),
+        isOnline: onlineVisible ? isUserOnline(u.userId) : false
+      });
+    }
 
     return res.json({ users });
   } catch (err) {
@@ -226,6 +245,16 @@ router.put('/me/privacy', requireAuth, async (req, res, next) => {
         $set: {
           privacy: { whoCanSeePosts: privacyPosts, whoCanMessage: privacyMessage },
           privacyPosts,
+          privacyReels: pick(
+            req.body.privacyReels,
+            ['Everyone', 'Friends', 'Friends of Friends', 'Only Me'],
+            req.user.privacyReels || 'Everyone'
+          ),
+          privacyStatus: pick(
+            req.body.privacyStatus,
+            ['Everyone', 'Friends', 'Friends of Friends', 'Only Me'],
+            req.user.privacyStatus || 'Everyone'
+          ),
           privacyFollow: pick(
             req.body.privacyFollow,
             ['Everyone', 'Friends of Friends'],
@@ -236,6 +265,21 @@ router.put('/me/privacy', requireAuth, async (req, res, next) => {
             req.body.privacyFriends,
             ['Everyone', 'Friends', 'Only Me'],
             req.user.privacyFriends || 'Everyone'
+          ),
+          privacyLastSeen: pick(
+            req.body.privacyLastSeen,
+            ['Everyone', 'Friends', 'Nobody'],
+            req.user.privacyLastSeen || 'Everyone'
+          ),
+          privacyLeaderboard: pick(
+            req.body.privacyLeaderboard,
+            ['Everyone', 'Friends', 'Nobody'],
+            req.user.privacyLeaderboard || 'Everyone'
+          ),
+          privacyProfileInfo: pick(
+            req.body.privacyProfileInfo,
+            ['Everyone', 'Friends'],
+            req.user.privacyProfileInfo || 'Everyone'
           ),
           privacyTag: pick(
             req.body.privacyTag,
@@ -643,8 +687,19 @@ router.get('/:userId/profile', requireAuth, async (req, res, next) => {
       }
     }
 
+    const canSeeProfileInfo = isSelf || (await canView(req.userId, targetId, 'profileInfo', {
+      owner: targetUser,
+      isFriend,
+      skipBlockCheck: true
+    }));
+    const publicProfile = toPublicUser(targetUser);
+    if (!canSeeProfileInfo) {
+      publicProfile.bio = '';
+      publicProfile.city = '';
+    }
+
     return res.json({
-      user: toPublicUser(targetUser),
+      user: publicProfile,
       friendsCount: canSeeFriendsList ? uniqueFriendIds.length : 0,
       previewFriends: canSeeFriendsList ? previewUsers.map(toPublicUser) : [],
       friendshipStatus,
@@ -653,7 +708,7 @@ router.get('/:userId/profile', requireAuth, async (req, res, next) => {
       canSeeFriendsList,
       canMessage: msgCheck.allowed,
       canFollow: followCheck.allowed,
-      hiddenFriendsOnlyCount,
+      hiddenFriendsOnlyCount: isSelf ? hiddenFriendsOnlyCount : 0,
       posts: visiblePosts,
       photos
     });

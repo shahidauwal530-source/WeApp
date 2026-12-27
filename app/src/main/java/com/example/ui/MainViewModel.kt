@@ -473,6 +473,11 @@ class MainViewModel(
         searchableByEmail: Boolean,
         searchableByPhone: Boolean,
         searchableByUsername: Boolean,
+        privacyReels: String = "Everyone",
+        privacyStatus: String = "Everyone",
+        privacyLastSeen: String = "Everyone",
+        privacyLeaderboard: String = "Everyone",
+        privacyProfileInfo: String = "Everyone",
         onDone: () -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -480,7 +485,8 @@ class MainViewModel(
             try {
                 val res = repository.updatePrivacySettings(
                     privacyPosts, privacyFollow, privacyMessage, privacyFriends, privacyTag,
-                    privacyContact, privacyBirthday, searchableByEmail, searchableByPhone, searchableByUsername
+                    privacyContact, privacyBirthday, searchableByEmail, searchableByPhone, searchableByUsername,
+                    privacyReels, privacyStatus, privacyLastSeen, privacyLeaderboard, privacyProfileInfo
                 )
                 res.fold(
                     onSuccess = {
@@ -492,6 +498,19 @@ class MainViewModel(
             } finally {
                 endAction(ACTION_SAVE_PRIVACY)
             }
+        }
+    }
+
+    fun recordReelInteraction(
+        reelId: String,
+        action: String = "",
+        watchSeconds: Int = 0,
+        finished: Boolean = false,
+        rewatch: Boolean = false,
+        notInterested: Boolean = false
+    ) {
+        viewModelScope.launch {
+            repository.recordReelInteraction(reelId, action, watchSeconds, finished, rewatch, notInterested)
         }
     }
 

@@ -164,7 +164,7 @@ fun ReelEditorPublishScreen(
                 when (reelMode) {
                     "duet" -> "Duet with @${sourceReel?.authorName.orEmpty()}"
                     "stitch" -> "Stitch with @${sourceReel?.authorName.orEmpty()}"
-                    else -> "WeApp Reel"
+                    else -> "Reel • ${formatDurationLabel(clippedMs)}"
                 }
             }
             val musicName = if (selectedMusic.id.isNotBlank()) {

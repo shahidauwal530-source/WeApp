@@ -71,7 +71,6 @@ import com.example.ui.components.WeAppEmptyState
 import com.example.ui.components.WeAppOutlinedButton
 import com.example.ui.components.rememberButtonTapLoader
 import com.example.ui.components.shareTextOutsideWeApp
-import com.example.ui.screens.reels.DuetStitchOptionSheet
 import com.example.ui.screens.reels.ReelCameraStudioScreen
 import com.example.ui.screens.reels.ReelEditorPublishScreen
 import com.example.ui.screens.reels.ReelVideoPlayerBox
@@ -163,6 +162,7 @@ fun VideoFeedScreen(
     onBlockUser: (targetUserId: String, targetName: String) -> Unit = { _, _ -> },
     onToggleFollow: (targetUserId: String, targetName: String) -> Unit,
     onWatchVideoReward: (videoId: String, watchSeconds: Int) -> Unit = { _, _ -> },
+    onRecordReelInteraction: (reelId: String, action: String, watchSeconds: Int, finished: Boolean, rewatch: Boolean, notInterested: Boolean) -> Unit = { _, _, _, _, _, _ -> },
     onShowMessage: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -174,7 +174,6 @@ fun VideoFeedScreen(
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
     }
     var studioStep by remember { mutableStateOf<ReelStudioStep?>(null) }
-    var duetSheetTargetReel by remember { mutableStateOf<VideoReel?>(null) }
     var selectedReelForMenu by remember { mutableStateOf<VideoReel?>(null) }
     var editingReel by remember { mutableStateOf<VideoReel?>(null) }
     var confirmDeleteReel by remember { mutableStateOf<VideoReel?>(null) }
@@ -272,7 +271,7 @@ fun VideoFeedScreen(
                         WeAppEmptyState(
                             icon = Icons.Filled.VideoLibrary,
                             title = strings.noVideosYet,
-                            subtitle = "Record or pick a video with music, filters, and Duet/Stitch.",
+                            subtitle = "Record or pick a video with music and filters.",
                             actionLabel = strings.uploadReel,
                             onAction = { studioStep = ReelStudioStep.Camera() }
                         )
@@ -308,7 +307,6 @@ fun VideoFeedScreen(
                         isTabVisible &&
                         studioStep == null &&
                         activeCommentVideoId == null &&
-                        duetSheetTargetReel == null &&
                         selectedReelForMenu == null &&
                         editingReel == null &&
                         confirmDeleteReel == null &&
@@ -329,21 +327,39 @@ fun VideoFeedScreen(
                         )
                     }
 
+                    var trackedViewReelIds by remember(currentUser.userId) {
+                        mutableStateOf(emptySet<String>())
+                    }
+
                     LaunchedEffect(activeReel?.id, activeIsPlaying) {
                         val reel = activeReel ?: return@LaunchedEffect
-                        if (!activeIsPlaying ||
-                            reel.authorId == currentUser.userId ||
-                            reel.id in rewardedWatchVideoIds
-                        ) {
-                            return@LaunchedEffect
-                        }
+                        if (!activeIsPlaying) return@LaunchedEffect
+                        val startMs = System.currentTimeMillis()
                         var watchedSeconds = 0
-                        while (watchedSeconds < 10) {
-                            delay(1_000L)
-                            watchedSeconds += 1
+                        try {
+                            while (watchedSeconds < 10) {
+                                delay(1_000L)
+                                watchedSeconds += 1
+                                if (watchedSeconds == 3 &&
+                                    reel.authorId != currentUser.userId &&
+                                    reel.id !in trackedViewReelIds
+                                ) {
+                                    trackedViewReelIds = trackedViewReelIds + reel.id
+                                    onRecordReelInteraction(reel.id, "watch", 3, false, false, false)
+                                }
+                            }
+                            if (reel.authorId != currentUser.userId && reel.id !in rewardedWatchVideoIds) {
+                                rewardedWatchVideoIds = rewardedWatchVideoIds + reel.id
+                                onWatchVideoReward(reel.id, watchedSeconds)
+                                onRecordReelInteraction(reel.id, "finish", watchedSeconds, true, false, false)
+                            }
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            val elapsed = ((System.currentTimeMillis() - startMs) / 1000L).toInt()
+                            if (elapsed in 1..1 && reel.authorId != currentUser.userId) {
+                                onRecordReelInteraction(reel.id, "skip", elapsed, false, false, false)
+                            }
+                            throw ce
                         }
-                        rewardedWatchVideoIds = rewardedWatchVideoIds + reel.id
-                        onWatchVideoReward(reel.id, watchedSeconds)
                     }
 
                     VerticalPager(
@@ -580,16 +596,6 @@ fun VideoFeedScreen(
                                     isLoading = false,
                                     testTag = "video_comment_${reel.id}",
                                     onClick = { onOpenComments(reel.id) }
-                                )
-
-                                VideoActionButton(
-                                    icon = Icons.Filled.Splitscreen,
-                                    tint = Color.White,
-                                    count = "Duet",
-                                    label = "Duet or Stitch",
-                                    isLoading = false,
-                                    testTag = "video_duet_${reel.id}",
-                                    onClick = { duetSheetTargetReel = reel }
                                 )
 
                                 VideoActionButton(
@@ -848,20 +854,6 @@ fun VideoFeedScreen(
                 }
             }
         }
-    }
-
-    if (duetSheetTargetReel != null) {
-        val target = duetSheetTargetReel!!
-        DuetStitchOptionSheet(
-            sourceReel = target,
-            onStartDuet = {
-                studioStep = ReelStudioStep.Camera(reelMode = "duet", sourceReel = target)
-            },
-            onStartStitch = {
-                studioStep = ReelStudioStep.Camera(reelMode = "stitch", sourceReel = target)
-            },
-            onDismiss = { duetSheetTargetReel = null }
-        )
     }
 
     if (studioStep != null) {

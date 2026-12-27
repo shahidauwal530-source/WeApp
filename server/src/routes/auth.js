@@ -261,7 +261,7 @@ router.post('/register', authLimiter, async (req, res, next) => {
       lastIp: getClientIp(req),
       lastDeviceKey: getDeviceKey(req),
       coins: 50,
-      rankPoints: 10
+      rankPoints: 0
     });
 
     await upsertLoginSession(userId, req, created);

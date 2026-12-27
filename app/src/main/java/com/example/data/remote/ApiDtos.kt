@@ -576,9 +576,14 @@ data class MarkEmailVerifiedRequest(
 @Keep
 data class UpdatePrivacyRequest(
     val privacyPosts: String,
+    val privacyReels: String = "Everyone",
+    val privacyStatus: String = "Everyone",
     val privacyFollow: String,
     val privacyMessage: String,
     val privacyFriends: String,
+    val privacyLastSeen: String = "Everyone",
+    val privacyLeaderboard: String = "Everyone",
+    val privacyProfileInfo: String = "Everyone",
     val privacyTag: String,
     val privacyContact: String,
     val privacyBirthday: String,
@@ -851,4 +856,128 @@ data class UploadMediaRequest(
     val fileName: String,
     val mimeType: String,
     val base64Data: String
+)
+
+@Keep
+data class UploadSignatureRequest(
+    val type: String,
+    val resourceType: String = "",
+    val sizeBytes: Long = 0L,
+    val durationSec: Int = 0
+)
+
+@Keep
+data class UploadSignatureResponse(
+    val signature: String = "",
+    val timestamp: Long = 0L,
+    val api_key: String = "",
+    val cloud_name: String = "",
+    val folder: String = "",
+    val public_id: String = "",
+    val resource_type: String = "image"
+)
+
+@Keep
+data class UploadCompleteRequest(
+    val public_id: String,
+    val file_url: String,
+    val thumbnail_url: String = "",
+    val mimeType: String = "",
+    val sizeBytes: Long = 0L,
+    val durationSec: Int = 0
+)
+
+@Keep
+data class UploadCompleteResponse(
+    val ok: Boolean = false
+)
+
+@Keep
+data class ReelInteractionRequest(
+    val action: String = "",
+    val watchSeconds: Int = 0,
+    val finished: Boolean = false,
+    val rewatch: Boolean = false,
+    val notInterested: Boolean = false
+)
+
+@Keep
+data class ReelInteractionResponse(
+    val ok: Boolean = false,
+    val action: String = "",
+    val viewCounted: Boolean = false
+)
+
+@Keep
+data class LeaderboardEntryDto(
+    val rank: Int = 0,
+    val userId: String = "",
+    val username: String = "",
+    val displayName: String = "",
+    val photoUrl: String = "",
+    val city: String = "",
+    val rating: Int = 1000,
+    val points: Int = 0,
+    val wins: Int = 0,
+    val losses: Int = 0,
+    val matchesPlayed: Int = 0,
+    val canChallenge: Boolean = true
+)
+
+@Keep
+data class LeaderboardResponse(
+    val scope: String = "friends",
+    val period: String = "week",
+    val game: String = "ALL",
+    val entries: List<LeaderboardEntryDto> = emptyList(),
+    val viewerRank: Int? = null,
+    val notRanked: Boolean = true,
+    val viewerMatchesPlayed: Int = 0
+)
+
+@Keep
+data class MatchmakingOpponentDto(
+    val userId: String = "",
+    val username: String = "",
+    val displayName: String = "",
+    val photoUrl: String = "",
+    val city: String = "",
+    val rating: Int = 1000,
+    val ratingDiff: Int = 0,
+    val sameCity: Boolean = false,
+    val isOnline: Boolean = false,
+    val isBot: Boolean = false
+)
+
+@Keep
+data class MatchmakingResponse(
+    val gameName: String = "ALL",
+    val viewerRating: Int = 1000,
+    val waitSeconds: Int = 0,
+    val ratingRange: Int = 100,
+    val opponents: List<MatchmakingOpponentDto> = emptyList()
+)
+
+@Keep
+data class TeammateDto(
+    val userId: String = "",
+    val username: String = "",
+    val displayName: String = "",
+    val photoUrl: String = "",
+    val city: String = "",
+    val rating: Int = 1000,
+    val mutualFriendsCount: Int = 0,
+    val sameCity: Boolean = false,
+    val isOnline: Boolean = false
+)
+
+@Keep
+data class FindTeamResponse(
+    val gameName: String = "ALL",
+    val teammates: List<TeammateDto> = emptyList()
+)
+
+@Keep
+data class LiveMatchesResponse(
+    val matches: List<GameChallenge> = emptyList()
 )

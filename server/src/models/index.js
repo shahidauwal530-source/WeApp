@@ -3,6 +3,7 @@ const social = require('./Social');
 const chat = require('./Chat');
 const commerce = require('./Commerce');
 const security = require('./Security');
+const platform = require('./Platform');
 
 function serializeEntity(doc, extraMapper) {
   const id = doc._id ? String(doc._id) : doc.id || '';
@@ -32,6 +33,7 @@ module.exports = {
   ...chat,
   ...commerce,
   ...security,
+  ...platform,
   toPrivateUser,
   toPublicUser,
   serializeEntity,

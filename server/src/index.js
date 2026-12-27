@@ -10,7 +10,6 @@ const { connectDatabase, requireDatabase } = require('./config/db');
 const { sanitizeInputs } = require('./middleware/sanitize');
 const { attachSocketServer } = require('./realtime/socketServer');
 const { logSecurityEvent } = require('./utils/securityAudit');
-const { seedInitialContent } = require('./utils/seedContent');
 
 const healthRoutes = require('./routes/health');
 const authRoutes = require('./routes/auth');
@@ -164,10 +163,14 @@ async function start() {
     return false;
   });
 
-  if (connected && process.env.SEED_SAMPLE_CONTENT !== 'false') {
-    await seedInitialContent().catch((err) => {
-      console.warn('[SEED] Startup seed skipped:', err?.message || err);
-    });
+  if (connected && typeof statusRoutes.cleanupExpiredStatuses === 'function') {
+    statusRoutes.cleanupExpiredStatuses().catch(() => {});
+    const statusCleanupTimer = setInterval(() => {
+      statusRoutes.cleanupExpiredStatuses().catch(() => {});
+    }, 10 * 60 * 1000);
+    if (typeof statusCleanupTimer.unref === 'function') {
+      statusCleanupTimer.unref();
+    }
   }
 
   server.listen(PORT, '0.0.0.0', () => {

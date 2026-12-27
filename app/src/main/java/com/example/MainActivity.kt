@@ -1133,10 +1133,11 @@ private fun MainWeAppScaffold(
                     currentUser = profile,
                     strings = strings,
                     loadingActions = loadingActions,
-                    onSavePrivacy = { pPosts, pFollow, pMessage, pFriends, pTag, pContact, pBirthday, sEmail, sPhone, sUsername ->
+                    onSavePrivacy = { pPosts, pFollow, pMessage, pFriends, pTag, pContact, pBirthday, sEmail, sPhone, sUsername, pReels, pStatus, pLastSeen, pLeaderboard, pProfileInfo ->
                         viewModel.updatePrivacySettings(
                             pPosts, pFollow, pMessage, pFriends, pTag, pContact, pBirthday,
                             sEmail, sPhone, sUsername,
+                            pReels, pStatus, pLastSeen, pLeaderboard, pProfileInfo,
                             onDone = { secondaryRoute = SecondaryRoute.SETTINGS }
                         )
                     },
@@ -1531,6 +1532,9 @@ private fun MainWeAppScaffold(
                             onToggleFollow = { targetId, targetName -> viewModel.toggleFollow(targetId, targetName) },
                             onWatchVideoReward = { videoId, watchSeconds ->
                                 viewModel.claimWatchVideoReward(videoId, watchSeconds)
+                            },
+                            onRecordReelInteraction = { reelId, action, watchSeconds, finished, rewatch, notInterested ->
+                                viewModel.recordReelInteraction(reelId, action, watchSeconds, finished, rewatch, notInterested)
                             },
                             onShowMessage = { viewModel.showMessage(it) }
                         )

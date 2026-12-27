@@ -1,8 +1,9 @@
 const { Server } = require('socket.io');
 const { authenticateTokenString } = require('../middleware/auth');
 const { cleanString, cleanBoolean } = require('../middleware/sanitize');
-const { ChatThread, LiveRoom, User } = require('../models');
+const { ChatThread, LiveRoom, User, Presence } = require('../models');
 const { areUsersBlocked, getBlockedUserIdsFor } = require('../utils/blocks');
+const { canView, getFriendIdsFor } = require('../utils/privacy');
 
 let ioInstance = null;
 const onlineSocketsByUser = new Map();
@@ -87,12 +88,32 @@ function attachSocketServer(httpServer) {
   async function emitPresenceToAllowedUsers(targetUserId, payload) {
     if (!targetUserId) return;
     try {
-      const blockedIds = await getBlockedUserIdsFor(targetUserId);
-      const recipients = [];
-      for (const otherUid of onlineSocketsByUser.keys()) {
-        if (!otherUid || otherUid === targetUserId || blockedIds.has(otherUid)) continue;
+      const [blockedIds, friendIds, owner] = await Promise.all([
+        getBlockedUserIdsFor(targetUserId),
+        getFriendIdsFor(targetUserId),
+        User.findOne({ userId: targetUserId }).select('userId privacyLastSeen').lean()
+      ]);
+      if (!owner) return;
+      const candidateIds = Array.from(onlineSocketsByUser.keys()).filter((otherUid) => {
+        if (!otherUid || otherUid === targetUserId || blockedIds.has(otherUid)) return false;
         const sockets = onlineSocketsByUser.get(otherUid);
-        if (sockets && sockets.size > 0) recipients.push(`user:${otherUid}`);
+        return Boolean(sockets && sockets.size > 0);
+      });
+      if (candidateIds.length === 0) return;
+
+      const viewers = await User.find({ userId: { $in: candidateIds } }).select('userId privacyLastSeen').lean();
+      const viewerMap = new Map(viewers.map((u) => [u.userId, u]));
+      const recipients = [];
+      for (const otherUid of candidateIds) {
+        const viewer = viewerMap.get(otherUid);
+        if (!viewer) continue;
+        const allowed = await canView(otherUid, targetUserId, 'lastSeen', {
+          owner,
+          viewer,
+          isFriend: friendIds.has(otherUid),
+          skipBlockCheck: true
+        });
+        if (allowed) recipients.push(`user:${otherUid}`);
       }
       if (recipients.length === 0) return;
       let emitter = io;
@@ -101,7 +122,7 @@ function attachSocketServer(httpServer) {
       }
       emitter.emit('user:presence', payload);
     } catch (_) {
-      // Fail closed: never broadcast presence globally if block lookup fails
+      // Fail closed: never broadcast presence globally if privacy lookup fails
     }
   }
 
@@ -120,6 +141,9 @@ function attachSocketServer(httpServer) {
       if (wasOffline) {
         const now = new Date();
         User.updateOne({ userId: uid }, { $set: { lastSeenAt: now } }).catch(() => {});
+        if (Presence && typeof Presence.updateOne === 'function') {
+          Presence.updateOne({ userId: uid }, { $set: { isOnline: true, lastSeenAt: now } }, { upsert: true }).catch(() => {});
+        }
         emitPresenceToAllowedUsers(uid, {
           userId: uid,
           isOnline: true,
@@ -138,6 +162,9 @@ function attachSocketServer(httpServer) {
           onlineSocketsByUser.delete(uid);
           const now = new Date();
           User.updateOne({ userId: uid }, { $set: { lastSeenAt: now } }).catch(() => {});
+          if (Presence && typeof Presence.updateOne === 'function') {
+            Presence.updateOne({ userId: uid }, { $set: { isOnline: false, lastSeenAt: now, activeChatId: '' } }, { upsert: true }).catch(() => {});
+          }
           emitPresenceToAllowedUsers(uid, {
             userId: uid,
             isOnline: false,
