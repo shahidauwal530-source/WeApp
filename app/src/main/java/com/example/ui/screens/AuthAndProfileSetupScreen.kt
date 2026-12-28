@@ -52,18 +52,18 @@ import java.util.TimeZone
 
 @Composable
 internal fun weAppLightAuthFieldColors(): TextFieldColors = OutlinedTextFieldDefaults.colors(
-    focusedTextColor = Color(0xFF0F172A),
-    unfocusedTextColor = Color(0xFF0F172A),
+    focusedTextColor = WeSlate900,
+    unfocusedTextColor = WeSlate900,
     focusedContainerColor = Color.White,
     unfocusedContainerColor = Color.White,
     focusedBorderColor = WePurple,
-    unfocusedBorderColor = Color(0xFFCBD5E1),
+    unfocusedBorderColor = WeSlate300,
     focusedLabelColor = WePurple,
-    unfocusedLabelColor = Color(0xFF475569),
+    unfocusedLabelColor = WeSlate600,
     focusedLeadingIconColor = WePurple,
-    unfocusedLeadingIconColor = Color(0xFF64748B),
-    focusedPlaceholderColor = Color(0xFF94A3B8),
-    unfocusedPlaceholderColor = Color(0xFF94A3B8),
+    unfocusedLeadingIconColor = WeSlate500,
+    focusedPlaceholderColor = WeSlate400,
+    unfocusedPlaceholderColor = WeSlate400,
     cursorColor = WePurple
 )
 
@@ -161,8 +161,8 @@ fun CountryPickerDialog(
         onDismiss = onDismiss,
         containerColor = Color.White,
         topBarColor = Color.White,
-        titleColor = Color(0xFF0F172A),
-        backIconTint = Color(0xFF0F172A),
+        titleColor = WeSlate900,
+        backIconTint = WeSlate900,
         backTestTag = "country_picker_back_button"
     ) {
         OutlinedTextField(
@@ -173,10 +173,10 @@ fun CountryPickerDialog(
             singleLine = true,
             shape = RoundedCornerShape(24.dp),
             colors = OutlinedTextFieldDefaults.colors(
-                focusedTextColor = Color(0xFF0F172A),
-                unfocusedTextColor = Color(0xFF0F172A),
+                focusedTextColor = WeSlate900,
+                unfocusedTextColor = WeSlate900,
                 focusedBorderColor = WePurple,
-                unfocusedBorderColor = Color(0xFFCBD5E1)
+                unfocusedBorderColor = WeSlate300
             ),
             modifier = Modifier
                 .fillMaxWidth()
@@ -209,11 +209,11 @@ fun CountryPickerDialog(
                     ) {
                         Text(c.flag, style = MaterialTheme.typography.titleLarge)
                         Column {
-                            Text(c.name, style = MaterialTheme.typography.titleMedium, color = Color(0xFF0F172A))
+                            Text(c.name, style = MaterialTheme.typography.titleMedium, color = WeSlate900)
                             Text(
                                 "${c.dialCode} • ${c.defaultCity} • ${c.currencyCode} (${c.currencySymbol})",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF475569)
+                                color = WeSlate600
                             )
                         }
                     }
@@ -415,9 +415,9 @@ internal fun PhoneOtpAuthDialog(
         onDismiss = onDismiss,
         containerColor = Color.White,
         topBarColor = Color.White,
-        titleColor = Color(0xFF0F172A),
-        subtitleColor = Color(0xFF475569),
-        backIconTint = Color(0xFF0F172A),
+        titleColor = WeSlate900,
+        subtitleColor = WeSlate600,
+        backIconTint = WeSlate900,
         backTestTag = "phone_otp_back_button",
         bottomBar = {
             if (codeSent) {
@@ -477,7 +477,7 @@ internal fun PhoneOtpAuthDialog(
             Text(
                 text = "Enter your mobile number from any country to receive a 6-digit SMS code.",
                 style = MaterialTheme.typography.bodyMedium,
-                color = Color(0xFF475569)
+                color = WeSlate600
             )
 
             Row(
@@ -489,10 +489,10 @@ internal fun PhoneOtpAuthDialog(
                     onClick = { if (!isSending && !isVerifying) showDialPicker = true },
                     shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.outlinedCardColors(
-                        containerColor = Color(0xFFF8FAFC),
-                        contentColor = Color(0xFF0F172A)
+                        containerColor = WeSlate50,
+                        contentColor = WeSlate900
                     ),
-                    border = BorderStroke(1.dp, Color(0xFFCBD5E1)),
+                    border = BorderStroke(1.dp, WeSlate300),
                     modifier = Modifier
                         .height(56.dp)
                         .testTag("phone_otp_dial_picker")
@@ -508,9 +508,9 @@ internal fun PhoneOtpAuthDialog(
                             "${dialCountry.flag} ${dialCountry.dialCode}",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFF0F172A)
+                            color = WeSlate900
                         )
-                        Icon(Icons.Filled.ArrowDropDown, contentDescription = "Select country code", tint = Color(0xFF475569))
+                        Icon(Icons.Filled.ArrowDropDown, contentDescription = "Select country code", tint = WeSlate600)
                     }
                 }
 
@@ -566,7 +566,7 @@ internal fun PhoneOtpAuthDialog(
                         codeSent -> "Resend SMS Code"
                         else -> "Send 6-Digit SMS Code"
                     },
-                    color = if (cooldownSeconds > 0) Color(0xFF64748B) else WePurple,
+                    color = if (cooldownSeconds > 0) WeSlate500 else WePurple,
                     fontWeight = FontWeight.Bold
                 )
             }
@@ -595,7 +595,7 @@ internal fun PhoneOtpAuthDialog(
                     Text(
                         text = "Code expires in %d:%02d".format(mins, secs),
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF475569)
+                        color = WeSlate600
                     )
                 }
             }
@@ -658,7 +658,7 @@ fun PasswordUnlockGate(
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = Color.White,
-            border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+            border = BorderStroke(1.dp, WeSlate200),
             shadowElevation = 4.dp,
             modifier = Modifier
                 .fillMaxWidth()
@@ -687,14 +687,14 @@ fun PasswordUnlockGate(
                 Text(
                     text = strings.unlockAccountTitle,
                     style = MaterialTheme.typography.headlineSmall,
-                    color = Color(0xFF0F172A),
+                    color = WeSlate900,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center
                 )
                 Text(
                     text = "${strings.unlockAccountSubtitle}\n${displayName.ifBlank { email }}",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = Color(0xFF475569),
+                    color = WeSlate600,
                     textAlign = TextAlign.Center
                 )
 
@@ -708,7 +708,7 @@ fun PasswordUnlockGate(
                             Icon(
                                 if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                                 contentDescription = if (showPassword) "Hide password" else "Show password",
-                                tint = Color(0xFF64748B)
+                                tint = WeSlate500
                             )
                         }
                     },

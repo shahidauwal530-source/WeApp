@@ -36,9 +36,7 @@ import com.example.media.ReelMusicTrack
 import com.example.media.exportEditedReelVideo
 import com.example.media.formatDurationLabel
 import com.example.media.probeVideoDurationMs
-import com.example.ui.theme.WeCyan
-import com.example.ui.theme.WePurple
-import com.example.ui.theme.WeRose
+import com.example.ui.theme.*
 import kotlinx.coroutines.launch
 
 @Composable
@@ -199,7 +197,7 @@ fun ReelEditorPublishScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0A0912))
+            .background(WeMediaEditorBg)
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
@@ -230,7 +228,7 @@ fun ReelEditorPublishScreen(
                 color = Color.White
             )
             Surface(
-                color = Color(0xFF1E1B2E),
+                color = WeMediaSurfaceBorder,
                 shape = RoundedCornerShape(999.dp),
                 modifier = Modifier
                     .testTag("editor_music_button")
@@ -372,7 +370,7 @@ fun ReelEditorPublishScreen(
                 items(ReelFilter.entries) { filter ->
                     val active = filter == selectedFilter
                     Surface(
-                        color = if (active) WePurple else Color(0xFF1A1828),
+                        color = if (active) WePurple else WeMediaSurfaceAlt,
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, if (active) WeCyan else Color.White.copy(alpha = 0.16f)),
                         modifier = Modifier

@@ -356,7 +356,7 @@ fun SignInScreen(
                 Text(
                     text = "Welcome Back to WeApp",
                     style = MaterialTheme.typography.headlineMedium.copy(fontSize = 26.sp),
-                    color = Color(0xFF0F172A),
+                    color = WeSlate900,
                     fontWeight = FontWeight.ExtraBold,
                     textAlign = TextAlign.Center
                 )
@@ -371,7 +371,7 @@ fun SignInScreen(
                 Text(
                     text = "Sign in with your email, username, or phone number to sync your profile, chats, games & WeCoins.",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = Color(0xFF334155),
+                    color = WeSlate700,
                     textAlign = TextAlign.Center
                 )
             }
@@ -417,9 +417,9 @@ fun SignInScreen(
                             shape = RoundedCornerShape(14.dp),
                             colors = CardDefaults.outlinedCardColors(
                                 containerColor = Color.White,
-                                contentColor = Color(0xFF0F172A)
+                                contentColor = WeSlate900
                             ),
-                            border = BorderStroke(1.dp, Color(0xFFCBD5E1)),
+                            border = BorderStroke(1.dp, WeSlate300),
                             modifier = Modifier
                                 .height(56.dp)
                                 .testTag("signin_dial_code_picker")
@@ -435,12 +435,12 @@ fun SignInScreen(
                                     "${signInDialCountry.flag} ${signInDialCountry.dialCode}",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = Color(0xFF0F172A)
+                                    color = WeSlate900
                                 )
                                 Icon(
                                     Icons.Filled.ArrowDropDown,
                                     contentDescription = "Select dial code",
-                                    tint = Color(0xFF475569)
+                                    tint = WeSlate600
                                 )
                             }
                         }
@@ -486,7 +486,7 @@ fun SignInScreen(
                             Icon(
                                 imageVector = if (signInPasswordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                                 contentDescription = if (signInPasswordVisible) "Hide password" else "Show password",
-                                tint = Color(0xFF64748B)
+                                tint = WeSlate500
                             )
                         }
                     },
@@ -605,7 +605,7 @@ fun SignInScreen(
                         },
                         colors = CheckboxDefaults.colors(
                             checkedColor = WePurple,
-                            uncheckedColor = Color(0xFF64748B),
+                            uncheckedColor = WeSlate500,
                             checkmarkColor = Color.White
                         ),
                         modifier = Modifier.testTag("remember_me_checkbox")
@@ -614,7 +614,7 @@ fun SignInScreen(
                     Text(
                         text = "Keep me signed in on this device",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Color(0xFF1E293B),
+                        color = WeSlate800,
                         fontWeight = FontWeight.Medium
                     )
                 }
@@ -641,7 +641,7 @@ fun SignInScreen(
                         )
                         Text(
                             text = infoMessage ?: "",
-                            color = Color(0xFF065F46),
+                            color = WeSuccessTextDark,
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium
                         )
@@ -651,9 +651,9 @@ fun SignInScreen(
 
             if (errorMessage != null) {
                 Surface(
-                    color = Color(0xFFFEF2F2),
+                    color = WeErrorContainerLight,
                     shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, Color(0xFFFCA5A5)),
+                    border = BorderStroke(1.dp, WeErrorBorderLight),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("auth_error_box")
@@ -666,11 +666,11 @@ fun SignInScreen(
                         Icon(
                             Icons.Filled.ErrorOutline,
                             contentDescription = "Sign-in error",
-                            tint = Color(0xFFDC2626)
+                            tint = WeErrorRed
                         )
                         Text(
                             text = errorMessage ?: "",
-                            color = Color(0xFF991B1B),
+                            color = WeErrorTextDark,
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium
                         )
@@ -699,14 +699,14 @@ fun SignInScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                HorizontalDivider(modifier = Modifier.weight(1f), color = Color(0xFFE2E8F0))
+                HorizontalDivider(modifier = Modifier.weight(1f), color = WeSlate200)
                 Text(
                     text = "OR",
                     style = MaterialTheme.typography.labelMedium,
-                    color = Color(0xFF64748B),
+                    color = WeSlate500,
                     fontWeight = FontWeight.Bold
                 )
-                HorizontalDivider(modifier = Modifier.weight(1f), color = Color(0xFFE2E8F0))
+                HorizontalDivider(modifier = Modifier.weight(1f), color = WeSlate200)
             }
 
             // Google Sign-In Button
@@ -726,10 +726,10 @@ fun SignInScreen(
                 },
                 enabled = !isSigningIn && !isGoogleSigningIn,
                 shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.2.dp, Color(0xFFCBD5E1)),
+                border = BorderStroke(1.2.dp, WeSlate300),
                 colors = ButtonDefaults.outlinedButtonColors(
                     containerColor = Color.White,
-                    contentColor = Color(0xFF0F172A)
+                    contentColor = WeSlate900
                 ),
                 spinnerColor = WePurple,
                 modifier = Modifier
@@ -748,7 +748,7 @@ fun SignInScreen(
                     text = "Continue with Phone",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF0F172A)
+                    color = WeSlate900
                 )
             }
 
@@ -763,7 +763,7 @@ fun SignInScreen(
                 Text(
                     text = "Don't have an account?",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = Color(0xFF475569)
+                    color = WeSlate600
                 )
                 WeAppTextButton(
                     onClick = {
@@ -929,9 +929,9 @@ private fun TwoFactorLoginDialog(
         onDismiss = onDismiss,
         containerColor = Color.White,
         topBarColor = Color.White,
-        titleColor = Color(0xFF0F172A),
-        subtitleColor = Color(0xFF475569),
-        backIconTint = Color(0xFF0F172A),
+        titleColor = WeSlate900,
+        subtitleColor = WeSlate600,
+        backIconTint = WeSlate900,
         backTestTag = "two_factor_back_button",
         bottomBar = {
             Box(
@@ -964,7 +964,7 @@ private fun TwoFactorLoginDialog(
             Text(
                 "Enter the 6-digit login verification code sent to ${maskedEmail.ifBlank { "your email" }}.",
                 style = MaterialTheme.typography.bodyMedium,
-                color = Color(0xFF334155)
+                color = WeSlate700
             )
             OutlinedTextField(
                 value = codeInput,
@@ -1105,9 +1105,9 @@ internal fun ForgotPasswordResetDialog(
         onDismiss = onDismiss,
         containerColor = Color.White,
         topBarColor = Color.White,
-        titleColor = Color(0xFF0F172A),
-        subtitleColor = Color(0xFF475569),
-        backIconTint = Color(0xFF0F172A),
+        titleColor = WeSlate900,
+        subtitleColor = WeSlate600,
+        backIconTint = WeSlate900,
         backTestTag = "reset_password_back_button",
         bottomBar = {
             if (codeSent) {
@@ -1230,7 +1230,7 @@ internal fun ForgotPasswordResetDialog(
                             Icon(
                                 imageVector = if (showNewPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                                 contentDescription = if (showNewPassword) "Hide password" else "Show password",
-                                tint = Color(0xFF64748B)
+                                tint = WeSlate500
                             )
                         }
                     },
@@ -1253,7 +1253,7 @@ internal fun ForgotPasswordResetDialog(
                             Icon(
                                 imageVector = if (showConfirmPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                                 contentDescription = if (showConfirmPassword) "Hide password" else "Show password",
-                                tint = Color(0xFF64748B)
+                                tint = WeSlate500
                             )
                         }
                     },

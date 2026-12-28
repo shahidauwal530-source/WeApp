@@ -279,7 +279,7 @@ class WeAppFirebaseMessagingService : FirebaseMessagingService() {
         const val GROUP_SOCIAL = "weapp_social"
         const val SUMMARY_CHAT_NOTIFICATION_ID = 0x57454150
         const val SUMMARY_SOCIAL_NOTIFICATION_ID = 0x5745534F
-        const val ACCENT_COLOR_INT = 0xFF7B2FF7.toInt()
+        const val ACCENT_COLOR_INT = 0xFF7C3AED.toInt()
 
         const val EXTRA_TYPE = "push_type"
         const val EXTRA_ID = "push_id"

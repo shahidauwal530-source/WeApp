@@ -542,7 +542,7 @@ fun ChatScreen(
                                                 fontFamily = PoppinsFamily,
                                                 fontSize = 16.sp,
                                                 fontWeight = FontWeight.Bold,
-                                                color = if (isDarkList) Color.White else Color(0xFF1A1525),
+                                                color = if (isDarkList) Color.White else ChatTextPrimaryLight,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f, fill = false)
@@ -551,7 +551,7 @@ fun ChatScreen(
                                                 Icon(
                                                     imageVector = Icons.Filled.NotificationsOff,
                                                     contentDescription = "Muted",
-                                                    tint = Color(0xFF9CA3AF),
+                                                    tint = WeGray400,
                                                     modifier = Modifier.size(15.dp)
                                                 )
                                             }
@@ -604,8 +604,8 @@ fun ChatScreen(
                                             color = when {
                                                 isOtherTyping -> ChatGradientStart
                                                 hasUnread && isDarkList -> Color.White
-                                                hasUnread -> Color(0xFF111827)
-                                                else -> Color(0xFF6B7280)
+                                                hasUnread -> WeGray900
+                                                else -> WeGray500
                                             },
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -623,7 +623,7 @@ fun ChatScreen(
                                                 fontFamily = PoppinsFamily,
                                                 fontSize = 12.sp,
                                                 fontWeight = if (hasUnread) FontWeight.SemiBold else FontWeight.Normal,
-                                                color = if (hasUnread) ChatUnreadGreen else Color(0xFF9CA3AF),
+                                                color = if (hasUnread) ChatUnreadGreen else WeGray400,
                                                 maxLines = 1
                                             )
                                         }
@@ -1425,7 +1425,7 @@ private fun ChatDetailView(
                             textStyle = LocalTextStyle.current.copy(
                                 fontFamily = PoppinsFamily,
                                 fontSize = 14.sp,
-                                color = if (isDark) Color.White else Color(0xFF1A1525)
+                                color = if (isDark) Color.White else ChatTextPrimaryLight
                             ),
                             cursorBrush = SolidColor(ChatGradientStart),
                             modifier = Modifier
@@ -1557,7 +1557,7 @@ private fun ChatDetailView(
                         fontFamily = PoppinsFamily,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
-                        color = if (isDark) Color.White else Color(0xFF1A1525)
+                        color = if (isDark) Color.White else ChatTextPrimaryLight
                     )
                     if (searchQuery.isBlank() && !showStarredOnly) {
                         Box(
@@ -1675,7 +1675,7 @@ private fun ChatDetailView(
                                                 text = msg.text,
                                                 fontFamily = PoppinsFamily,
                                                 fontSize = 12.sp,
-                                                color = if (isDark) Color.White.copy(alpha = 0.8f) else Color(0xFF5A5270),
+                                                color = if (isDark) Color.White.copy(alpha = 0.8f) else ChatTextSecondaryLight,
                                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
                                             )
                                         }
@@ -1711,7 +1711,7 @@ private fun ChatDetailView(
                                             msg.deletedForEveryone -> MaterialTheme.colorScheme.onSurfaceVariant
                                             isMine -> Color.White
                                             isDark -> Color.White
-                                            else -> Color(0xFF1A1525)
+                                            else -> ChatTextPrimaryLight
                                         }
                                         val bubbleShape = RoundedCornerShape(
                                             topStart = 20.dp,
@@ -2171,7 +2171,7 @@ private fun ChatDetailView(
                                                             "failed" -> Icon(
                                                                 imageVector = Icons.Filled.ErrorOutline,
                                                                 contentDescription = "Failed to send",
-                                                                tint = Color(0xFFFF6B6B),
+                                                                tint = WeErrorSoft,
                                                                 modifier = Modifier.size(15.dp)
                                                             )
                                                             else -> {
@@ -2216,7 +2216,7 @@ private fun ChatDetailView(
                                                             Icon(
                                                                 imageVector = Icons.Filled.DeleteOutline,
                                                                 contentDescription = "Delete failed message",
-                                                                tint = Color(0xFFFF8A8A),
+                                                                tint = WeErrorSoftLight,
                                                                 modifier = Modifier.size(20.dp)
                                                             )
                                                         }
@@ -2391,7 +2391,7 @@ private fun ChatDetailView(
                                 text = if (isVoiceCancelledBySlide) "Release to cancel" else "< Slide left to cancel",
                                 fontFamily = PoppinsFamily,
                                 fontSize = 12.sp,
-                                color = if (isVoiceCancelledBySlide) WeRose else Color(0xFF7B738E)
+                                color = if (isVoiceCancelledBySlide) WeRose else ChatVoiceCancelMuted
                             )
                         }
                     }
@@ -2418,7 +2418,7 @@ private fun ChatDetailView(
                                 Icon(
                                     imageVector = Icons.Outlined.EmojiEmotions,
                                     contentDescription = "Emoji",
-                                    tint = if (showEmojiBar) ChatGradientStart else Color(0xFF8C859C)
+                                    tint = if (showEmojiBar) ChatGradientStart else ChatMutedIcon
                                 )
                             }
 
@@ -2434,7 +2434,7 @@ private fun ChatDetailView(
                                         text = "Message...",
                                         fontFamily = PoppinsFamily,
                                         fontSize = 15.sp,
-                                        color = Color(0xFF9891A8)
+                                        color = ChatHintMuted
                                     )
                                 }
                                 BasicTextField(
@@ -2448,7 +2448,7 @@ private fun ChatDetailView(
                                     textStyle = LocalTextStyle.current.copy(
                                         fontFamily = PoppinsFamily,
                                         fontSize = 15.sp,
-                                        color = if (isDark) Color.White else Color(0xFF1A1525)
+                                        color = if (isDark) Color.White else ChatTextPrimaryLight
                                     ),
                                     cursorBrush = SolidColor(ChatGradientStart),
                                     maxLines = 5,
@@ -2468,7 +2468,7 @@ private fun ChatDetailView(
                                 Icon(
                                     imageVector = Icons.Filled.AttachFile,
                                     contentDescription = "Attach media or document",
-                                    tint = Color(0xFF8C859C)
+                                    tint = ChatMutedIcon
                                 )
                             }
 
@@ -2495,7 +2495,7 @@ private fun ChatDetailView(
                                 Icon(
                                     imageVector = Icons.Filled.PhotoCamera,
                                     contentDescription = "Take photo",
-                                    tint = Color(0xFF8C859C)
+                                    tint = ChatMutedIcon
                                 )
                             }
                         }
@@ -3292,7 +3292,7 @@ private fun InCallOverlayDialog(
     ) {
         Surface(
             modifier = Modifier.fillMaxSize(),
-            color = Color(0xFF140D26)
+            color = ChatCallBgDark
         ) {
             Column(
                 modifier = Modifier

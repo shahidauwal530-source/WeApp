@@ -656,8 +656,8 @@ fun NotificationSettingsScreen(
             if (!systemNotifsEnabled) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = Color(0xFF7B2FF7).copy(alpha = 0.12f),
-                    border = BorderStroke(1.dp, Color(0xFF7B2FF7).copy(alpha = 0.35f)),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("notifications_disabled_banner")
@@ -672,7 +672,7 @@ fun NotificationSettingsScreen(
                         Icon(
                             imageVector = Icons.Filled.NotificationsOff,
                             contentDescription = "Notifications disabled",
-                            tint = Color(0xFF7B2FF7)
+                            tint = MaterialTheme.colorScheme.primary
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -704,7 +704,7 @@ fun NotificationSettingsScreen(
                             },
                             modifier = Modifier.testTag("enable_notifications_banner_button")
                         ) {
-                            Text("Enable", color = Color(0xFF7B2FF7), fontWeight = FontWeight.Bold)
+                            Text("Enable", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                         }
                     }
                 }

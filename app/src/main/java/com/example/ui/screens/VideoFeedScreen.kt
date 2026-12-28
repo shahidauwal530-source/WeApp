@@ -229,7 +229,7 @@ fun VideoFeedScreen(
         },
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF06050D))
+            .background(WeMediaBgDark)
     ) {
         when (videosState) {
             is UiState.Loading -> {
@@ -562,7 +562,7 @@ fun VideoFeedScreen(
                                                 .align(Alignment.BottomCenter)
                                                 .size(22.dp)
                                                 .clip(CircleShape)
-                                                .background(if (isFollowing) Color(0xFF10B981) else WeRose)
+                                                .background(if (isFollowing) WeEmerald else WeRose)
                                                 .border(1.5.dp, Color.White, CircleShape)
                                                 .testTag("video_avatar_follow_${reel.id}")
                                                 .clickable { onToggleFollow(reel.authorId, reel.authorName) },
@@ -1111,7 +1111,7 @@ private fun SpinningMusicDisc(
             .clip(CircleShape)
             .background(
                 Brush.radialGradient(
-                    colors = listOf(WePurple, Color(0xFF1F2937), Color.Black)
+                    colors = listOf(WePurple, WeGray800, Color.Black)
                 )
             )
             .border(2.dp, Color.White.copy(alpha = 0.65f), CircleShape),
