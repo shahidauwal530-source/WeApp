@@ -58,28 +58,32 @@ async function ensureCleanIndexes({ force = false } = {}) {
 
     try {
       const walletCol = db.collection('wallettransactions');
-      await walletCol.updateMany(
-        { idempotencyKey: { $in: [null, ''] } },
-        { $unset: { idempotencyKey: '' } }
-      );
       const existingWalletIndexes = await walletCol.indexes().catch(() => []);
+      let hasLegacyWalletIndex = false;
       for (const idx of existingWalletIndexes) {
         if (!idx || idx.name === '_id_' || !idx.unique) continue;
         const keys = Object.keys(idx.key || {});
         const isStandaloneIdempotency = keys.length === 1 && keys[0] === 'idempotencyKey';
-        const isNonSparseCompound =
-          keys.length === 2 && keys.includes('userId') && keys.includes('idempotencyKey') && !idx.sparse;
-        if (isStandaloneIdempotency || isNonSparseCompound) {
-          console.warn(`[DB_INDEX_HEAL] Dropping stale wallettransactions index ${idx.name}`);
-          await walletCol.dropIndex(idx.name).catch(() => {});
+        const isCompoundIdempotency = keys.length === 2 && keys.includes('userId') && keys.includes('idempotencyKey');
+        const hasStringPartial =
+          idx.partialFilterExpression &&
+          idx.partialFilterExpression.idempotencyKey &&
+          idx.partialFilterExpression.idempotencyKey.$type === 'string';
+        if (isStandaloneIdempotency || (isCompoundIdempotency && !hasStringPartial)) {
+          hasLegacyWalletIndex = true;
+          console.warn(
+            `[DB_INDEX_WARN] Legacy wallettransactions index "${idx.name}" detected. Run manually in mongosh: db.wallettransactions.dropIndex("${idx.name}")`
+          );
         }
       }
 
-      await WalletTransaction.syncIndexes().catch((err) => {
-        console.warn('[DB_INDEX_HEAL] WalletTransaction.syncIndexes warning:', err?.message || err);
-      });
+      if (!hasLegacyWalletIndex) {
+        await WalletTransaction.createIndexes().catch((err) => {
+          console.warn('[DB_INDEX_HEAL] WalletTransaction.createIndexes warning:', err?.message || err);
+        });
+      }
     } catch (err) {
-      console.warn('[DB_INDEX_HEAL] wallettransactions cleanup warning:', err?.message || err);
+      console.warn('[DB_INDEX_HEAL] wallettransactions check warning:', err?.message || err);
     }
 
     indexHealCompleted = true;

@@ -16,14 +16,21 @@ import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.media.AudioAttributes
 import android.media.RingtoneManager
+import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
+import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import androidx.core.graphics.drawable.IconCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.data.AppEfficiencyState
 import com.example.data.PushSyncBus
 import com.example.data.UserPreferencesDataStore
+import com.example.data.local.UnreadNotificationEntity
+import com.example.data.local.WeAppDatabase
 import com.example.data.remote.ApiClient
 import com.example.data.remote.RegisterPushTokenRequest
 import com.google.firebase.FirebaseApp
@@ -40,7 +47,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -120,34 +130,120 @@ class WeAppFirebaseMessagingService : FirebaseMessagingService() {
         val data = message.data
         val notifType = data["notifType"].orEmpty().ifBlank { data["type"].orEmpty() }
         val payloadType = data["type"].orEmpty().ifBlank { "sync" }
-        PushSyncBus.emitPushEvent(if (payloadType == "chat") "chat:message" else notifType.ifBlank { payloadType })
+        val isChatMessage = payloadType.equals("chat", ignoreCase = true) ||
+            payloadType.equals("message", ignoreCase = true) ||
+            notifType.equals("chat_message", ignoreCase = true) ||
+            notifType.equals("chat", ignoreCase = true) ||
+            !data["chatId"].isNullOrBlank()
+
+        PushSyncBus.emitPushEvent(if (isChatMessage) "chat:message" else notifType.ifBlank { payloadType })
 
         val isMuted = data["muted"].equals("true", ignoreCase = true)
         val deepLink = parseDeepLinkFromMap(data)
 
-        // Never notify for the chat the user is currently viewing
-        if (deepLink != null &&
-            (deepLink.type == "chat" || deepLink.type == "message") &&
-            deepLink.resolvedId.isNotBlank() &&
-            deepLink.resolvedId == InAppNotificationBus.activeChatId
-        ) {
+        if (isChatMessage) {
+            val chatId = data["chatId"].orEmpty()
+                .ifBlank { data["conversationId"].orEmpty() }
+                .ifBlank { deepLink?.resolvedId.orEmpty() }
+                .trim()
+            if (chatId.isBlank()) return
+
+            // Never notify for the chat the user is currently viewing; keep its unread cleared
+            if (chatId == InAppNotificationBus.activeChatId) {
+                runBlocking(Dispatchers.IO) {
+                    clearChatNotifications(applicationContext, chatId)
+                }
+                return
+            }
+
+            // Muted chats do not produce sound, banner, or tray alert
+            if (isMuted) return
+
+            val senderUid = data["senderUid"].orEmpty().ifBlank { data["actorId"].orEmpty() }
+            val senderName = data["senderName"].orEmpty()
+                .ifBlank { data["actorName"].orEmpty() }
+                .ifBlank { data["title"].orEmpty() }
+                .ifBlank { message.notification?.title.orEmpty() }
+                .ifBlank { "WeApp" }
+            val senderPhoto = data["senderPhoto"].orEmpty()
+                .ifBlank { data["avatarUrl"].orEmpty() }
+                .trim()
+            val messageType = data["messageType"].orEmpty().ifBlank { "text" }.lowercase()
+            val rawMessageText = data["messageText"].orEmpty()
+                .ifBlank { data["body"].orEmpty() }
+                .ifBlank { message.notification?.body.orEmpty() }
+            val imageUrl = data["imageUrl"].orEmpty().trim()
+            val voiceDuration = data["voiceDuration"]?.toIntOrNull() ?: 0
+            val sentAt = data["sentAt"]?.toLongOrNull() ?: System.currentTimeMillis()
+            val isGroup = data["isGroup"].equals("true", ignoreCase = true)
+            val groupName = data["groupName"].orEmpty().trim()
+            val messageId = data["messageId"].orEmpty()
+                .ifBlank { data["notificationId"].orEmpty() }
+                .ifBlank { "${chatId}_${senderUid}_${sentAt}" }
+
+            val formattedPreview = formatChatPreviewText(messageType, rawMessageText, voiceDuration)
+            val bannerTitle = if (isGroup && groupName.isNotBlank()) groupName else senderName
+            val bannerBody = if (isGroup && groupName.isNotBlank()) "$senderName: $formattedPreview" else formattedPreview
+            val chatDeepLink = PushDeepLink(type = "chat", id = chatId, conversationId = chatId)
+
+            if (AppEfficiencyState.isAppInForeground.value) {
+                InAppNotificationBus.emitBanner(
+                    InAppPushBanner(
+                        title = bannerTitle,
+                        body = bannerBody,
+                        avatarUrl = senderPhoto,
+                        deepLink = chatDeepLink
+                    )
+                )
+            } else {
+                val entity = UnreadNotificationEntity(
+                    messageId = messageId,
+                    chatId = chatId,
+                    senderUid = senderUid,
+                    senderName = senderName,
+                    senderPhoto = senderPhoto,
+                    messageText = rawMessageText,
+                    messageType = messageType,
+                    imageUrl = imageUrl,
+                    voiceDuration = voiceDuration,
+                    isGroup = isGroup,
+                    groupName = groupName,
+                    sentAt = sentAt
+                )
+                runBlocking(Dispatchers.IO) {
+                    handleIncomingChatNotification(applicationContext, entity)
+                }
+            }
             return
         }
 
-        // Muted chats update unread badges silently with no banner or sound
+        // Social & other notifications
         if (isMuted) return
 
-        val title = message.notification?.title ?: data["title"] ?: "WeApp"
-        val body = message.notification?.body ?: data["body"] ?: return
-        val avatarUrl = data["avatarUrl"].orEmpty()
+        val title = data["actorName"].orEmpty()
+            .ifBlank { data["title"].orEmpty() }
+            .ifBlank { message.notification?.title.orEmpty() }
+            .ifBlank { "WeApp" }
+        val body = data["body"].orEmpty()
+            .ifBlank { message.notification?.body.orEmpty() }
+            .trim()
+        if (body.isEmpty()) return
+
+        val displayTitle = data["title"].orEmpty().ifBlank { title }
+        val avatarUrl = data["senderPhoto"].orEmpty()
+            .ifBlank { data["avatarUrl"].orEmpty() }
+            .trim()
         val channelId = data["channelId"].orEmpty().ifBlank { resolveChannelId(payloadType, notifType) }
         val badgeCount = data["badge"]?.toIntOrNull() ?: 0
+        val groupKey = data["group"].orEmpty().ifBlank {
+            if (isSocialNotification(payloadType, notifType)) GROUP_SOCIAL else ""
+        }
 
         if (AppEfficiencyState.isAppInForeground.value) {
             if (deepLink != null) {
                 InAppNotificationBus.emitBanner(
                     InAppPushBanner(
-                        title = title,
+                        title = displayTitle,
                         body = body,
                         avatarUrl = avatarUrl,
                         deepLink = deepLink
@@ -155,20 +251,23 @@ class WeAppFirebaseMessagingService : FirebaseMessagingService() {
                 )
             }
         } else {
-            val largeIcon = if (avatarUrl.startsWith("http")) {
-                loadCircularAvatarBitmap(avatarUrl)
-            } else {
-                null
+            runBlocking(Dispatchers.IO) {
+                val largeIcon = if (avatarUrl.startsWith("http")) {
+                    loadCircularAvatarBitmap(avatarUrl)
+                } else {
+                    null
+                }
+                showSocialNotification(
+                    context = applicationContext,
+                    title = displayTitle,
+                    body = body,
+                    channelId = channelId,
+                    groupKey = groupKey,
+                    deepLink = deepLink,
+                    largeIcon = largeIcon,
+                    badgeCount = badgeCount
+                )
             }
-            showPushNotification(
-                context = applicationContext,
-                title = title,
-                body = body,
-                channelId = channelId,
-                deepLink = deepLink,
-                largeIcon = largeIcon,
-                badgeCount = badgeCount
-            )
         }
     }
 
@@ -176,6 +275,10 @@ class WeAppFirebaseMessagingService : FirebaseMessagingService() {
         const val CHANNEL_MESSAGES = "weapp_messages"
         const val CHANNEL_LIKES_COMMENTS = "weapp_likes_comments"
         const val CHANNEL_FOLLOWS = "weapp_follows"
+        const val GROUP_CHATS = "weapp_chats"
+        const val GROUP_SOCIAL = "weapp_social"
+        const val SUMMARY_CHAT_NOTIFICATION_ID = 0x57454150
+        const val SUMMARY_SOCIAL_NOTIFICATION_ID = 0x5745534F
         const val ACCENT_COLOR_INT = 0xFF7B2FF7.toInt()
 
         const val EXTRA_TYPE = "push_type"
@@ -185,11 +288,54 @@ class WeAppFirebaseMessagingService : FirebaseMessagingService() {
         const val EXTRA_REEL_ID = "reelId"
         const val EXTRA_USER_ID = "userId"
 
+        fun isSocialNotification(type: String, notifType: String): Boolean {
+            val t = type.lowercase()
+            val n = notifType.lowercase()
+            return t in setOf("post", "reel", "video", "profile", "follow") ||
+                n in setOf(
+                    "like",
+                    "comment",
+                    "follow",
+                    "reel_like",
+                    "reel_comment",
+                    "following_post",
+                    "following_reel",
+                    "friend_request",
+                    "friend_accepted"
+                )
+        }
+
+        fun formatVoiceDuration(durationSec: Int): String {
+            if (durationSec <= 0) return ""
+            val mins = durationSec / 60
+            val secs = durationSec % 60
+            return "$mins:${secs.toString().padStart(2, '0')}"
+        }
+
+        fun formatChatPreviewText(messageType: String, rawText: String, voiceDuration: Int): String {
+            return when (messageType.lowercase()) {
+                "audio", "voice" -> {
+                    val formattedDur = formatVoiceDuration(voiceDuration)
+                    if (formattedDur.isNotEmpty()) {
+                        "🎤 Voice message ($formattedDur)"
+                    } else {
+                        "🎤 Voice message"
+                    }
+                }
+                "image", "photo" -> rawText.trim().ifBlank { "📷 Photo" }
+                "video" -> rawText.trim().ifBlank { "🎬 Video" }
+                "document" -> rawText.trim().ifBlank { "📄 Document" }
+                "location" -> rawText.trim().ifBlank { "📍 Shared location" }
+                "contact" -> rawText.trim().ifBlank { "👤 Shared contact" }
+                else -> rawText.trim()
+            }
+        }
+
         fun resolveChannelId(type: String, notifType: String = ""): String {
             val raw = notifType.lowercase().ifBlank { type.lowercase() }
             return when {
                 raw.contains("chat") || raw.contains("message") -> CHANNEL_MESSAGES
-                raw.contains("follow") -> CHANNEL_FOLLOWS
+                raw.contains("follow") || raw.contains("friend") -> CHANNEL_FOLLOWS
                 else -> CHANNEL_LIKES_COMMENTS
             }
         }
@@ -246,7 +392,7 @@ class WeAppFirebaseMessagingService : FirebaseMessagingService() {
         fun parseDeepLinkFromMap(data: Map<String, String>): PushDeepLink? {
             val type = data["type"].orEmpty().trim().lowercase()
             val notifType = data["notifType"].orEmpty().trim().lowercase()
-            val conversationId = data["conversationId"].orEmpty().trim()
+            val conversationId = data["conversationId"].orEmpty().ifBlank { data["chatId"].orEmpty() }.trim()
             val postId = data["postId"].orEmpty().trim()
             val reelId = data["reelId"].orEmpty().trim()
             val userId = data["userId"].orEmpty().trim()
@@ -286,7 +432,7 @@ class WeAppFirebaseMessagingService : FirebaseMessagingService() {
                 val type = extras.getString(EXTRA_TYPE) ?: extras.getString("type")
                 val notifType = extras.getString("notifType")
                 val id = extras.getString(EXTRA_ID) ?: extras.getString("id") ?: extras.getString("targetId")
-                val conversationId = extras.getString(EXTRA_CONVERSATION_ID)
+                val conversationId = extras.getString(EXTRA_CONVERSATION_ID) ?: extras.getString("chatId")
                 val postId = extras.getString(EXTRA_POST_ID)
                 val reelId = extras.getString(EXTRA_REEL_ID)
                 val userId = extras.getString(EXTRA_USER_ID)
@@ -301,25 +447,321 @@ class WeAppFirebaseMessagingService : FirebaseMessagingService() {
             return parseDeepLinkFromMap(map)
         }
 
+        private fun hasNotificationPermission(context: Context): Boolean {
+            return Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        }
+
+        suspend fun handleIncomingChatNotification(
+            context: Context,
+            incoming: UnreadNotificationEntity
+        ) = withContext(Dispatchers.IO) {
+            val dao = WeAppDatabase.get(context).unreadNotificationDao()
+            dao.upsert(incoming)
+            postChatNotificationFromStore(context, incoming.chatId, alertUser = true)
+        }
+
+        suspend fun refreshChatNotificationFromStore(
+            context: Context,
+            chatId: String
+        ) = withContext(Dispatchers.IO) {
+            postChatNotificationFromStore(context, chatId, alertUser = false)
+        }
+
+        private suspend fun postChatNotificationFromStore(
+            context: Context,
+            chatId: String,
+            alertUser: Boolean
+        ) {
+            if (!hasNotificationPermission(context)) return
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                ?: return
+            ensureChannels(context)
+
+            val dao = WeAppDatabase.get(context).unreadNotificationDao()
+            val chatMessages = dao.getByChatId(chatId)
+            if (chatMessages.isEmpty()) {
+                manager.cancel(chatId.hashCode())
+                updateChatSummaryNotification(context)
+                return
+            }
+
+            val latest = chatMessages.last()
+            val isGroup = chatMessages.any { it.isGroup }
+            val groupName = chatMessages.lastOrNull { it.groupName.isNotBlank() }?.groupName.orEmpty()
+
+            // Cache circle-cropped sender avatars by senderUid so multi-sender groups reuse bitmaps
+            val personByUid = mutableMapOf<String, Person>()
+            val avatarBitmapByUid = mutableMapOf<String, Bitmap?>()
+            for (msg in chatMessages) {
+                val key = msg.senderUid.ifBlank { msg.senderName }
+                if (key !in personByUid) {
+                    val bmp = if (msg.senderPhoto.startsWith("http")) {
+                        loadCircularAvatarBitmap(msg.senderPhoto)
+                    } else {
+                        null
+                    }
+                    avatarBitmapByUid[key] = bmp
+                    val icon = if (bmp != null) {
+                        IconCompat.createWithBitmap(bmp)
+                    } else {
+                        IconCompat.createWithResource(context, R.mipmap.ic_launcher)
+                    }
+                    personByUid[key] = Person.Builder()
+                        .setName(msg.senderName.ifBlank { "WeApp" })
+                        .setKey(key)
+                        .setIcon(icon)
+                        .build()
+                }
+            }
+
+            val mePerson = Person.Builder()
+                .setName("You")
+                .setKey("weapp_self")
+                .build()
+            val messagingStyle = NotificationCompat.MessagingStyle(mePerson)
+                .setGroupConversation(isGroup && groupName.isNotBlank())
+            if (isGroup && groupName.isNotBlank()) {
+                messagingStyle.setConversationTitle(groupName)
+            }
+
+            var latestImageThumb: Bitmap? = null
+            for (msg in chatMessages) {
+                val key = msg.senderUid.ifBlank { msg.senderName }
+                val senderPerson = personByUid[key]
+                val preview = formatChatPreviewText(msg.messageType, msg.messageText, msg.voiceDuration)
+                val styleMessage = NotificationCompat.MessagingStyle.Message(preview, msg.sentAt, senderPerson)
+
+                if (msg.messageType.equals("image", ignoreCase = true) && msg.imageUrl.startsWith("http")) {
+                    val imgInfo = downloadImageToCacheUri(context, msg.messageId, msg.imageUrl)
+                    if (imgInfo != null) {
+                        runCatching {
+                            context.grantUriPermission(
+                                "com.android.systemui",
+                                imgInfo.uri,
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            )
+                        }
+                        styleMessage.setData("image/jpeg", imgInfo.uri)
+                        latestImageThumb = imgInfo.bitmap
+                    }
+                }
+                messagingStyle.addMessage(styleMessage)
+            }
+
+            val latestKey = latest.senderUid.ifBlank { latest.senderName }
+            val latestAvatar = latestImageThumb ?: avatarBitmapByUid[latestKey]
+            val notificationId = chatId.hashCode()
+
+            // Tap opens exact chatId
+            val openChatIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_TYPE, "chat")
+                putExtra("type", "chat")
+                putExtra(EXTRA_ID, chatId)
+                putExtra("id", chatId)
+                putExtra(EXTRA_CONVERSATION_ID, chatId)
+            }
+            val openPendingIntent = PendingIntent.getActivity(
+                context,
+                ("open_$chatId").hashCode(),
+                openChatIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            // Inline Reply action (FLAG_MUTABLE required by Android 12+ for RemoteInput)
+            val remoteInput = RemoteInput.Builder(ChatNotificationActionReceiver.KEY_TEXT_REPLY)
+                .setLabel("Reply")
+                .build()
+            val replyIntent = Intent(context, ChatNotificationActionReceiver::class.java).apply {
+                action = ChatNotificationActionReceiver.ACTION_REPLY
+                putExtra(ChatNotificationActionReceiver.EXTRA_CHAT_ID, chatId)
+            }
+            val replyPendingIntent = PendingIntent.getBroadcast(
+                context,
+                ("reply_$chatId").hashCode(),
+                replyIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            )
+            val replyAction = NotificationCompat.Action.Builder(
+                android.R.drawable.ic_menu_send,
+                "Reply",
+                replyPendingIntent
+            )
+                .addRemoteInput(remoteInput)
+                .setAllowGeneratedReplies(true)
+                .build()
+
+            // Mark as Read action
+            val markReadIntent = Intent(context, ChatNotificationActionReceiver::class.java).apply {
+                action = ChatNotificationActionReceiver.ACTION_MARK_READ
+                putExtra(ChatNotificationActionReceiver.EXTRA_CHAT_ID, chatId)
+            }
+            val markReadPendingIntent = PendingIntent.getBroadcast(
+                context,
+                ("read_$chatId").hashCode(),
+                markReadIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val markReadAction = NotificationCompat.Action.Builder(
+                android.R.drawable.ic_menu_view,
+                "Mark as read",
+                markReadPendingIntent
+            ).build()
+
+            val builder = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setColor(ACCENT_COLOR_INT)
+                .setStyle(messagingStyle)
+                .setContentTitle(if (isGroup && groupName.isNotBlank()) groupName else latest.senderName)
+                .setContentText(formatChatPreviewText(latest.messageType, latest.messageText, latest.voiceDuration))
+                .setWhen(latest.sentAt)
+                .setShowWhen(true)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(!alertUser)
+                .setDefaults(if (alertUser) NotificationCompat.DEFAULT_SOUND or NotificationCompat.DEFAULT_VIBRATE else 0)
+                .setContentIntent(openPendingIntent)
+                .addAction(replyAction)
+                .addAction(markReadAction)
+                .setGroup(GROUP_CHATS)
+                .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+                .setNumber(chatMessages.size)
+
+            if (latestAvatar != null) {
+                builder.setLargeIcon(latestAvatar)
+            }
+
+            manager.notify(notificationId, builder.build())
+            updateChatSummaryNotification(context)
+        }
+
+        suspend fun updateChatSummaryNotification(context: Context) = withContext(Dispatchers.IO) {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                ?: return@withContext
+            val dao = WeAppDatabase.get(context).unreadNotificationDao()
+            val allUnread = dao.getAllUnread()
+
+            val totalMessages = allUnread.size
+            val groupedByChat = allUnread.groupBy { it.chatId }
+            val totalChats = groupedByChat.size
+
+            if (totalMessages == 0 || totalChats == 0) {
+                manager.cancel(SUMMARY_CHAT_NOTIFICATION_ID)
+                return@withContext
+            }
+            if (!hasNotificationPermission(context)) return@withContext
+
+            ensureChannels(context)
+
+            val msgLabel = if (totalMessages == 1) "message" else "messages"
+            val chatLabel = if (totalChats == 1) "chat" else "chats"
+            val summaryText = "$totalMessages $msgLabel from $totalChats $chatLabel"
+
+            val inboxStyle = NotificationCompat.InboxStyle()
+                .setBigContentTitle("WeApp")
+                .setSummaryText(summaryText)
+            for ((_, msgs) in groupedByChat.entries.sortedByDescending { it.value.last().sentAt }.take(6)) {
+                val last = msgs.last()
+                val label = if (last.isGroup && last.groupName.isNotBlank()) {
+                    "${last.groupName} (${last.senderName})"
+                } else {
+                    last.senderName
+                }
+                val preview = formatChatPreviewText(last.messageType, last.messageText, last.voiceDuration)
+                inboxStyle.addLine("$label: $preview")
+            }
+
+            val openAppIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                if (totalChats == 1) {
+                    val onlyChatId = groupedByChat.keys.first()
+                    putExtra(EXTRA_TYPE, "chat")
+                    putExtra("type", "chat")
+                    putExtra(EXTRA_ID, onlyChatId)
+                    putExtra("id", onlyChatId)
+                    putExtra(EXTRA_CONVERSATION_ID, onlyChatId)
+                }
+            }
+            val openAppPendingIntent = PendingIntent.getActivity(
+                context,
+                SUMMARY_CHAT_NOTIFICATION_ID,
+                openAppIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val summary = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setColor(ACCENT_COLOR_INT)
+                .setContentTitle("WeApp")
+                .setContentText(summaryText)
+                .setSubText(summaryText)
+                .setStyle(inboxStyle)
+                .setGroup(GROUP_CHATS)
+                .setGroupSummary(true)
+                .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+                .setAutoCancel(true)
+                .setContentIntent(openAppPendingIntent)
+                .setNumber(totalMessages)
+                .build()
+
+            manager.notify(SUMMARY_CHAT_NOTIFICATION_ID, summary)
+        }
+
+        suspend fun clearChatNotifications(context: Context, chatId: String) = withContext(Dispatchers.IO) {
+            val clean = chatId.trim()
+            if (clean.isEmpty()) return@withContext
+            runCatching {
+                WeAppDatabase.get(context).unreadNotificationDao().deleteByChatId(clean)
+            }
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            manager?.cancel(clean.hashCode())
+            updateChatSummaryNotification(context)
+        }
+
         fun showPushNotification(
             context: Context,
             title: String,
             body: String,
             channelId: String = CHANNEL_MESSAGES,
             deepLink: PushDeepLink? = null,
-            largeIcon: Bitmap? = null,
+            avatarUrl: String = "",
             badgeCount: Int = 0
         ) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-                PackageManager.PERMISSION_GRANTED
-            ) {
-                return
+            val isSocial = deepLink != null && isSocialNotification(deepLink.type, "")
+            val groupKey = if (deepLink?.type == "chat") GROUP_CHATS else if (isSocial) GROUP_SOCIAL else ""
+            val largeIcon = if (avatarUrl.startsWith("http")) {
+                loadCircularAvatarBitmap(avatarUrl)
+            } else {
+                null
             }
+            showSocialNotification(
+                context = context,
+                title = title,
+                body = body,
+                channelId = channelId,
+                groupKey = groupKey,
+                deepLink = deepLink,
+                largeIcon = largeIcon,
+                badgeCount = badgeCount
+            )
+        }
 
+        private fun showSocialNotification(
+            context: Context,
+            title: String,
+            body: String,
+            channelId: String,
+            groupKey: String,
+            deepLink: PushDeepLink?,
+            largeIcon: Bitmap?,
+            badgeCount: Int
+        ) {
+            if (!hasNotificationPermission(context)) return
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                 ?: return
-
             ensureChannels(context)
 
             val intent = Intent(context, MainActivity::class.java).apply {
@@ -336,7 +778,7 @@ class WeAppFirebaseMessagingService : FirebaseMessagingService() {
                 }
             }
 
-            val requestCode = ((deepLink?.type ?: "gen") + "_" + (deepLink?.resolvedId ?: title)).hashCode()
+            val requestCode = ((deepLink?.type ?: "soc") + "_" + (deepLink?.resolvedId ?: title) + "_" + System.currentTimeMillis()).hashCode()
             val pendingIntent = PendingIntent.getActivity(
                 context,
                 requestCode,
@@ -344,11 +786,7 @@ class WeAppFirebaseMessagingService : FirebaseMessagingService() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
-            val priority = if (channelId == CHANNEL_MESSAGES) {
-                NotificationCompat.PRIORITY_HIGH
-            } else {
-                NotificationCompat.PRIORITY_DEFAULT
-            }
+            val fallbackIcon = largeIcon ?: BitmapFactory.decodeResource(context.resources, R.mipmap.ic_launcher)
 
             val builder = NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(R.mipmap.ic_launcher)
@@ -356,35 +794,109 @@ class WeAppFirebaseMessagingService : FirebaseMessagingService() {
                 .setContentTitle(title)
                 .setContentText(body)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-                .setPriority(priority)
-                .setCategory(
-                    if (channelId == CHANNEL_MESSAGES) NotificationCompat.CATEGORY_MESSAGE
-                    else NotificationCompat.CATEGORY_SOCIAL
-                )
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setCategory(NotificationCompat.CATEGORY_SOCIAL)
                 .setAutoCancel(true)
                 .setDefaults(NotificationCompat.DEFAULT_SOUND or NotificationCompat.DEFAULT_VIBRATE)
                 .setContentIntent(pendingIntent)
 
-            if (largeIcon != null) {
-                builder.setLargeIcon(largeIcon)
+            if (fallbackIcon != null) {
+                builder.setLargeIcon(fallbackIcon)
+            }
+            if (groupKey.isNotBlank()) {
+                builder.setGroup(groupKey)
             }
             if (badgeCount > 0) {
                 builder.setNumber(badgeCount)
             }
 
-            val notificationId = if (deepLink != null && deepLink.type == "chat") {
-                deepLink.resolvedId.hashCode()
-            } else {
-                (System.currentTimeMillis() % Int.MAX_VALUE).toInt()
-            }
+            val notificationId = (System.currentTimeMillis() % Int.MAX_VALUE).toInt()
             manager.notify(notificationId, builder.build())
+
+            if (groupKey == GROUP_SOCIAL) {
+                updateSocialSummaryNotification(context, manager, channelId)
+            }
+        }
+
+        private fun updateSocialSummaryNotification(
+            context: Context,
+            manager: NotificationManager,
+            channelId: String
+        ) {
+            val activeSocialCount = manager.activeNotifications.count {
+                it.id != SUMMARY_SOCIAL_NOTIFICATION_ID && it.notification.group == GROUP_SOCIAL
+            }
+            if (activeSocialCount <= 0) {
+                manager.cancel(SUMMARY_SOCIAL_NOTIFICATION_ID)
+                return
+            }
+            val label = if (activeSocialCount == 1) "notification" else "notifications"
+            val summaryText = "$activeSocialCount new $label"
+
+            val openIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                context,
+                SUMMARY_SOCIAL_NOTIFICATION_ID,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val summary = NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setColor(ACCENT_COLOR_INT)
+                .setContentTitle("WeApp")
+                .setContentText(summaryText)
+                .setSubText(summaryText)
+                .setGroup(GROUP_SOCIAL)
+                .setGroupSummary(true)
+                .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+                .setAutoCancel(true)
+                .setContentIntent(pendingIntent)
+                .setNumber(activeSocialCount)
+                .build()
+
+            manager.notify(SUMMARY_SOCIAL_NOTIFICATION_ID, summary)
+        }
+
+        private data class CachedImage(val uri: Uri, val bitmap: Bitmap)
+
+        private fun downloadImageToCacheUri(context: Context, messageId: String, urlStr: String): CachedImage? {
+            return runCatching {
+                val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 3500
+                    readTimeout = 3500
+                    doInput = true
+                }
+                conn.connect()
+                val raw = conn.inputStream.use { BitmapFactory.decodeStream(it) } ?: return null
+                val maxSide = 720
+                val scale = minOf(maxSide.toFloat() / raw.width, maxSide.toFloat() / raw.height, 1f)
+                val targetW = (raw.width * scale).toInt().coerceAtLeast(1)
+                val targetH = (raw.height * scale).toInt().coerceAtLeast(1)
+                val resized = Bitmap.createScaledBitmap(raw, targetW, targetH, true)
+
+                val dir = File(context.cacheDir, "notif_images").apply { mkdirs() }
+                // Clean old cached notification images so cache stays tiny
+                dir.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 24L * 60 * 60 * 1000 }
+                    ?.forEach { it.delete() }
+
+                val safeName = messageId.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(64)
+                val file = File(dir, "img_$safeName.jpg")
+                FileOutputStream(file).use { out ->
+                    resized.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                }
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                CachedImage(uri, resized)
+            }.getOrNull()
         }
 
         private fun loadCircularAvatarBitmap(urlStr: String): Bitmap? {
             return runCatching {
                 val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 2500
-                    readTimeout = 2500
+                    connectTimeout = 3000
+                    readTimeout = 3000
                     doInput = true
                 }
                 conn.connect()

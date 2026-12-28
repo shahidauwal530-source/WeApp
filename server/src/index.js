@@ -141,6 +141,9 @@ app.use(async (err, req, res, _next) => {
   if (err && /CORS policy/i.test(err.message || '')) {
     return res.status(403).json({ error: 'CORS origin not permitted.' });
   }
+  if (err && err.name === 'CastError') {
+    return res.status(400).json({ error: 'Invalid resource ID format.' });
+  }
   const status = err && err.status ? err.status : 500;
   if (status >= 500) {
     console.error('[SERVER_ERROR]', err);

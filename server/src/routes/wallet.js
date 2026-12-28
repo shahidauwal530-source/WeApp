@@ -5,6 +5,7 @@ const { withdrawRateLimiter } = require('../middleware/rateLimiters');
 const { cleanString, cleanInt, rejectSuspiciousPayload } = require('../middleware/sanitize');
 const { logSecurityEvent, getClientIp, getDeviceKey } = require('../utils/securityAudit');
 const { notifyUser } = require('../services/notificationService');
+const { createIdempotentWalletTransaction } = require('../utils/walletTx');
 
 const router = express.Router();
 
@@ -84,11 +85,12 @@ router.post('/claim-daily', requireAuth, async (req, res, next) => {
       return res.status(429).json({ error: 'Daily bonus already claimed. Please come back in 24 hours.' });
     }
 
-    await WalletTransaction.create({
+    await createIdempotentWalletTransaction(WalletTransaction, {
       userId: req.userId,
       title: 'Daily Check-In Bonus',
       txType: 'earn',
-      amount: DAILY_BONUS_COINS
+      amount: DAILY_BONUS_COINS,
+      idempotencyKey: cleanString(req.body?.idempotencyKey, 120, '') || undefined
     });
 
     notifyUser({
@@ -121,13 +123,16 @@ router.post('/watch-video', requireAuth, async (req, res, next) => {
     }
 
     const awardedCoins = 10;
-    await WalletTransaction.create({
+    const txRes = await createIdempotentWalletTransaction(WalletTransaction, {
       userId: req.userId,
       title: 'Video Reel Watch Reward',
       txType: 'earn',
       amount: awardedCoins,
       idempotencyKey
     });
+    if (txRes.duplicate) {
+      return res.json({ user: toPrivateUser(req.user), awardedCoins: 0 });
+    }
 
     const updated = await User.findOneAndUpdate(
       { userId: req.userId },
@@ -168,13 +173,16 @@ router.post('/upgrade-plan', requireAuth, async (req, res, next) => {
       return res.status(payment.statusCode || 402).json({ error: payment.error });
     }
 
-    await WalletTransaction.create({
+    const planTx = await createIdempotentWalletTransaction(WalletTransaction, {
       userId: req.userId,
       title: `${plan} Plan Bonus`,
       txType: 'earn',
       amount: bonusCoins,
       idempotencyKey: paystackIdempotencyKey
     });
+    if (planTx.duplicate) {
+      return res.status(409).json({ error: 'This payment reference has already been redeemed.' });
+    }
 
     const updated = await User.findOneAndUpdate(
       { userId: req.userId },
@@ -273,7 +281,7 @@ router.post('/withdraw', requireAuth, requireEmailVerified, withdrawRateLimiter,
       idempotencyKey
     });
 
-    await WalletTransaction.create({
+    await createIdempotentWalletTransaction(WalletTransaction, {
       userId: req.userId,
       title: `Withdrawal (${payoutMethod})`,
       txType: 'withdraw',

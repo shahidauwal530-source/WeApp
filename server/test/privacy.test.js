@@ -176,7 +176,12 @@ function wrapDoc(store, raw) {
 function createFakeModel(store, name) {
   if (!store[name]) store[name] = [];
   let seq = 1;
-  const nextId = () => `${name.toLowerCase()}_${Date.now()}_${seq++}`;
+  let nameHash = 0;
+  for (let i = 0; i < name.length; i += 1) {
+    nameHash = (nameHash * 31 + name.charCodeAt(i)) & 0xffffff;
+  }
+  const prefix = nameHash.toString(16).padStart(6, '0');
+  const nextId = () => `${prefix}${Date.now().toString(16).slice(-12).padStart(12, '0')}${(seq++).toString(16).padStart(6, '0')}`;
   return {
     modelName: name,
     db: { readyState: 1 },

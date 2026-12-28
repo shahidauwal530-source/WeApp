@@ -877,6 +877,7 @@ private fun ChatDetailView(
     var recordedWaveform by remember { mutableStateOf<List<Int>>(emptyList()) }
     var voiceRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var voiceOutputFile by remember { mutableStateOf<File?>(null) }
+    var voiceRecordStartMs by remember { mutableLongStateOf(0L) }
 
     // Audio playback state
     var playingAudioId by remember { mutableStateOf<String?>(null) }
@@ -927,6 +928,7 @@ private fun ChatDetailView(
             rec.start()
             voiceRecorder = rec
             voiceOutputFile = outFile
+            voiceRecordStartMs = System.currentTimeMillis()
             true
         }.getOrElse { err ->
             onShowMessage(err.localizedMessage ?: "Microphone unavailable")
@@ -941,17 +943,28 @@ private fun ChatDetailView(
     fun finishVoiceRecording(sendNote: Boolean) {
         val rec = voiceRecorder
         val file = voiceOutputFile
-        val duration = recordedSeconds.coerceAtLeast(1)
+        val elapsedSec = if (voiceRecordStartMs > 0L) {
+            ((System.currentTimeMillis() - voiceRecordStartMs) / 1000L).toInt()
+        } else {
+            recordedSeconds
+        }
+        val duration = maxOf(elapsedSec, recordedSeconds).coerceAtLeast(1)
         val wave = recordedWaveform.ifEmpty { listOf(28, 52, 74, 42, 68, 90, 56, 38, 62, 48) }
         voiceRecorder = null
         voiceOutputFile = null
+        voiceRecordStartMs = 0L
         isRecordingVoice = false
 
-        runCatching { rec?.stop() }
+        val stopOk = runCatching { rec?.stop(); true }.getOrDefault(false)
         runCatching { rec?.release() }
 
         if (!sendNote || file == null || !file.exists()) {
             file?.delete()
+            return
+        }
+        if (!stopOk || file.length() < 256L) {
+            file.delete()
+            onShowMessage("Hold longer to record a voice message")
             return
         }
 
@@ -962,7 +975,8 @@ private fun ChatDetailView(
                 audioUri = Uri.fromFile(file),
                 fileNameHint = "voice_${duration}s.m4a",
                 cloudName = BuildConfig.CLOUDINARY_CLOUD_NAME,
-                uploadPreset = BuildConfig.CLOUDINARY_UPLOAD_PRESET
+                uploadPreset = BuildConfig.CLOUDINARY_UPLOAD_PRESET,
+                durationSec = duration
             )
             file.delete()
             isUploadingMedia = false
@@ -1140,6 +1154,7 @@ private fun ChatDetailView(
         modifier = Modifier
             .fillMaxSize()
             .background(chatFeedBackground)
+            .navigationBarsPadding()
             .imePadding()
     ) {
         // Full-width purple gradient header bar

@@ -16,6 +16,7 @@ const { getBlockedUserIdsFor, areUsersBlocked } = require('../utils/blocks');
 const { canView, getFriendIdsFor } = require('../utils/privacy');
 const { getClientIp, getDeviceKey } = require('../utils/securityAudit');
 const { notifyUser } = require('../services/notificationService');
+const { createIdempotentWalletTransaction } = require('../utils/walletTx');
 
 const router = express.Router();
 
@@ -525,11 +526,12 @@ router.post('/challenges', requireAuth, async (req, res, next) => {
       if (!debited) {
         return res.status(400).json({ error: 'Insufficient WeCoins for this challenge stake.' });
       }
-      await WalletTransaction.create({
+      await createIdempotentWalletTransaction(WalletTransaction, {
         userId: req.userId,
         title: `Game Challenge Stake (${gameName})`,
         txType: 'spend',
-        amount: -stakeCoins
+        amount: -stakeCoins,
+        idempotencyKey: cleanString(req.body?.idempotencyKey, 120, '') || undefined
       });
     }
 
@@ -662,11 +664,12 @@ router.post('/challenges/:challengeId/accept', requireAuth, async (req, res, nex
       if (!debited) {
         return res.status(400).json({ error: 'Insufficient WeCoins to match this stake.' });
       }
-      await WalletTransaction.create({
+      await createIdempotentWalletTransaction(WalletTransaction, {
         userId: req.userId,
         title: `Matched Stake: ${challenge.gameName}`,
         txType: 'spend',
-        amount: -stake
+        amount: -stake,
+        idempotencyKey: cleanString(req.body?.idempotencyKey, 120, '') || `accept_stake_${challengeId}_${req.userId}`
       });
     }
 
@@ -756,11 +759,12 @@ router.post('/challenges/:challengeId/complete', requireAuth, async (req, res, n
 
     const prizeCoins = Math.max(0, Number(challenge.stakeCoins || 0) * 2) + 20;
     await User.updateOne({ userId: winnerId }, { $inc: { coins: prizeCoins } });
-    await WalletTransaction.create({
+    await createIdempotentWalletTransaction(WalletTransaction, {
       userId: winnerId,
       title: `Won ${challenge.gameName} Challenge`,
       txType: 'earn',
-      amount: prizeCoins
+      amount: prizeCoins,
+      idempotencyKey: `match_prize_${challengeId}_${winnerId}`
     });
 
     if (Match && typeof Match.create === 'function' && loserId) {

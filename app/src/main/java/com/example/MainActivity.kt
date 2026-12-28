@@ -11,10 +11,14 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -831,10 +835,16 @@ private fun MainWeAppScaffold(
     val density = androidx.compose.ui.platform.LocalDensity.current
     val isImeVisible = androidx.compose.foundation.layout.WindowInsets.ime.getBottom(density) > 0
 
-    // Keep activeChatId synced so neither FCM nor Socket.IO shows a banner for the open chat
+    // Keep activeChatId synced and clear any saved tray notifications for the open chat
     DisposableEffect(activeChatId, currentTab, secondaryRoute) {
-        InAppNotificationBus.activeChatId =
+        val visibleChatId =
             if (secondaryRoute == SecondaryRoute.NONE && currentTab == MainTab.CHAT) activeChatId else null
+        InAppNotificationBus.activeChatId = visibleChatId
+        if (!visibleChatId.isNullOrBlank()) {
+            scope.launch(Dispatchers.IO) {
+                WeAppFirebaseMessagingService.clearChatNotifications(context, visibleChatId)
+            }
+        }
         onDispose {
             InAppNotificationBus.activeChatId = null
         }
@@ -865,6 +875,9 @@ private fun MainWeAppScaffold(
                 secondaryRoute = SecondaryRoute.NONE
                 currentTab = MainTab.CHAT
                 viewModel.openChat(link.resolvedId)
+                scope.launch(Dispatchers.IO) {
+                    WeAppFirebaseMessagingService.clearChatNotifications(context, link.resolvedId)
+                }
             }
             "post", "like_post", "comment_post", "following_post" -> {
                 secondaryRoute = SecondaryRoute.NONE
@@ -907,10 +920,31 @@ private fun MainWeAppScaffold(
         }
     }
 
+    val showBottomBar = secondaryRoute == SecondaryRoute.NONE &&
+        currentTab in setOf(
+            MainTab.HOME,
+            MainTab.VIDEO,
+            MainTab.GAME,
+            MainTab.CHAT,
+            MainTab.PROFILE
+        ) &&
+        !(currentTab == MainTab.CHAT && activeChatId != null) &&
+        !isImeVisible
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
-            if (secondaryRoute == SecondaryRoute.NONE && !isImeVisible) {
+            AnimatedVisibility(
+                visible = showBottomBar,
+                enter = slideInVertically(
+                    initialOffsetY = { it },
+                    animationSpec = tween(durationMillis = 220)
+                ) + fadeIn(animationSpec = tween(durationMillis = 180)),
+                exit = slideOutVertically(
+                    targetOffsetY = { it },
+                    animationSpec = tween(durationMillis = 180)
+                ) + fadeOut(animationSpec = tween(durationMillis = 140))
+            ) {
                 WeAppBottomBar(
                     currentTab = currentTab,
                     strings = strings,
@@ -922,10 +956,12 @@ private fun MainWeAppScaffold(
             }
         }
     ) { innerPadding ->
+        val bottomInset = innerPadding.calculateBottomPadding()
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(bottom = innerPadding.calculateBottomPadding())
+                .padding(bottom = bottomInset)
+                .consumeWindowInsets(PaddingValues(bottom = bottomInset))
         ) {
             when (secondaryRoute) {
                 SecondaryRoute.WALLET -> WalletScreen(

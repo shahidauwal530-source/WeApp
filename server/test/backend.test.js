@@ -942,6 +942,7 @@ test('ranked feed algorithm, Reels For You 70/30 mix, and Elo rating math behave
   };
   Module._load = function mockAlgoLoad(request, parent, isMain) {
     if (request === 'express') return { Router: noopRouter };
+    if (request === 'mongoose') return { isValidObjectId: (v) => /^[0-9a-fA-F]{24}$/.test(String(v)) };
     if (request === '../models') return {};
     if (request === '../middleware/auth') return { requireAuth: () => {}, requireEmailVerified: () => {} };
     if (request === '../middleware/rateLimiters') return { postRateLimiter: () => {}, commentRateLimiter: () => {} };
@@ -1023,4 +1024,276 @@ test('ranked feed algorithm, Reels For You 70/30 mix, and Elo rating math behave
   assert.match(gamesRouter.getIsoWeekKey(new Date('2026-12-27T00:00:00Z')), /^\d{4}-W\d{2}$/);
   assert.equal(gamesRouter.getMonthKey(new Date('2026-12-27T00:00:00Z')), '2026-12');
 });
+
+test('Error 1 fix: VideoReel routes accept UUID clientReelId and valid ObjectId without CastError', () => {
+  const videosSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/videos.js'), 'utf8');
+  const reelsSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/reels.js'), 'utf8');
+  const indexSrc = fs.readFileSync(path.join(serverRoot, 'src/index.js'), 'utf8');
+
+  assert.equal(videosSrc.includes('VideoReel.findById('), false, 'videos.js must not call raw VideoReel.findById');
+  assert.equal(reelsSrc.includes('VideoReel.findById('), false, 'reels.js must not call raw VideoReel.findById');
+  assert.ok(videosSrc.includes('clientReelId'), 'videos.js must query real schema field clientReelId for UUIDs');
+  assert.ok(indexSrc.includes("err.name === 'CastError'"), 'index.js must handle CastError globally');
+  assert.ok(indexSrc.includes('status(400)'), 'global CastError handler must return 400');
+
+  const uuid = 'fac453c0-10cf-4ed8-9097-74169aac9411';
+  const oid = '507f1f77bcf86cd799439011';
+  const hexRe = /^[0-9a-fA-F]{24}$/;
+  assert.equal(hexRe.test(uuid), false);
+  assert.equal(hexRe.test(oid), true);
+  assert.equal(hexRe.test('not-a-valid!'), false);
+
+  const originalLoad = Module._load;
+  Module._load = function patchedLoad(request, parent, isMain) {
+    if (request === 'express') {
+      return { Router: () => ({ get() {}, post() {}, delete() {}, patch() {} }) };
+    }
+    if (request === 'mongoose') {
+      return { isValidObjectId: (v) => hexRe.test(String(v)) };
+    }
+    if (request === '../middleware/sanitize') {
+      return {
+        cleanString: (v, max = 120, fallback = '') => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : fallback)
+      };
+    }
+    if (request.startsWith('../')) return {};
+    return originalLoad.call(this, request, parent, isMain);
+  };
+  try {
+    const modPath = path.join(serverRoot, 'src/routes/videos.js');
+    delete require.cache[modPath];
+    const videosRouter = require(modPath);
+    assert.deepEqual(videosRouter.buildReelIdFilter(uuid), { clientReelId: uuid });
+    assert.deepEqual(videosRouter.buildReelIdFilter(oid), { _id: oid });
+    assert.equal(videosRouter.buildReelIdFilter(''), null);
+  } finally {
+    Module._load = originalLoad;
+  }
+});
+
+test('Error 2 fix: upsertMemberState updates atomically with arrayFilters and handles 2 concurrent users without VersionError', async () => {
+  const chatDoc = {
+    chatId: 'dm_u1__u2',
+    participantIds: ['u1', 'u2'],
+    memberStates: []
+  };
+  let saveCalled = false;
+  chatDoc.save = async () => {
+    saveCalled = true;
+    throw new Error('VersionError: document.save() must not be called');
+  };
+
+  const fakeChatThread = {
+    async findOne() {
+      return chatDoc;
+    },
+    async findOneAndUpdate(filter, update, opts = {}) {
+      if (filter['memberStates.userId'] && typeof filter['memberStates.userId'] === 'string') {
+        const uid = filter['memberStates.userId'];
+        const entry = chatDoc.memberStates.find((s) => s.userId === uid);
+        if (!entry) return null;
+        assert.ok(Array.isArray(opts.arrayFilters), 'must pass arrayFilters');
+        assert.equal(opts.returnDocument, 'after', 'must use returnDocument: after');
+        if (update.$set && update.$set['memberStates.$[m].lastReadAt'] !== undefined) {
+          entry.lastReadAt = update.$set['memberStates.$[m].lastReadAt'];
+        }
+        if (update.$set && update.$set['memberStates.$[m].isMuted'] !== undefined) {
+          entry.isMuted = update.$set['memberStates.$[m].isMuted'];
+        }
+        return { ...chatDoc, memberStates: chatDoc.memberStates.map((s) => ({ ...s })) };
+      }
+      if (filter['memberStates.userId'] && filter['memberStates.userId'].$ne) {
+        const uid = filter['memberStates.userId'].$ne;
+        if (chatDoc.memberStates.some((s) => s.userId === uid)) return null;
+        chatDoc.memberStates.push({ ...update.$push.memberStates });
+        assert.equal(opts.returnDocument, 'after');
+        return { ...chatDoc, memberStates: chatDoc.memberStates.map((s) => ({ ...s })) };
+      }
+      return null;
+    }
+  };
+
+  const originalLoad = Module._load;
+  Module._load = function patchedLoad(request, parent, isMain) {
+    if (request === '../models') return { ChatThread: fakeChatThread, ChatMessage: {} };
+    if (request === './blocks') return { getBlockedUserIdsFor: async () => new Set() };
+    if (request === '../realtime/socketServer') return { emitToUser() {} };
+    return originalLoad.call(this, request, parent, isMain);
+  };
+  try {
+    const modPath = path.join(serverRoot, 'src/utils/chatUnread.js');
+    delete require.cache[modPath];
+    const { upsertMemberState } = require(modPath);
+    const t1 = new Date('2026-12-28T09:00:00Z');
+    const t2 = new Date('2026-12-28T09:00:01Z');
+
+    const [res1, res2] = await Promise.all([
+      upsertMemberState('dm_u1__u2', 'u1', { lastReadAt: t1 }),
+      upsertMemberState('dm_u1__u2', 'u2', { lastReadAt: t2 })
+    ]);
+    assert.equal(saveCalled, false);
+    assert.ok(res1 && res2);
+    assert.equal(chatDoc.memberStates.length, 2);
+    assert.equal(chatDoc.memberStates.find((s) => s.userId === 'u1').lastReadAt.getTime(), t1.getTime());
+    assert.equal(chatDoc.memberStates.find((s) => s.userId === 'u2').lastReadAt.getTime(), t2.getTime());
+
+    // Subsequent update mutates existing entry cleanly without duplicating
+    const t3 = new Date('2026-12-28T09:05:00Z');
+    await upsertMemberState('dm_u1__u2', 'u1', { lastReadAt: t3, isMuted: true });
+    assert.equal(chatDoc.memberStates.length, 2);
+    assert.equal(chatDoc.memberStates.find((s) => s.userId === 'u1').isMuted, true);
+    assert.equal(chatDoc.memberStates.find((s) => s.userId === 'u1').lastReadAt.getTime(), t3.getTime());
+  } finally {
+    Module._load = originalLoad;
+  }
+});
+
+test('Error 3 fix: WalletTransaction generates UUID idempotencyKey, uses partial index, and handles duplicate E11000', async () => {
+  const commerceSrc = fs.readFileSync(path.join(serverRoot, 'src/models/Commerce.js'), 'utf8');
+  const dbSrc = fs.readFileSync(path.join(serverRoot, 'src/config/db.js'), 'utf8');
+  const gamesSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/games.js'), 'utf8');
+
+  assert.ok(commerceSrc.includes("partialFilterExpression: { idempotencyKey: { $type: 'string' } }"));
+  assert.ok(commerceSrc.includes('crypto.randomUUID()'));
+  assert.equal(dbSrc.includes('walletCol.dropIndex'), false, 'must not auto-drop production wallet index');
+  assert.equal(gamesSrc.includes('WalletTransaction.create('), false, 'games.js must use createIdempotentWalletTransaction');
+
+  const { createIdempotentWalletTransaction } = require(path.join(serverRoot, 'src/utils/walletTx.js'));
+  const store = new Map();
+  const fakeWalletTx = {
+    findOne(filter) {
+      const k = `${filter.userId}::${filter.idempotencyKey}`;
+      return { lean: async () => store.get(k) || null };
+    },
+    async create(doc) {
+      const k = `${doc.userId}::${doc.idempotencyKey}`;
+      if (store.has(k)) {
+        const dupErr = new Error('E11000 duplicate key error');
+        dupErr.code = 11000;
+        throw dupErr;
+      }
+      const saved = { _id: `tx_${store.size + 1}`, ...doc };
+      store.set(k, saved);
+      return saved;
+    }
+  };
+
+  // Two transactions without explicit keys both succeed with distinct UUID keys
+  const a = await createIdempotentWalletTransaction(fakeWalletTx, {
+    userId: 'u1',
+    title: 'Stake 1',
+    txType: 'spend',
+    amount: -50
+  });
+  const b = await createIdempotentWalletTransaction(fakeWalletTx, {
+    userId: 'u1',
+    title: 'Stake 2',
+    txType: 'spend',
+    amount: -50
+  });
+  assert.equal(a.duplicate, false);
+  assert.equal(b.duplicate, false);
+  assert.notEqual(a.doc.idempotencyKey, b.doc.idempotencyKey);
+  assert.match(a.doc.idempotencyKey, /^[0-9a-f-]{36}$/i);
+
+  // Duplicate key returns existing transaction instead of E11000 500
+  const first = await createIdempotentWalletTransaction(fakeWalletTx, {
+    userId: 'u1',
+    title: 'Prize',
+    txType: 'earn',
+    amount: 100,
+    idempotencyKey: 'match_prize_c1_u1'
+  });
+  const second = await createIdempotentWalletTransaction(fakeWalletTx, {
+    userId: 'u1',
+    title: 'Prize',
+    txType: 'earn',
+    amount: 100,
+    idempotencyKey: 'match_prize_c1_u1'
+  });
+  assert.equal(first.duplicate, false);
+  assert.equal(second.duplicate, true);
+  assert.equal(second.doc._id, first.doc._id);
+});
+
+test('FCM notification service builds real chat/social data maps and sends data-only Android payloads', () => {
+  const notifSrc = fs.readFileSync(path.join(serverRoot, 'src/services/notificationService.js'), 'utf8');
+  assert.match(notifSrc, /const androidDataOnly = dataMap\?\.type === 'chat' \|\| dataMap\?\.group === GROUP_SOCIAL;/);
+  assert.match(notifSrc, /if \(!isMuted && !androidDataOnly\)/);
+
+  const originalLoad = Module._load;
+  Module._load = function patchedLoad(request, parent, isMain) {
+    if (request === '../models') return {};
+    if (request === '../config/firebase') return { admin: null, hasServiceAccount: false };
+    if (request === '../utils/blocks') return { areUsersBlocked: async () => false };
+    if (request === '../realtime/socketServer') return { emitToUser() {}, isUserViewingChat: () => false };
+    return originalLoad.call(this, request, parent, isMain);
+  };
+
+  try {
+    const svcPath = path.join(serverRoot, 'src/services/notificationService.js');
+    delete require.cache[svcPath];
+    const svc = require(svcPath);
+
+    const chatData = svc.buildFcmDataMap({
+      payloadType: 'chat',
+      notifType: 'chat_message',
+      targetId: 'chat_real_1',
+      notificationId: 'msg_real_1',
+      title: 'Real Sender',
+      body: 'Hello real world',
+      actorId: 'u_sender',
+      actorName: 'Real Sender',
+      avatarUrl: '',
+      badge: 2,
+      isMuted: false,
+      channelId: svc.CHANNEL_MESSAGES,
+      chatMeta: {
+        chatId: 'chat_real_1',
+        messageId: 'msg_real_1',
+        senderUid: 'u_sender',
+        senderName: 'Real Sender',
+        senderPhoto: '',
+        messageText: 'Hello real world',
+        messageType: 'audio',
+        imageUrl: '',
+        voiceDuration: 12,
+        sentAt: 1700000000000
+      }
+    });
+
+    assert.equal(chatData.type, 'chat');
+    assert.equal(chatData.chatId, 'chat_real_1');
+    assert.equal(chatData.senderUid, 'u_sender');
+    assert.equal(chatData.senderName, 'Real Sender');
+    assert.equal(chatData.senderPhoto, '');
+    assert.equal(chatData.messageType, 'audio');
+    assert.equal(chatData.voiceDuration, '12');
+    assert.equal(chatData.group, 'weapp_chats');
+    assert.equal(chatData.sentAt, '1700000000000');
+
+    const socialData = svc.buildFcmDataMap({
+      payloadType: 'post',
+      notifType: 'like',
+      targetId: 'post_42',
+      notificationId: 'n_42',
+      title: 'Real User liked your post',
+      body: 'Nice shot',
+      actorId: 'u_actor',
+      actorName: 'Real User',
+      avatarUrl: 'https://cdn.example.com/a.jpg',
+      badge: 1,
+      isMuted: false,
+      channelId: svc.CHANNEL_LIKES_COMMENTS
+    });
+
+    assert.equal(socialData.group, 'weapp_social');
+    assert.equal(socialData.actorName, 'Real User');
+    assert.equal(socialData.avatarUrl, 'https://cdn.example.com/a.jpg');
+  } finally {
+    Module._load = originalLoad;
+  }
+});
+
+
 

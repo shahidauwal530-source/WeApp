@@ -75,6 +75,10 @@
                 <action android:name="com.google.firebase.MESSAGING_EVENT" />
             </intent-filter>
         </service>
+
+        <receiver
+            android:name=".notifications.ChatNotificationActionReceiver"
+            android:exported="false" />
     </application>
 
 </manifest>

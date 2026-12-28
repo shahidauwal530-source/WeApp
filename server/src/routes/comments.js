@@ -63,7 +63,10 @@ router.delete('/:id', requireAuth, async (req, res, next) => {
         const parentPost = await Post.findById(comment.parentId).select('authorId').lean();
         isParentOwner = Boolean(parentPost && parentPost.authorId === req.userId);
       } else if (comment.parentType === 'video' || comment.parentType === 'reel') {
-        const parentReel = await VideoReel.findById(comment.parentId).select('authorId').lean();
+        const reelFilter = /^[0-9a-fA-F]{24}$/.test(String(comment.parentId || ''))
+          ? { _id: comment.parentId }
+          : { clientReelId: String(comment.parentId || '') };
+        const parentReel = await VideoReel.findOne(reelFilter).select('authorId').lean();
         isParentOwner = Boolean(parentReel && parentReel.authorId === req.userId);
       }
       if (!isParentOwner) {
@@ -81,16 +84,19 @@ router.delete('/:id', requireAuth, async (req, res, next) => {
       const updatedPost = await Post.findOneAndUpdate(
         { _id: comment.parentId, commentsCount: { $gt: 0 } },
         { $inc: { commentsCount: -1 } },
-        { new: true }
+        { returnDocument: 'after' }
       )
         .select('commentsCount')
         .lean();
       updatedCount = updatedPost?.commentsCount || 0;
     } else if (comment.parentType === 'video' || comment.parentType === 'reel') {
+      const reelFilter = /^[0-9a-fA-F]{24}$/.test(String(comment.parentId || ''))
+        ? { _id: comment.parentId, commentsCount: { $gt: 0 } }
+        : { clientReelId: String(comment.parentId || ''), commentsCount: { $gt: 0 } };
       const updatedReel = await VideoReel.findOneAndUpdate(
-        { _id: comment.parentId, commentsCount: { $gt: 0 } },
+        reelFilter,
         { $inc: { commentsCount: -1 } },
-        { new: true }
+        { returnDocument: 'after' }
       )
         .select('commentsCount')
         .lean();

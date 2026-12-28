@@ -233,7 +233,10 @@ router.patch('/:chatId/read', requireAuth, async (req, res, next) => {
     if (!thread) return res.status(404).json({ error: 'Conversation not found or access denied.' });
 
     const now = new Date();
-    await upsertMemberState(chatId, req.userId, { lastReadAt: now });
+    await upsertMemberState(chatId, req.userId, { lastReadAt: now }).catch((err) => {
+      console.warn('[CHAT_READ] Non-fatal upsertMemberState warning:', err?.message || err);
+      return null;
+    });
 
     const readResult = await ChatMessage.updateMany(
       {
@@ -301,10 +304,11 @@ router.patch('/:chatId/archive', requireAuth, async (req, res, next) => {
     const updated = await upsertMemberState(chatId, req.userId, { isArchived: archived });
     if (!updated) return res.status(404).json({ error: 'Conversation not found or access denied.' });
     const totalUnreadCount = await computeTotalUnreadForUser(req.userId);
+    const updatedObj = typeof updated.toObject === 'function' ? updated.toObject() : updated;
     emitToUser(req.userId, 'conversation:unread_updated', {
       conversationId: chatId,
       chatId,
-      unreadCount: await computeUnreadCountForThread(updated.toObject(), req.userId),
+      unreadCount: await computeUnreadCountForThread(updatedObj, req.userId),
       totalUnreadCount,
       isArchived: archived
     });
@@ -360,7 +364,10 @@ router.get('/:chatId/messages', requireAuth, async (req, res, next) => {
         { chatId, participantIds: req.userId, senderId: { $ne: req.userId }, readAt: null },
         { $set: { readAt: now } }
       ),
-      upsertMemberState(chatId, req.userId, { lastReadAt: now })
+      upsertMemberState(chatId, req.userId, { lastReadAt: now }).catch((err) => {
+        console.warn('[CHAT_MESSAGES] Non-fatal mark-read warning:', err?.message || err);
+        return null;
+      })
     ]);
 
     const otherMembers = (thread.participantIds || []).filter((id) => id !== req.userId);
@@ -501,34 +508,49 @@ router.post('/:chatId/messages', requireAuth, chatMessageRateLimiter, async (req
       throw dupErr;
     }
 
-    thread.lastMessage = text.slice(0, 140);
-    thread.lastSenderId = req.userId;
-    thread.lastMessageAt = now;
-    thread.typingUserIds = (thread.typingUserIds || []).filter((id) => id !== req.userId);
-    await unarchiveReceiversOnNewMessage(thread, req.userId);
-    // Keep sender's own lastReadAt up to date so their own message never shows unread
-    const states = Array.isArray(thread.memberStates) ? thread.memberStates : [];
-    const senderState = states.find((s) => s.userId === req.userId);
-    if (senderState) {
-      senderState.lastReadAt = now;
-    } else {
-      states.push({ userId: req.userId, lastReadAt: now, isMuted: false, isArchived: false, clearedAt: null });
-      thread.memberStates = states;
+    const lastMessagePreview = text.slice(0, 140);
+    await ChatThread.findOneAndUpdate(
+      { chatId, participantIds: req.userId },
+      {
+        $set: {
+          lastMessage: lastMessagePreview,
+          lastSenderId: req.userId,
+          lastMessageAt: now
+        },
+        $pull: { typingUserIds: req.userId }
+      },
+      { returnDocument: 'after' }
+    );
+    const receiverIdsForUnarchive = (thread.participantIds || []).filter((pid) => pid && pid !== req.userId);
+    if (receiverIdsForUnarchive.length > 0) {
+      await ChatThread.updateOne(
+        { chatId, 'memberStates.userId': { $in: receiverIdsForUnarchive }, 'memberStates.isArchived': true },
+        { $set: { 'memberStates.$[r].isArchived': false } },
+        { arrayFilters: [{ 'r.userId': { $in: receiverIdsForUnarchive }, 'r.isArchived': true }] }
+      ).catch(() => {});
     }
-    thread.markModified('memberStates');
-    await thread.save();
+    // Keep sender's own lastReadAt up to date atomically so their own message never shows unread
+    const updatedThreadDoc = await upsertMemberState(chatId, req.userId, { lastReadAt: now }).catch(() => null);
+    const threadSnapshot = updatedThreadDoc
+      ? (typeof updatedThreadDoc.toObject === 'function' ? updatedThreadDoc.toObject() : updatedThreadDoc)
+      : {
+          ...(typeof thread.toObject === 'function' ? thread.toObject() : thread),
+          lastMessage: lastMessagePreview,
+          lastSenderId: req.userId,
+          lastMessageAt: now
+        };
 
     const serializedMsg = serializeMessage(created.toObject());
     emitToChat(chatId, thread.participantIds, 'chat:message', serializedMsg);
     emitToChat(chatId, thread.participantIds, 'chat:thread_updated', {
       chatId,
       conversationId: chatId,
-      lastMessage: thread.lastMessage,
+      lastMessage: lastMessagePreview,
       lastMessageAt: now.getTime(),
       lastSenderId: req.userId
     });
     // Emit accurate per-receiver unreadCount & totalUnreadCount
-    await emitUnreadCountsToParticipants(thread.toObject(), { excludeUserId: req.userId });
+    await emitUnreadCountsToParticipants(threadSnapshot, { excludeUserId: req.userId });
 
     const recipientIds = (thread.participantIds || []).filter((pid) => pid && pid !== req.userId);
     if (recipientIds.length > 0) {
@@ -554,7 +576,21 @@ router.post('/:chatId/messages', requireAuth, chatMessageRateLimiter, async (req
               badge: totalUnread,
               isChatMuted,
               skipIfViewingChat: true,
-              persistNotification: !isChatMuted
+              persistNotification: !isChatMuted,
+              chatMeta: {
+                chatId,
+                messageId: String(created._id),
+                senderUid: req.userId,
+                senderName: req.user.displayName,
+                senderPhoto: senderAvatar,
+                messageText: text,
+                messageType,
+                imageUrl: messageType === 'image' ? mediaUrl : '',
+                voiceDuration: messageType === 'audio' ? audioDurationSec : 0,
+                sentAt: now.getTime(),
+                isGroup: Boolean(thread.isGroup),
+                groupName: thread.groupName || ''
+              }
             },
             req.userId
           );

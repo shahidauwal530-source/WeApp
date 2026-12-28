@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.data.AppEfficiencyState
 import com.example.data.PushSyncBus
 import com.example.data.normalizeApiBaseUrl
+import com.example.data.local.UnreadNotificationEntity
 import com.example.notifications.InAppNotificationBus
 import com.example.notifications.InAppPushBanner
 import com.example.notifications.PushDeepLink
@@ -363,14 +364,31 @@ object WeAppSocketManager {
                                 )
                             )
                         }
-                    } else {
-                        WeAppFirebaseMessagingService.showPushNotification(
-                            context = ctx,
-                            title = senderName,
-                            body = text,
-                            channelId = WeAppFirebaseMessagingService.CHANNEL_MESSAGES,
-                            deepLink = deepLink
-                        )
+                    } else if (chatId.isNotBlank()) {
+                        val msgId = (payload?.get("id") as? String).orEmpty()
+                            .ifBlank { (payload?.get("_id") as? String).orEmpty() }
+                            .ifBlank { "${chatId}_${senderId}_${System.currentTimeMillis()}" }
+                        val msgType = (payload?.get("messageType") as? String).orEmpty().ifBlank { "text" }
+                        val mediaUrl = (payload?.get("mediaUrl") as? String).orEmpty()
+                        val audioDurationSec = (payload?.get("audioDurationSec") as? Number)?.toInt() ?: 0
+                        val sentAt = (payload?.get("createdAt") as? Number)?.toLong() ?: System.currentTimeMillis()
+                        scope.launch {
+                            WeAppFirebaseMessagingService.handleIncomingChatNotification(
+                                ctx,
+                                UnreadNotificationEntity(
+                                    messageId = msgId,
+                                    chatId = chatId,
+                                    senderUid = senderId,
+                                    senderName = senderName,
+                                    senderPhoto = avatarUrl,
+                                    messageText = text,
+                                    messageType = msgType,
+                                    imageUrl = if (msgType.equals("image", ignoreCase = true)) mediaUrl else "",
+                                    voiceDuration = if (msgType.equals("audio", ignoreCase = true)) audioDurationSec else 0,
+                                    sentAt = sentAt
+                                )
+                            )
+                        }
                     }
                 }
             }
@@ -413,13 +431,14 @@ object WeAppSocketManager {
                                 )
                             )
                         }
-                    } else {
+                    } else if (deepLink?.type != "chat") {
                         WeAppFirebaseMessagingService.showPushNotification(
                             context = ctx,
                             title = title,
                             body = body,
                             channelId = channelId,
-                            deepLink = deepLink
+                            deepLink = deepLink,
+                            avatarUrl = avatarUrl
                         )
                     }
                 }

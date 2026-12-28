@@ -1,4 +1,5 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const {
   User,
   VideoReel,
@@ -255,11 +256,40 @@ async function handleForYouReels(req, res, next) {
   }
 }
 
+function isHexObjectId(rawId) {
+  const clean = String(rawId || '').trim();
+  if (!/^[0-9a-fA-F]{24}$/.test(clean)) return false;
+  return typeof mongoose.isValidObjectId === 'function' ? mongoose.isValidObjectId(clean) : true;
+}
+
+function buildReelIdFilter(rawId) {
+  const clean = cleanString(rawId, 120, '');
+  if (!clean) return null;
+  if (isHexObjectId(clean)) {
+    return { _id: clean };
+  }
+  return { clientReelId: clean };
+}
+
+async function findReelByAnyId(rawId, { lean = true, select = '' } = {}) {
+  const filter = buildReelIdFilter(rawId);
+  if (!filter) return null;
+  let query = VideoReel.findOne(filter);
+  if (select && query && typeof query.select === 'function') {
+    query = query.select(select);
+  }
+  if (lean && query && typeof query.lean === 'function') {
+    query = query.lean();
+  }
+  return query;
+}
+
 async function handleReelInteraction(req, res, next) {
   try {
-    const videoId = cleanString(req.params.videoId || req.params.id, 64);
-    const reel = await VideoReel.findById(videoId).lean();
+    const rawVideoId = cleanString(req.params.videoId || req.params.id, 120);
+    const reel = await findReelByAnyId(rawVideoId, { lean: true });
     if (!reel || reel.isDeleted) return res.status(404).json({ error: 'Video reel not found.' });
+    const videoId = String(reel._id);
     if (reel.authorId !== req.userId) {
       const allowed = await canView(req.userId, reel.authorId, 'reels', { itemPrivacy: reel.privacy || 'Public' });
       if (!allowed) return res.status(403).json({ error: 'Reel unavailable due to privacy or block settings.' });
@@ -299,7 +329,7 @@ async function handleReelInteraction(req, res, next) {
 
     if (action === 'hide') {
       await Promise.all([
-        VideoReel.updateOne({ _id: videoId }, { $addToSet: { hiddenBy: req.userId } }),
+        VideoReel.updateOne({ _id: reel._id }, { $addToSet: { hiddenBy: req.userId } }),
         AminciSignal.findOneAndUpdate(
           { userId: req.userId, targetType: 'reel', targetId: videoId },
           {
@@ -336,7 +366,7 @@ async function handleReelInteraction(req, res, next) {
             watchSeconds,
             dayKey
           }),
-          VideoReel.updateOne({ _id: videoId }, { $inc: { views: 1 } })
+          VideoReel.updateOne({ _id: reel._id }, { $inc: { views: 1 } })
         ]);
         viewCounted = true;
       }
@@ -526,9 +556,10 @@ router.post('/', requireAuth, requireEmailVerified, postRateLimiter, async (req,
 
 router.post('/:videoId/like', requireAuth, async (req, res, next) => {
   try {
-    const videoId = cleanString(req.params.videoId, 64);
-    const video = await VideoReel.findById(videoId).lean();
+    const rawVideoId = cleanString(req.params.videoId, 120);
+    const video = await findReelByAnyId(rawVideoId, { lean: true });
     if (!video || video.isDeleted) return res.status(404).json({ error: 'Video reel not found.' });
+    const videoId = String(video._id);
     if (!(await canView(req.userId, video.authorId, 'reels', { itemPrivacy: video.privacy || 'Public' }))) {
       return res.status(403).json({ error: 'Cannot interact with this reel due to privacy or block settings.' });
     }
@@ -539,7 +570,7 @@ router.post('/:videoId/like', requireAuth, async (req, res, next) => {
       { upsert: true }
     );
     if (inserted.upsertedCount > 0) {
-      await VideoReel.updateOne({ _id: videoId }, { $inc: { likesCount: 1 } });
+      await VideoReel.updateOne({ _id: video._id }, { $inc: { likesCount: 1 } });
       await notifyUser({
         receiverId: video.authorId,
         actorId: req.userId,
@@ -559,10 +590,13 @@ router.post('/:videoId/like', requireAuth, async (req, res, next) => {
 
 router.delete('/:videoId/like', requireAuth, async (req, res, next) => {
   try {
-    const videoId = cleanString(req.params.videoId, 64);
+    const rawVideoId = cleanString(req.params.videoId, 120);
+    const video = await findReelByAnyId(rawVideoId, { lean: true });
+    if (!video || video.isDeleted) return res.status(404).json({ error: 'Video reel not found.' });
+    const videoId = String(video._id);
     const deleted = await UserLike.findOneAndDelete({ userId: req.userId, targetType: 'video', targetId: videoId });
     if (deleted) {
-      await VideoReel.updateOne({ _id: videoId, likesCount: { $gt: 0 } }, { $inc: { likesCount: -1 } });
+      await VideoReel.updateOne({ _id: video._id, likesCount: { $gt: 0 } }, { $inc: { likesCount: -1 } });
     }
     return res.json({ ok: true });
   } catch (err) {
@@ -572,9 +606,10 @@ router.delete('/:videoId/like', requireAuth, async (req, res, next) => {
 
 router.get('/:videoId/comments', requireAuth, async (req, res, next) => {
   try {
-    const videoId = cleanString(req.params.videoId, 64);
-    const video = await VideoReel.findById(videoId).lean();
+    const rawVideoId = cleanString(req.params.videoId, 120);
+    const video = await findReelByAnyId(rawVideoId, { lean: true });
     if (!video || video.isDeleted) return res.status(404).json({ error: 'Video reel not found.' });
+    const videoId = String(video._id);
     if (!(await canView(req.userId, video.authorId, 'reels', { itemPrivacy: video.privacy || 'Public' }))) {
       return res.status(403).json({ error: 'Comments unavailable due to privacy or block settings.' });
     }
@@ -599,12 +634,13 @@ router.post('/:videoId/comments', requireAuth, commentRateLimiter, async (req, r
     if (await rejectSuspiciousPayload(req, res, { fields: ['text', 'replyToAuthorName'], routeName: 'video_comment' })) {
       return;
     }
-    const videoId = cleanString(req.params.videoId, 64);
+    const rawVideoId = cleanString(req.params.videoId, 120);
     const text = cleanString(req.body.text, 1000);
     if (!text) return res.status(400).json({ error: 'Comment text is required.' });
 
-    const video = await VideoReel.findById(videoId).lean();
+    const video = await findReelByAnyId(rawVideoId, { lean: true });
     if (!video || video.isDeleted) return res.status(404).json({ error: 'Video reel not found.' });
+    const videoId = String(video._id);
     if (!(await canView(req.userId, video.authorId, 'reels', { itemPrivacy: video.privacy || 'Public' }))) {
       return res.status(403).json({ error: 'Cannot comment on this reel due to privacy or block settings.' });
     }
@@ -638,7 +674,7 @@ router.post('/:videoId/comments', requireAuth, commentRateLimiter, async (req, r
       }
       throw dupErr;
     }
-    await VideoReel.updateOne({ _id: videoId }, { $inc: { commentsCount: 1 } });
+    await VideoReel.updateOne({ _id: video._id }, { $inc: { commentsCount: 1 } });
 
     await notifyUser({
       receiverId: video.authorId,
@@ -659,19 +695,39 @@ router.post('/:videoId/comments', requireAuth, commentRateLimiter, async (req, r
 
 router.post('/:videoId/share', requireAuth, async (req, res, next) => {
   try {
-    const videoId = cleanString(req.params.videoId, 64);
-    const existing = await VideoReel.findById(videoId).lean();
+    const rawVideoId = cleanString(req.params.videoId, 120);
+    const existing = await findReelByAnyId(rawVideoId, { lean: true });
     if (!existing || existing.isDeleted) return res.status(404).json({ error: 'Video reel not found.' });
     if (!(await canView(req.userId, existing.authorId, 'reels', { itemPrivacy: existing.privacy || 'Public' }))) {
       return res.status(403).json({ error: 'Cannot interact with this reel due to privacy or block settings.' });
     }
-    await VideoReel.updateOne({ _id: videoId }, { $inc: { sharesCount: 1 } });
+    await VideoReel.updateOne({ _id: existing._id }, { $inc: { sharesCount: 1 } });
     return res.json({ ok: true });
   } catch (err) {
     return next(err);
   }
 });
 
+router.get('/:videoId', requireAuth, async (req, res, next) => {
+  try {
+    const rawVideoId = cleanString(req.params.videoId, 120);
+    const video = await findReelByAnyId(rawVideoId, { lean: true });
+    if (!video || video.isDeleted) return res.status(404).json({ error: 'Video reel not found.' });
+    if (video.authorId !== req.userId) {
+      const allowed = await canView(req.userId, video.authorId, 'reels', { itemPrivacy: video.privacy || 'Public' });
+      if (!allowed) {
+        return res.status(403).json({ error: 'Reel unavailable due to privacy or block settings.' });
+      }
+    }
+    return res.json({ ok: true, video: serializeReel(video) });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.isHexObjectId = isHexObjectId;
+router.buildReelIdFilter = buildReelIdFilter;
+router.findReelByAnyId = findReelByAnyId;
 router.scoreReelForViewer = scoreReelForViewer;
 router.rankForYouReels = rankForYouReels;
 router.handleForYouReels = handleForYouReels;

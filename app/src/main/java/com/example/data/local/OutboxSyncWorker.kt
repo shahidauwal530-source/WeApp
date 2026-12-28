@@ -322,7 +322,8 @@ class OutboxSyncWorker(
                     audioUri = uri,
                     fileNameHint = payload.fileName.ifBlank { "weapp_voice.m4a" },
                     cloudName = cloudName,
-                    uploadPreset = uploadPreset
+                    uploadPreset = uploadPreset,
+                    durationSec = payload.audioDurationSec
                 ).getOrThrow()
                 "document" -> CloudinaryUploader.uploadDocumentWithBackendFallback(
                     context = applicationContext,

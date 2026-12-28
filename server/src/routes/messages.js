@@ -284,15 +284,32 @@ router.post('/:id/forward', requireAuth, async (req, res, next) => {
         return !getMemberState(thread, pid).isMuted;
       });
       if (unmutedRecipients.length > 0) {
+        const senderAvatar = req.user.photoUrl || req.user.photoURL || '';
+        const fwdType = sourceMsg.messageType || 'text';
         notifyUsers(
           unmutedRecipients,
           {
             actorId: req.userId,
             actorName: req.user.displayName,
+            avatarUrl: senderAvatar,
             notifType: 'chat_message',
             title: thread.isGroup ? `${req.user.displayName} in ${thread.groupName || 'Group'}` : req.user.displayName,
             body: `Forwarded: ${String(sourceMsg.text || '').slice(0, 90)}`,
-            targetId: thread.chatId
+            targetId: thread.chatId,
+            chatMeta: {
+              chatId: thread.chatId,
+              messageId: String(created._id),
+              senderUid: req.userId,
+              senderName: req.user.displayName,
+              senderPhoto: senderAvatar,
+              messageText: String(sourceMsg.text || ''),
+              messageType: fwdType,
+              imageUrl: fwdType === 'image' ? String(sourceMsg.mediaUrl || '') : '',
+              voiceDuration: fwdType === 'audio' ? Number(sourceMsg.audioDurationSec || 0) : 0,
+              sentAt: now.getTime(),
+              isGroup: Boolean(thread.isGroup),
+              groupName: thread.groupName || ''
+            }
           },
           req.userId
         ).catch(() => {});
