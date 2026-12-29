@@ -52,12 +52,17 @@ import com.example.data.remote.WeAppSocketManager
 import com.example.localization.stringsFor
 import android.Manifest
 import android.os.Build
+import com.example.calls.CallPhase
+import com.example.calls.WeAppCallManager
+import com.example.notifications.CallNotificationActionReceiver
 import com.example.notifications.FcmTokenRegistrar
 import com.example.notifications.InAppNotificationBus
 import com.example.notifications.InAppPushBanner
 import com.example.notifications.PushDeepLink
 import com.example.notifications.WeAppFirebaseMessagingService
 import com.example.permissions.WeAppPermissions
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import com.example.security.FirebaseAuthSyncService
 import com.example.security.GoogleAuthService
 import com.example.ui.FindFriendViewModel
@@ -122,6 +127,7 @@ class MainActivity : ComponentActivity() {
         runCatching { enableEdgeToEdge() }
         FcmTokenRegistrar.ensureChannels(applicationContext)
         InAppNotificationBus.emitDeepLink(WeAppFirebaseMessagingService.parseDeepLink(intent))
+        handleIncomingCallIntent(intent)
         setContent {
             WeAppRoot()
         }
@@ -131,6 +137,34 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         InAppNotificationBus.emitDeepLink(WeAppFirebaseMessagingService.parseDeepLink(intent))
+        handleIncomingCallIntent(intent)
+    }
+
+    private fun handleIncomingCallIntent(intent: Intent?) {
+        val callId = intent?.getStringExtra(CallNotificationActionReceiver.EXTRA_CALL_ID)?.trim().orEmpty()
+        if (callId.isBlank()) return
+        val chatId = intent?.getStringExtra(CallNotificationActionReceiver.EXTRA_CALL_CHAT_ID)?.trim().orEmpty()
+        val callerId = intent?.getStringExtra(CallNotificationActionReceiver.EXTRA_CALLER_ID)?.trim().orEmpty()
+        val callerName = intent?.getStringExtra(CallNotificationActionReceiver.EXTRA_CALLER_NAME).orEmpty().ifBlank { "WeApp User" }
+        val callerPhoto = intent?.getStringExtra(CallNotificationActionReceiver.EXTRA_CALLER_PHOTO).orEmpty()
+        val callType = intent?.getStringExtra(CallNotificationActionReceiver.EXTRA_CALL_TYPE).orEmpty().ifBlank { "voice" }
+        val action = intent?.getStringExtra(CallNotificationActionReceiver.EXTRA_CALL_ACTION).orEmpty()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        }
+        WeAppFirebaseMessagingService.cancelCallNotification(applicationContext, callId)
+        WeAppCallManager.onIncomingCallFromPush(
+            context = applicationContext,
+            callId = callId,
+            chatId = chatId,
+            callerId = callerId,
+            callerName = callerName,
+            callerPhotoUrl = callerPhoto,
+            callType = callType,
+            autoAccept = action.equals("accept", ignoreCase = true)
+        )
+        intent?.removeExtra(CallNotificationActionReceiver.EXTRA_CALL_ID)
     }
 }
 
@@ -193,7 +227,9 @@ fun WeAppRoot() {
                 authToken = token,
                 userId = uid
             )
+            WeAppCallManager.startListening(context)
         } else if (token.isBlank() || uid.isBlank()) {
+            WeAppCallManager.stopListening()
             WeAppSocketManager.disconnect()
         }
     }
@@ -224,6 +260,7 @@ fun WeAppRoot() {
             ?: localPrefs.refreshToken.trim()
         val knownFcmToken = localPrefs.fcmToken.trim()
         InAppNotificationBus.activeChatId = null
+        WeAppCallManager.stopListening()
         WeAppSocketManager.disconnect()
         OutboxSyncWorker.cancelAll(context)
         runCatching { NotificationManagerCompat.from(context).cancelAll() }
@@ -951,6 +988,26 @@ private fun MainWeAppScaffold(
     ) { _ ->
         FcmTokenRegistrar.registerIfFirebaseAvailable(context, prefsStore, scope)
     }
+
+    var pendingCallAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val callPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val action = pendingCallAction
+        pendingCallAction = null
+        val micGranted = grants[Manifest.permission.RECORD_AUDIO]
+            ?: (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+        val camDenied = grants[Manifest.permission.CAMERA] == false
+        if (!micGranted) {
+            viewModel.showMessage("Microphone permission is required to make calls")
+        } else if (camDenied) {
+            viewModel.showMessage("Camera permission denied — continuing without video")
+            action?.invoke()
+        } else {
+            action?.invoke()
+        }
+    }
+
     LaunchedEffect(profile.userId) {
         if (profile.userId.isNotBlank()) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -1758,6 +1815,38 @@ private fun MainWeAppScaffold(
                             onSendCallSignal = { targetUserId, chatId, callType, action ->
                                 WeAppSocketManager.sendCallSignal(targetUserId, chatId, callType, action)
                             },
+                            onStartCall = { targetUserId, chatId, peerName, peerPhotoUrl, callType ->
+                                val needed = if (callType.equals("video", ignoreCase = true)) {
+                                    arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
+                                } else {
+                                    arrayOf(Manifest.permission.RECORD_AUDIO)
+                                }
+                                val missing = needed.filter {
+                                    ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+                                }
+                                if (missing.isEmpty()) {
+                                    WeAppCallManager.startOutgoingCall(
+                                        context = context,
+                                        chatId = chatId,
+                                        peerUserId = targetUserId,
+                                        peerName = peerName,
+                                        peerPhotoUrl = peerPhotoUrl,
+                                        callType = callType
+                                    )
+                                } else {
+                                    pendingCallAction = {
+                                        WeAppCallManager.startOutgoingCall(
+                                            context = context,
+                                            chatId = chatId,
+                                            peerUserId = targetUserId,
+                                            peerName = peerName,
+                                            peerPhotoUrl = peerPhotoUrl,
+                                            callType = callType
+                                        )
+                                    }
+                                    callPermissionLauncher.launch(missing.toTypedArray())
+                                }
+                            },
                             onToggleMuteChat = { chatId, muted -> viewModel.toggleMuteChat(chatId, muted) },
                             onToggleArchiveChat = { chatId, archived -> viewModel.toggleArchiveChat(chatId, archived) },
                             onClearChatHistory = { chatId -> viewModel.clearChatHistory(chatId) },
@@ -1831,6 +1920,49 @@ private fun MainWeAppScaffold(
                 onDismiss = { activeInAppBanner = null },
                 modifier = Modifier.align(Alignment.TopCenter)
             )
+
+            val callState by WeAppCallManager.state.collectAsStateWithLifecycle()
+            val localVideoTrack by WeAppCallManager.localVideoTrack.collectAsStateWithLifecycle()
+            val remoteVideoTrack by WeAppCallManager.remoteVideoTrack.collectAsStateWithLifecycle()
+            if (callState.phase != CallPhase.IDLE) {
+                WeAppCallScreen(
+                    state = callState,
+                    localVideoTrack = localVideoTrack,
+                    remoteVideoTrack = remoteVideoTrack,
+                    eglBaseContext = WeAppCallManager.eglBaseContext,
+                    onAccept = {
+                        val needed = if (callState.isVideoCall) {
+                            arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
+                        } else {
+                            arrayOf(Manifest.permission.RECORD_AUDIO)
+                        }
+                        val missing = needed.filter {
+                            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+                        }
+                        if (missing.isEmpty()) {
+                            WeAppCallManager.acceptIncomingCall(context)
+                        } else {
+                            pendingCallAction = { WeAppCallManager.acceptIncomingCall(context) }
+                            callPermissionLauncher.launch(missing.toTypedArray())
+                        }
+                    },
+                    onReject = { WeAppCallManager.rejectIncomingCall() },
+                    onEnd = { WeAppCallManager.endCall() },
+                    onToggleMute = { WeAppCallManager.toggleMute() },
+                    onToggleSpeaker = { WeAppCallManager.toggleSpeaker() },
+                    onToggleCamera = {
+                        if (callState.cameraOff &&
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            pendingCallAction = { WeAppCallManager.toggleCamera() }
+                            callPermissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
+                        } else {
+                            WeAppCallManager.toggleCamera()
+                        }
+                    },
+                    onSwitchCamera = { WeAppCallManager.switchCamera() }
+                )
+            }
         }
     }
 }

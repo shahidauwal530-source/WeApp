@@ -998,3 +998,56 @@ data class FindTeamResponse(
 data class LiveMatchesResponse(
     val matches: List<GameChallenge> = emptyList()
 )
+
+// --- Calls & WebRTC ---
+
+@Keep
+data class IceServerDto(
+    val urls: List<String> = emptyList(),
+    val username: String? = null,
+    val credential: String? = null
+)
+
+@Keep
+data class IceServersResponse(
+    val iceServers: List<IceServerDto> = emptyList(),
+    val turnEnabled: Boolean = false,
+    val source: String = "",
+    val cached: Boolean = false
+)
+
+@Keep
+data class CallInviteRequest(
+    val callId: String,
+    val chatId: String,
+    val targetUserId: String,
+    val callType: String = "voice"
+)
+
+@Keep
+data class CallInviteResponse(
+    val ok: Boolean = false,
+    val callId: String = "",
+    val busy: Boolean = false,
+    val deliveredSocket: Boolean = false,
+    val deliveredPush: Boolean = false
+)
+
+@Keep
+data class CallRejectRequest(
+    val callId: String,
+    val chatId: String,
+    val callerId: String = "",
+    val callType: String = "voice",
+    val reason: String = "rejected"
+)
+
+@Keep
+data class CallLogRequest(
+    val callId: String,
+    val chatId: String,
+    val callType: String = "voice",
+    val status: String = "missed",
+    val durationSec: Int = 0
+)
+

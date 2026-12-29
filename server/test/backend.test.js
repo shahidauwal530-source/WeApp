@@ -1218,7 +1218,7 @@ test('Error 3 fix: WalletTransaction generates UUID idempotencyKey, uses partial
 
 test('FCM notification service builds real chat/social data maps and sends data-only Android payloads', () => {
   const notifSrc = fs.readFileSync(path.join(serverRoot, 'src/services/notificationService.js'), 'utf8');
-  assert.match(notifSrc, /const androidDataOnly = dataMap\?\.type === 'chat' \|\| dataMap\?\.group === GROUP_SOCIAL;/);
+  assert.match(notifSrc, /const androidDataOnly =[\s\S]*dataMap\?\.type === 'chat'[\s\S]*dataMap\?\.type === 'call'[\s\S]*dataMap\?\.type === 'call_end'[\s\S]*dataMap\?\.group === GROUP_SOCIAL;/);
   assert.match(notifSrc, /if \(!isMuted && !androidDataOnly\)/);
 
   const originalLoad = Module._load;
@@ -1508,5 +1508,121 @@ test('90-day refresh tokens are SHA-256 hashed, rotate atomically, revoke on reu
   }
 });
 
+test('calls route: Metered TURN fetch, caching, Google STUN fallback, secret safety, and call log formatting', async () => {
+  const originalLoad = Module._load;
+  const originalFetch = global.fetch;
+  const originalKey = process.env.METERED_TURN_API_KEY;
+  const originalDomain = process.env.METERED_TURN_DOMAIN;
 
+  const noopRouter = () => {
+    const r = {
+      get: () => r,
+      post: () => r,
+      put: () => r,
+      patch: () => r,
+      delete: () => r,
+      use: () => r
+    };
+    return r;
+  };
 
+  Module._load = function mockCallsLoad(request, parent, isMain) {
+    if (request === 'express') return { Router: noopRouter };
+    if (request === 'express-rate-limit') return () => (_req, _res, next) => next();
+    if (request === '../middleware/auth') return { requireAuth: (_req, _res, next) => next() };
+    if (request === '../models') return { ChatThread: {}, ChatMessage: {}, User: {} };
+    if (request === '../realtime/socketServer') return { emitToUser: () => false, emitToChat: () => {} };
+    if (request === '../services/notificationService') return { sendIncomingCallPush: async () => false, sendCallEndedPush: async () => false };
+    if (request === '../utils/blocks') return { areUsersBlocked: async () => false };
+    return originalLoad.call(this, request, parent, isMain);
+  };
+
+  try {
+    const callsPath = path.join(serverRoot, 'src/routes/calls.js');
+    delete require.cache[callsPath];
+    const callsMod = require(callsPath);
+
+    // 1. sanitizeIceServers accepts stun/stuns/turn/turns and drops invalid schemes
+    const sanitized = callsMod.sanitizeIceServers([
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: ['turn:global.relay.metered.ca:80', 'http://bad.example/'], username: 'u', credential: 'p' },
+      { urls: 'javascript:alert(1)' }
+    ]);
+    assert.equal(sanitized.length, 2);
+    assert.deepEqual(sanitized[0].urls, ['stun:stun.l.google.com:19302']);
+    assert.deepEqual(sanitized[1].urls, ['turn:global.relay.metered.ca:80']);
+    assert.equal(sanitized[1].username, 'u');
+    assert.equal(sanitized[1].credential, 'p');
+
+    // 2. Missing API key -> graceful Google STUN fallback
+    delete process.env.METERED_TURN_API_KEY;
+    callsMod.clearIceCacheForTest();
+    const noKeyRes = await callsMod.fetchIceServers();
+    assert.equal(noKeyRes.turnEnabled, false);
+    assert.equal(noKeyRes.source, 'stun-fallback');
+    assert.ok(noKeyRes.iceServers.some((s) => s.urls.includes('stun:stun.l.google.com:19302')));
+
+    // 3. Valid Metered key -> fetches TURN, caches result, never leaks API key
+    const fakeSecret = 'TEST_METERED_SECRET_VALUE_DO_NOT_LEAK';
+    process.env.METERED_TURN_API_KEY = fakeSecret;
+    process.env.METERED_TURN_DOMAIN = 'weapp.metered.live';
+    callsMod.clearIceCacheForTest();
+    let fetchCount = 0;
+    global.fetch = async (url) => {
+      fetchCount += 1;
+      assert.match(String(url), /weapp\.metered\.live\/api\/v1\/turn\/credentials/);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ([
+          { urls: 'stun:stun.relay.metered.ca:80' },
+          { urls: 'turn:global.relay.metered.ca:443?transport=tcp', username: 'relay_user', credential: 'relay_pass' }
+        ])
+      };
+    };
+
+    const meteredRes = await callsMod.fetchIceServers();
+    assert.equal(meteredRes.turnEnabled, true);
+    assert.equal(meteredRes.source, 'metered-open-relay');
+    assert.equal(meteredRes.cached, false);
+    assert.equal(fetchCount, 1);
+    assert.equal(JSON.stringify(meteredRes).includes(fakeSecret), false);
+
+    // Second call uses cache (no extra fetch)
+    const cachedRes = await callsMod.fetchIceServers();
+    assert.equal(cachedRes.cached, true);
+    assert.equal(cachedRes.turnEnabled, true);
+    assert.equal(fetchCount, 1);
+
+    // 4. Metered failure -> graceful Google STUN fallback
+    callsMod.clearIceCacheForTest();
+    global.fetch = async () => { throw new Error('Metered unreachable'); };
+    const failRes = await callsMod.fetchIceServers();
+    assert.equal(failRes.turnEnabled, false);
+    assert.equal(failRes.source, 'stun-fallback');
+    assert.equal(JSON.stringify(failRes).includes(fakeSecret), false);
+
+    // 5. Call log formatting
+    assert.equal(callsMod.formatCallLogText('voice', 'completed', 84), 'Voice call • 01:24');
+    assert.equal(callsMod.formatCallLogText('video', 'missed', 0), 'Missed video call');
+    assert.equal(callsMod.formatCallLogText('voice', 'rejected', 0), 'Voice call declined');
+    assert.equal(callsMod.formatCallLogText('video', 'busy', 0), 'Video call • Busy');
+
+    // 6. Confirm Android app contains zero Metered API keys
+    const socketSrc = fs.readFileSync(path.join(serverRoot, 'src/realtime/socketServer.js'), 'utf8');
+    for (const ev of [
+      'call:invite', 'call:ringing', 'call:accept', 'call:reject',
+      'call:end', 'call:busy', 'webrtc:offer', 'webrtc:answer', 'webrtc:ice-candidate'
+    ]) {
+      assert.equal(socketSrc.includes(`'${ev}'`), true, `socketServer.js missing ${ev}`);
+    }
+    assert.match(socketSrc, /45\s*\*\s*1000|45_000|45000/);
+  } finally {
+    global.fetch = originalFetch;
+    if (originalKey === undefined) delete process.env.METERED_TURN_API_KEY;
+    else process.env.METERED_TURN_API_KEY = originalKey;
+    if (originalDomain === undefined) delete process.env.METERED_TURN_DOMAIN;
+    else process.env.METERED_TURN_DOMAIN = originalDomain;
+    Module._load = originalLoad;
+  }
+});

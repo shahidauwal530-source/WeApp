@@ -244,6 +244,7 @@ fun ChatScreen(
     onReportUser: (targetUserId: String, reason: String, details: String) -> Unit = { _, _, _ -> },
     onOpenUserProfile: (String) -> Unit = {},
     onSendCallSignal: (targetUserId: String, chatId: String, callType: String, action: String) -> Unit = { _, _, _, _ -> },
+    onStartCall: (targetUserId: String, chatId: String, peerName: String, peerPhotoUrl: String, callType: String) -> Unit = { _, _, _, _, _ -> },
     onToggleMuteChat: (chatId: String, muted: Boolean) -> Unit = { _, _ -> },
     onToggleArchiveChat: (chatId: String, archived: Boolean) -> Unit = { _, _ -> },
     onClearChatHistory: (chatId: String) -> Unit = {},
@@ -327,6 +328,7 @@ fun ChatScreen(
             onReportUser = onReportUser,
             onOpenUserProfile = onOpenUserProfile,
             onSendCallSignal = onSendCallSignal,
+            onStartCall = onStartCall,
             onToggleMute = { muted -> onToggleMuteChat(activeThread.id, muted) },
             onClearChat = { onClearChatHistory(activeThread.id) },
             onShowMessage = onShowMessage
@@ -811,6 +813,7 @@ private fun ChatDetailView(
     onReportUser: (targetUserId: String, reason: String, details: String) -> Unit,
     onOpenUserProfile: (String) -> Unit,
     onSendCallSignal: (targetUserId: String, chatId: String, callType: String, action: String) -> Unit,
+    onStartCall: (targetUserId: String, chatId: String, peerName: String, peerPhotoUrl: String, callType: String) -> Unit,
     onToggleMute: (Boolean) -> Unit,
     onClearChat: () -> Unit,
     onShowMessage: (String) -> Unit
@@ -865,7 +868,6 @@ private fun ChatDetailView(
     var showMoreMenu by remember { mutableStateOf(false) }
     var showProfileOptions by remember { mutableStateOf(false) }
     var showReportPeerDialog by remember { mutableStateOf(false) }
-    var activeCallType by remember { mutableStateOf<String?>(null) } // "voice" | "video"
     var previewImageUrl by remember { mutableStateOf<String?>(null) }
     var isUploadingMedia by remember { mutableStateOf(false) }
     var micDragCancelPx by remember { mutableFloatStateOf(0f) }
@@ -1233,9 +1235,10 @@ private fun ChatDetailView(
                 ) {
                     IconButton(
                         onClick = {
-                            activeCallType = "video"
-                            if (peerUserId.isNotBlank()) {
-                                onSendCallSignal(peerUserId, thread.id, "video", "start")
+                            if (thread.isGroup || peerUserId.isBlank()) {
+                                onShowMessage("Group calling is not available yet")
+                            } else {
+                                onStartCall(peerUserId, thread.id, chatTitle, peerPhotoUrl, "video")
                             }
                         },
                         modifier = Modifier
@@ -1247,9 +1250,10 @@ private fun ChatDetailView(
 
                     IconButton(
                         onClick = {
-                            activeCallType = "voice"
-                            if (peerUserId.isNotBlank()) {
-                                onSendCallSignal(peerUserId, thread.id, "voice", "start")
+                            if (thread.isGroup || peerUserId.isBlank()) {
+                                onShowMessage("Group calling is not available yet")
+                            } else {
+                                onStartCall(peerUserId, thread.id, chatTitle, peerPhotoUrl, "voice")
                             }
                         },
                         modifier = Modifier
@@ -1945,6 +1949,86 @@ private fun ChatDetailView(
                                                             }
                                                         }
                                                     }
+                                                } else if (!msg.deletedForEveryone && msg.messageType == "call") {
+                                                    val meta = msg.callMeta
+                                                    val isVideoLog = meta?.callType.equals("video", ignoreCase = true) ||
+                                                        msg.text.contains("video", ignoreCase = true)
+                                                    val callStatus = meta?.status.orEmpty().lowercase()
+                                                    val isMissedOrRejected = callStatus in setOf("missed", "rejected", "busy", "cancelled") ||
+                                                        msg.text.contains("missed", ignoreCase = true) ||
+                                                        msg.text.contains("declined", ignoreCase = true) ||
+                                                        msg.text.contains("rejected", ignoreCase = true) ||
+                                                        msg.text.contains("busy", ignoreCase = true)
+                                                    val callAccent = if (isMissedOrRejected) {
+                                                        if (isMine) Color(0xFFFFB4AB) else WeRose
+                                                    } else {
+                                                        if (isMine) Color.White else WeEmerald
+                                                    }
+                                                    val durSec = meta?.durationSec ?: msg.audioDurationSec
+                                                    val callLabel = msg.text.ifBlank {
+                                                        val kind = if (isVideoLog) "Video call" else "Voice call"
+                                                        when {
+                                                            callStatus == "missed" -> "Missed ${kind.lowercase()}"
+                                                            callStatus == "rejected" -> "$kind declined"
+                                                            callStatus == "busy" -> "$kind • Busy"
+                                                            durSec > 0 -> "$kind • ${String.format(Locale.US, "%02d:%02d", durSec / 60, durSec % 60)}"
+                                                            else -> kind
+                                                        }
+                                                    }
+                                                    Surface(
+                                                        shape = RoundedCornerShape(14.dp),
+                                                        color = if (isMine) Color.Black.copy(alpha = 0.20f) else callAccent.copy(alpha = 0.12f),
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clickable(enabled = !thread.isGroup && peerUserId.isNotBlank()) {
+                                                                onStartCall(
+                                                                    peerUserId,
+                                                                    thread.id,
+                                                                    chatTitle,
+                                                                    peerPhotoUrl,
+                                                                    if (isVideoLog) "video" else "voice"
+                                                                )
+                                                            }
+                                                            .testTag("chat_call_log_${msg.id}")
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                        ) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .size(36.dp)
+                                                                    .clip(CircleShape)
+                                                                    .background(callAccent.copy(alpha = if (isMine) 0.24f else 0.16f)),
+                                                                contentAlignment = Alignment.Center
+                                                            ) {
+                                                                Icon(
+                                                                    imageVector = if (isVideoLog) Icons.Filled.Videocam else Icons.Filled.Call,
+                                                                    contentDescription = callLabel,
+                                                                    tint = callAccent,
+                                                                    modifier = Modifier.size(18.dp)
+                                                                )
+                                                            }
+                                                            Column(modifier = Modifier.weight(1f)) {
+                                                                Text(
+                                                                    text = callLabel,
+                                                                    fontFamily = PoppinsFamily,
+                                                                    fontSize = 14.sp,
+                                                                    fontWeight = FontWeight.SemiBold,
+                                                                    color = textColor,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                                Text(
+                                                                    text = "Tap to call back",
+                                                                    fontFamily = PoppinsFamily,
+                                                                    fontSize = 11.sp,
+                                                                    color = textColor.copy(alpha = 0.72f)
+                                                                )
+                                                            }
+                                                        }
+                                                    }
                                                 } else if (!msg.deletedForEveryone && msg.messageType == "document" && msg.mediaUrl.isNotBlank()) {
                                                     Surface(
                                                         shape = RoundedCornerShape(14.dp),
@@ -2628,20 +2712,7 @@ private fun ChatDetailView(
         }
     }
 
-    // Active Call Overlay (Voice / Video)
-    activeCallType?.let { callType ->
-        InCallOverlayDialog(
-            peerName = chatTitle,
-            peerPhotoUrl = peerPhotoUrl,
-            callType = callType,
-            onEndCall = {
-                if (peerUserId.isNotBlank()) {
-                    onSendCallSignal(peerUserId, thread.id, callType, "end")
-                }
-                activeCallType = null
-            }
-        )
-    }
+    // Real WebRTC calls are hosted globally in MainActivity via WeAppCallScreen.
 
     // Full-screen photo preview inside app
     previewImageUrl?.let { imgUrl ->
@@ -3264,147 +3335,5 @@ private fun ChatAttachOption(
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium
         )
-    }
-}
-
-@Composable
-private fun InCallOverlayDialog(
-    peerName: String,
-    peerPhotoUrl: String,
-    callType: String,
-    onEndCall: () -> Unit
-) {
-    var micMuted by remember { mutableStateOf(false) }
-    var speakerOn by remember { mutableStateOf(callType == "video") }
-    var cameraOff by remember { mutableStateOf(false) }
-    var secondsElapsed by remember { mutableIntStateOf(0) }
-
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(1000L)
-            secondsElapsed += 1
-        }
-    }
-
-    Dialog(
-        onDismissRequest = onEndCall,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
-    ) {
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = ChatCallBgDark
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(top = 36.dp)
-                ) {
-                    Text(
-                        text = if (callType == "video") "WeApp Video Call" else "WeApp Voice Call",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = WePurpleLight
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    WeAppAvatar(
-                        name = peerName,
-                        size = 112.dp,
-                        highlightBorder = true,
-                        photoUrl = peerPhotoUrl
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = peerName,
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                    Text(
-                        text = if (secondsElapsed < 3) {
-                            "Ringing..."
-                        } else {
-                            String.format(Locale.US, "Connected • %02d:%02d", secondsElapsed / 60, secondsElapsed % 60)
-                        },
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = Color.White.copy(alpha = 0.78f)
-                    )
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 28.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    CallControlCircle(
-                        icon = if (micMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
-                        label = if (micMuted) "Unmute" else "Mute",
-                        active = micMuted,
-                        onClick = { micMuted = !micMuted }
-                    )
-                    if (callType == "video") {
-                        CallControlCircle(
-                            icon = if (cameraOff) Icons.Filled.VideocamOff else Icons.Filled.Videocam,
-                            label = if (cameraOff) "Cam Off" else "Camera",
-                            active = cameraOff,
-                            onClick = { cameraOff = !cameraOff }
-                        )
-                    } else {
-                        CallControlCircle(
-                            icon = if (speakerOn) Icons.Filled.VolumeUp else Icons.Filled.PhoneInTalk,
-                            label = if (speakerOn) "Speaker" else "Earpiece",
-                            active = speakerOn,
-                            onClick = { speakerOn = !speakerOn }
-                        )
-                    }
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(
-                            modifier = Modifier
-                                .size(60.dp)
-                                .clip(CircleShape)
-                                .background(WeRose)
-                                .clickable(onClick = onEndCall),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Filled.CallEnd, contentDescription = "End Call", tint = Color.White, modifier = Modifier.size(28.dp))
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Text("End", color = Color.White, style = MaterialTheme.typography.labelSmall)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CallControlCircle(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    active: Boolean,
-    onClick: () -> Unit
-) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(
-            modifier = Modifier
-                .size(56.dp)
-                .clip(CircleShape)
-                .background(if (active) WePurple else Color.White.copy(alpha = 0.16f))
-                .clickable(onClick = onClick),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(icon, contentDescription = label, tint = Color.White)
-        }
-        Spacer(Modifier.height(6.dp))
-        Text(label, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall)
     }
 }

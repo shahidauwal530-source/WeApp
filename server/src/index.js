@@ -31,6 +31,7 @@ const messageRoutes = require('./routes/messages');
 const postRoutes = require('./routes/posts');
 const reelRoutes = require('./routes/reels');
 const commentRoutes = require('./routes/comments');
+const callsRoutes = require('./routes/calls');
 
 const app = express();
 const server = http.createServer(app);
@@ -121,6 +122,7 @@ app.use('/api/payments', paymentRoutes);
 app.use('/api/safety', safetyRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/uploads', uploadRoutes);
+app.use('/api/calls', callsRoutes);
 
 app.get('/', (_req, res) => {
   res.json({

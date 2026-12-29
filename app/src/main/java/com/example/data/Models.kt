@@ -342,6 +342,14 @@ data class ChatThread(
 )
 
 @Keep
+data class CallMeta(
+    val callId: String = "",
+    val callType: String = "voice", // voice | video
+    val status: String = "missed", // completed | missed | rejected | busy | cancelled
+    val durationSec: Int = 0
+)
+
+@Keep
 data class ChatMessage(
     val id: String = "",
     val chatId: String = "",
@@ -349,12 +357,13 @@ data class ChatMessage(
     val senderId: String = "",
     val senderName: String = "",
     val text: String = "",
-    val messageType: String = "text", // text | audio | image | video | document
+    val messageType: String = "text", // text | audio | image | video | document | call
     val mediaUrl: String = "",
     val fileName: String = "",
     val mimeType: String = "",
     val audioDurationSec: Int = 0,
     val waveform: List<Int> = emptyList(),
+    val callMeta: CallMeta? = null,
     val replyToMessageId: String = "",
     val replyToSenderName: String = "",
     val replyToText: String = "",

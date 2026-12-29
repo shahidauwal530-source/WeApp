@@ -26,6 +26,7 @@ import androidx.core.content.FileProvider
 import androidx.core.graphics.drawable.IconCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.calls.WeAppCallManager
 import com.example.data.AppEfficiencyState
 import com.example.data.PushSyncBus
 import com.example.data.UserPreferencesDataStore
@@ -130,6 +131,54 @@ class WeAppFirebaseMessagingService : FirebaseMessagingService() {
         val data = message.data
         val notifType = data["notifType"].orEmpty().ifBlank { data["type"].orEmpty() }
         val payloadType = data["type"].orEmpty().ifBlank { "sync" }
+
+        // Incoming WebRTC call or call cancellation must be handled before chat notification logic
+        if (payloadType.equals("call", ignoreCase = true) || notifType.equals("incoming_call", ignoreCase = true)) {
+            val callId = data["callId"].orEmpty().trim()
+            val chatId = data["chatId"].orEmpty().trim()
+            val callerId = data["callerId"].orEmpty().ifBlank { data["senderUid"].orEmpty() }.trim()
+            val callerName = data["callerName"].orEmpty().ifBlank { data["senderName"].orEmpty() }.ifBlank { "WeApp User" }
+            val callerPhoto = data["callerPhoto"].orEmpty().ifBlank { data["senderPhoto"].orEmpty() }.trim()
+            val callType = data["callType"].orEmpty().ifBlank { "voice" }.lowercase()
+            if (callId.isBlank() || callerId.isBlank()) return
+
+            if (AppEfficiencyState.isAppInForeground.value) {
+                WeAppCallManager.onIncomingCallFromPush(
+                    context = applicationContext,
+                    callId = callId,
+                    chatId = chatId,
+                    callerId = callerId,
+                    callerName = callerName,
+                    callerPhotoUrl = callerPhoto,
+                    callType = callType,
+                    autoAccept = false
+                )
+            } else {
+                runBlocking(Dispatchers.IO) {
+                    showIncomingCallNotification(
+                        context = applicationContext,
+                        callId = callId,
+                        chatId = chatId,
+                        callerId = callerId,
+                        callerName = callerName,
+                        callerPhoto = callerPhoto,
+                        callType = callType
+                    )
+                }
+            }
+            return
+        }
+
+        if (payloadType.equals("call_end", ignoreCase = true) || notifType.equals("call_end", ignoreCase = true)) {
+            val callId = data["callId"].orEmpty().trim()
+            if (callId.isNotBlank()) {
+                cancelCallNotification(applicationContext, callId)
+                WeAppCallManager.stopIncomingAlerts()
+            }
+            PushSyncBus.emitPushEvent("chat:message")
+            return
+        }
+
         val isChatMessage = payloadType.equals("chat", ignoreCase = true) ||
             payloadType.equals("message", ignoreCase = true) ||
             notifType.equals("chat_message", ignoreCase = true) ||
@@ -273,6 +322,7 @@ class WeAppFirebaseMessagingService : FirebaseMessagingService() {
 
     companion object {
         const val CHANNEL_MESSAGES = "weapp_messages"
+        const val CHANNEL_CALLS = "weapp_calls"
         const val CHANNEL_LIKES_COMMENTS = "weapp_likes_comments"
         const val CHANNEL_FOLLOWS = "weapp_follows"
         const val GROUP_CHATS = "weapp_chats"
@@ -384,9 +434,136 @@ class WeAppFirebaseMessagingService : FirebaseMessagingService() {
                 setShowBadge(true)
             }
 
+            val ringtoneUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                ?: defaultSoundUri
+            val ringtoneAttrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+
+            val callsChannel = NotificationChannel(
+                CHANNEL_CALLS,
+                "Calls",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Incoming voice and video calls"
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0, 700, 500, 700, 500)
+                enableLights(true)
+                lightColor = ACCENT_COLOR_INT
+                lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+                setSound(ringtoneUri, ringtoneAttrs)
+            }
+
             manager.createNotificationChannels(
-                listOf(messagesChannel, likesCommentsChannel, followsChannel)
+                listOf(messagesChannel, callsChannel, likesCommentsChannel, followsChannel)
             )
+        }
+
+        fun cancelCallNotification(context: Context, callId: String) {
+            if (callId.isBlank()) return
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                ?: return
+            manager.cancel(callId.hashCode())
+        }
+
+        fun showIncomingCallNotification(
+            context: Context,
+            callId: String,
+            chatId: String,
+            callerId: String,
+            callerName: String,
+            callerPhoto: String,
+            callType: String
+        ) {
+            if (!hasNotificationPermission(context)) return
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                ?: return
+            ensureChannels(context)
+
+            val isVideo = callType.equals("video", ignoreCase = true)
+            val fullScreenIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(CallNotificationActionReceiver.EXTRA_CALL_ID, callId)
+                putExtra(CallNotificationActionReceiver.EXTRA_CALL_CHAT_ID, chatId)
+                putExtra(CallNotificationActionReceiver.EXTRA_CALL_TYPE, callType)
+                putExtra(CallNotificationActionReceiver.EXTRA_CALLER_ID, callerId)
+                putExtra(CallNotificationActionReceiver.EXTRA_CALLER_NAME, callerName)
+                putExtra(CallNotificationActionReceiver.EXTRA_CALLER_PHOTO, callerPhoto)
+                putExtra(CallNotificationActionReceiver.EXTRA_CALL_ACTION, "show")
+            }
+            val fullScreenPendingIntent = PendingIntent.getActivity(
+                context,
+                ("call_fs_$callId").hashCode(),
+                fullScreenIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val acceptIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(CallNotificationActionReceiver.EXTRA_CALL_ID, callId)
+                putExtra(CallNotificationActionReceiver.EXTRA_CALL_CHAT_ID, chatId)
+                putExtra(CallNotificationActionReceiver.EXTRA_CALL_TYPE, callType)
+                putExtra(CallNotificationActionReceiver.EXTRA_CALLER_ID, callerId)
+                putExtra(CallNotificationActionReceiver.EXTRA_CALLER_NAME, callerName)
+                putExtra(CallNotificationActionReceiver.EXTRA_CALLER_PHOTO, callerPhoto)
+                putExtra(CallNotificationActionReceiver.EXTRA_CALL_ACTION, "accept")
+            }
+            val acceptPendingIntent = PendingIntent.getActivity(
+                context,
+                ("call_accept_$callId").hashCode(),
+                acceptIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val declineIntent = Intent(context, CallNotificationActionReceiver::class.java).apply {
+                action = CallNotificationActionReceiver.ACTION_DECLINE_CALL
+                putExtra(CallNotificationActionReceiver.EXTRA_CALL_ID, callId)
+                putExtra(CallNotificationActionReceiver.EXTRA_CALL_CHAT_ID, chatId)
+                putExtra(CallNotificationActionReceiver.EXTRA_CALL_TYPE, callType)
+                putExtra(CallNotificationActionReceiver.EXTRA_CALLER_ID, callerId)
+            }
+            val declinePendingIntent = PendingIntent.getBroadcast(
+                context,
+                ("call_decline_$callId").hashCode(),
+                declineIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val avatarBitmap = if (callerPhoto.startsWith("http")) {
+                loadCircularAvatarBitmap(callerPhoto)
+            } else {
+                null
+            }
+
+            val notification = NotificationCompat.Builder(context, CHANNEL_CALLS)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setColor(ACCENT_COLOR_INT)
+                .setContentTitle(callerName.ifBlank { "WeApp User" })
+                .setContentText(if (isVideo) "Incoming video call" else "Incoming voice call")
+                .setLargeIcon(avatarBitmap)
+                .setCategory(NotificationCompat.CATEGORY_CALL)
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setOngoing(true)
+                .setAutoCancel(false)
+                .setTimeoutAfter(45_000L)
+                .setContentIntent(fullScreenPendingIntent)
+                .setFullScreenIntent(fullScreenPendingIntent, true)
+                .addAction(
+                    android.R.drawable.ic_menu_close_clear_cancel,
+                    "Decline",
+                    declinePendingIntent
+                )
+                .addAction(
+                    if (isVideo) android.R.drawable.presence_video_online else android.R.drawable.ic_menu_call,
+                    "Accept",
+                    acceptPendingIntent
+                )
+                .build()
+
+            notification.flags = notification.flags or android.app.Notification.FLAG_INSISTENT
+            manager.notify(callId.hashCode(), notification)
         }
 
         fun parseDeepLinkFromMap(data: Map<String, String>): PushDeepLink? {

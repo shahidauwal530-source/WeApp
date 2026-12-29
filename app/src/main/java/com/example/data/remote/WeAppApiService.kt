@@ -638,6 +638,20 @@ interface WeAppApiService {
     @HTTP(method = "DELETE", path = "api/safety/push-token", hasBody = true)
     suspend fun removePushToken(@Body body: RegisterPushTokenRequest): OkResponse
 
+    // --- Calls & WebRTC ---
+
+    @GET("api/calls/ice-servers")
+    suspend fun getCallIceServers(): IceServersResponse
+
+    @POST("api/calls/invite")
+    suspend fun sendCallInviteHttp(@Body body: CallInviteRequest): CallInviteResponse
+
+    @POST("api/calls/reject")
+    suspend fun rejectCallHttp(@Body body: CallRejectRequest): OkResponse
+
+    @POST("api/calls/log")
+    suspend fun saveCallLogHttp(@Body body: CallLogRequest): ChatMessageResponse
+
     // --- Media Upload ---
 
     @POST("api/upload/signature")

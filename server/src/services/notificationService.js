@@ -6,6 +6,7 @@ const { emitToUser, isUserViewingChat } = require('../realtime/socketServer');
 const ANDROID_ACCENT_COLOR = '#7B2FF7';
 
 const CHANNEL_MESSAGES = 'weapp_messages';
+const CHANNEL_CALLS = 'weapp_calls';
 const CHANNEL_LIKES_COMMENTS = 'weapp_likes_comments';
 const CHANNEL_FOLLOWS = 'weapp_follows';
 const GROUP_CHATS = 'weapp_chats';
@@ -187,7 +188,11 @@ async function sendFcmToUserTokens({
   // Data-only on Android for chats and social alerts so WeAppFirebaseMessagingService.onMessageReceived
   // always executes (even when the app is killed) to persist unread rows, build MessagingStyle, attach
   // Reply / Mark-as-Read actions, and compute real group summaries.
-  const androidDataOnly = dataMap?.type === 'chat' || dataMap?.group === GROUP_SOCIAL;
+  const androidDataOnly =
+    dataMap?.type === 'chat' ||
+    dataMap?.type === 'call' ||
+    dataMap?.type === 'call_end' ||
+    dataMap?.group === GROUP_SOCIAL;
   let sentCount = 0;
 
   await Promise.all(
@@ -485,10 +490,99 @@ async function notifyFollowersOfNewContent({
   }
 }
 
+async function sendIncomingCallPush({
+  receiverId,
+  callerId,
+  callerName,
+  callerPhoto = '',
+  chatId,
+  callId,
+  callType = 'voice'
+}) {
+  try {
+    const cleanReceiver = String(receiverId || '').trim();
+    if (!cleanReceiver || !callId || !callerId) return { sent: 0, skipped: true };
+    if (await areUsersBlocked(cleanReceiver, callerId)) return { sent: 0, blocked: true };
+
+    const receiver = await User.findOne({ userId: cleanReceiver })
+      .select('userId fcmToken fcmTokens')
+      .lean();
+    const tokens = collectUniqueTokens(receiver);
+    if (tokens.length === 0) return { sent: 0, skipped: 'no_tokens' };
+
+    const safeType = callType === 'video' ? 'video' : 'voice';
+    const dataMap = {
+      type: 'call',
+      callId: String(callId),
+      chatId: String(chatId || ''),
+      callType: safeType,
+      callerId: String(callerId),
+      callerName: String(callerName || 'WeApp User'),
+      callerPhoto: String(callerPhoto || ''),
+      channelId: CHANNEL_CALLS,
+      sentAt: String(Date.now())
+    };
+    const title = String(callerName || 'WeApp User');
+    const body = safeType === 'video' ? 'Incoming video call' : 'Incoming voice call';
+
+    return await sendFcmToUserTokens({
+      receiverId: cleanReceiver,
+      tokens,
+      title,
+      body,
+      dataMap,
+      channelId: CHANNEL_CALLS,
+      badge: 0,
+      soundEnabled: true,
+      vibrationEnabled: true,
+      isMuted: false,
+      avatarUrl: String(callerPhoto || '')
+    });
+  } catch (err) {
+    console.warn('[CALL_FCM] Incoming call push failed:', err?.message || err);
+    return { sent: 0, error: err?.message || 'push_failed' };
+  }
+}
+
+async function sendCallEndedPush({ receiverId, callId, reason = 'ended' }) {
+  try {
+    const cleanReceiver = String(receiverId || '').trim();
+    if (!cleanReceiver || !callId) return { sent: 0, skipped: true };
+    const receiver = await User.findOne({ userId: cleanReceiver })
+      .select('userId fcmToken fcmTokens')
+      .lean();
+    const tokens = collectUniqueTokens(receiver);
+    if (tokens.length === 0) return { sent: 0 };
+
+    return await sendFcmToUserTokens({
+      receiverId: cleanReceiver,
+      tokens,
+      title: '',
+      body: '',
+      dataMap: {
+        type: 'call_end',
+        callId: String(callId),
+        reason: String(reason || 'ended'),
+        sentAt: String(Date.now())
+      },
+      channelId: CHANNEL_CALLS,
+      badge: 0,
+      soundEnabled: false,
+      vibrationEnabled: false,
+      isMuted: true
+    });
+  } catch (err) {
+    console.warn('[CALL_FCM] Call end push failed:', err?.message || err);
+    return { sent: 0 };
+  }
+}
+
 module.exports = {
   notifyUser,
   notifyUsers,
   notifyFollowersOfNewContent,
+  sendIncomingCallPush,
+  sendCallEndedPush,
   isInvalidFcmTokenError,
   removeInvalidFcmToken,
   resolveChannelId,
@@ -497,6 +591,7 @@ module.exports = {
   buildFcmDataMap,
   shouldDeliverCategory,
   CHANNEL_MESSAGES,
+  CHANNEL_CALLS,
   CHANNEL_LIKES_COMMENTS,
   CHANNEL_FOLLOWS,
   GROUP_CHATS,
