@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -28,6 +29,9 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.R
 import com.example.data.*
+import com.example.data.remote.ApiClient
+import com.example.data.remote.LeaderboardResponse
+import com.example.data.remote.MatchmakingOpponentDto
 import com.example.localization.AppStrings
 import com.example.ui.MainViewModel
 import com.example.ui.UiState
@@ -48,11 +52,205 @@ fun GameArenaScreen(
     strings: AppStrings,
     loadingActions: Set<String> = emptySet(),
     onSelectGame: (String) -> Unit,
-    onCreateChallenge: (gameName: String, mode: String, note: String, stakeCoins: Long) -> Unit,
+    onCreateChallenge: (gameName: String, mode: String, note: String, stakeCoins: Long, opponentId: String?) -> Unit,
     onAcceptChallenge: (String) -> Unit,
-    onCompleteChallenge: (String) -> Unit
+    onCompleteChallenge: (String) -> Unit,
+    onSendTeamInvite: (targetUserId: String, gameName: String, onResult: (Boolean) -> Unit) -> Unit = { _, _, _ -> },
+    onOpenUserProfile: (String) -> Unit = {}
 ) {
     var dialogMode by remember { mutableStateOf<String?>(null) }
+    var invitedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var leaderboardScope by remember { mutableStateOf("friends") }
+    var leaderboardPeriod by remember { mutableStateOf("week") }
+    var leaderboardData by remember { mutableStateOf<LeaderboardResponse?>(null) }
+    var leaderboardLoading by remember { mutableStateOf(false) }
+    var leaderboardError by remember { mutableStateOf<String?>(null) }
+    var leaderboardRetryTick by remember { mutableIntStateOf(0) }
+    var liveMatches by remember { mutableStateOf<List<GameChallenge>>(emptyList()) }
+    var liveMatchesError by remember { mutableStateOf<String?>(null) }
+    var liveMatchesRetryTick by remember { mutableIntStateOf(0) }
+    var showMatchmakingDialog by remember { mutableStateOf(false) }
+    var matchmakingWaitSec by remember { mutableIntStateOf(0) }
+    var matchmakingOpponents by remember { mutableStateOf<List<MatchmakingOpponentDto>>(emptyList()) }
+    var matchmakingRange by remember { mutableIntStateOf(100) }
+    var matchmakingLoading by remember { mutableStateOf(false) }
+    var matchmakingError by remember { mutableStateOf<String?>(null) }
+    var matchmakingRetryTick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(leaderboardScope, leaderboardPeriod, selectedGame, leaderboardRetryTick) {
+        leaderboardLoading = true
+        leaderboardError = null
+        runCatching {
+            ApiClient.service().getLeaderboard(
+                scope = leaderboardScope,
+                period = leaderboardPeriod,
+                game = selectedGame
+            )
+        }.onSuccess {
+            leaderboardData = it
+            leaderboardError = null
+        }.onFailure { err ->
+            leaderboardError = ApiClient.parseErrorMessage(err, "Unable to load leaderboard right now.")
+        }
+        leaderboardLoading = false
+    }
+
+    LaunchedEffect(selectedGame, liveMatchesRetryTick) {
+        liveMatchesError = null
+        runCatching { ApiClient.service().getLiveMatches().matches }
+            .onSuccess {
+                liveMatches = it
+                liveMatchesError = null
+            }
+            .onFailure { err ->
+                liveMatchesError = ApiClient.parseErrorMessage(err, "Unable to load live matches right now.")
+            }
+    }
+
+    LaunchedEffect(showMatchmakingDialog, matchmakingWaitSec, selectedGame, matchmakingRetryTick) {
+        if (!showMatchmakingDialog) return@LaunchedEffect
+        matchmakingLoading = true
+        matchmakingError = null
+        runCatching {
+            ApiClient.service().findMatchmakingOpponents(
+                gameName = selectedGame,
+                waitSeconds = matchmakingWaitSec
+            )
+        }.onSuccess {
+            matchmakingOpponents = it.opponents
+            matchmakingRange = it.ratingRange
+            matchmakingError = null
+        }.onFailure { err ->
+            matchmakingOpponents = emptyList()
+            matchmakingError = ApiClient.parseErrorMessage(err, "Unable to search opponents right now.")
+        }
+        matchmakingLoading = false
+    }
+
+    if (showMatchmakingDialog) {
+        AlertDialog(
+            onDismissRequest = { showMatchmakingDialog = false },
+            title = { Text("Elo Matchmaking • ±$matchmakingRange") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Searching real players near your rating in $selectedGame.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(0 to "±100", 12 to "±250", 25 to "±500").forEach { (wait, label) ->
+                            FilterChip(
+                                selected = matchmakingWaitSec == wait,
+                                onClick = { matchmakingWaitSec = wait },
+                                label = { Text(label, maxLines = 1, softWrap = false) }
+                            )
+                        }
+                    }
+                    when {
+                        matchmakingLoading -> Box(
+                            Modifier.fillMaxWidth().padding(16.dp),
+                            contentAlignment = Alignment.Center
+                        ) { CircularProgressIndicator(color = WePurple) }
+                        matchmakingError != null -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = matchmakingError.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            TextButton(
+                                onClick = { matchmakingRetryTick++ },
+                                modifier = Modifier.testTag("matchmaking_retry_button")
+                            ) {
+                                Text("Retry", color = WePurpleLight, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        matchmakingOpponents.isEmpty() -> Text(
+                            text = "No matching players online right now. Try expanding the rating range.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        else -> matchmakingOpponents.take(6).forEach { opp ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                                    .clickable {
+                                        showMatchmakingDialog = false
+                                        onCreateChallenge(selectedGame, "1v1", "Elo match", 0L, opp.userId)
+                                    }
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    WeAppAvatar(name = opp.displayName.ifBlank { opp.username }, size = 32.dp)
+                                    Column {
+                                        Text(
+                                            text = opp.displayName.ifBlank { opp.username },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "${opp.rating} Elo${if (opp.sameCity && opp.city.isNotBlank()) " • ${opp.city}" else ""}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Text("Challenge", color = WePurpleLight, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showMatchmakingDialog = false }) { Text("Close") }
+            }
+        )
+    }
+
+    if (dialogMode == "Find Team") {
+        FindTeamFullScreen(
+            currentUserId = currentUser.userId,
+            initialGame = selectedGame,
+            publicUsersState = publicUsersState,
+            invitedKeys = invitedKeys,
+            loadingActions = loadingActions,
+            onBack = { dialogMode = null },
+            onInvitePlayer = { userId, gameName ->
+                onSendTeamInvite(userId, gameName) { ok ->
+                    if (ok) {
+                        invitedKeys = invitedKeys + "${userId}_$gameName"
+                    }
+                }
+            },
+            onOpenProfile = { uid -> onOpenUserProfile(uid) }
+        )
+        return
+    }
+
+    if (dialogMode == "Challenge") {
+        ChallengePlayerFullScreen(
+            currentUser = currentUser,
+            initialGame = selectedGame,
+            publicUsersState = publicUsersState,
+            isSendingChallenge = MainViewModel.ACTION_CREATE_CHALLENGE in loadingActions,
+            onBack = { dialogMode = null },
+            onSendChallenge = { opponent, gameName ->
+                val oppName = opponent.displayName.ifBlank { opponent.username }
+                onCreateChallenge(gameName, "Challenge", "1v1 Challenge vs $oppName", 50L, opponent.userId)
+                dialogMode = null
+            }
+        )
+        return
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -166,7 +364,7 @@ fun GameArenaScreen(
             }
         }
 
-        // Leaderboard Rank 1, 2, 3
+        // Leaderboard: Friends | City | Global × Week | Month | All Time
         item {
             Card(
                 shape = RoundedCornerShape(22.dp),
@@ -175,85 +373,211 @@ fun GameArenaScreen(
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(Icons.Filled.EmojiEvents, contentDescription = null, tint = WeGold)
-                        Text(
-                            text = strings.leaderboardTitle,
-                            style = MaterialTheme.typography.titleLarge
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Filled.EmojiEvents, contentDescription = null, tint = WeGold)
+                            Text(
+                                text = strings.leaderboardTitle,
+                                style = MaterialTheme.typography.titleLarge
+                            )
+                        }
+                        TextButton(onClick = { showMatchmakingDialog = true }) {
+                            Text("Matchmake", color = WePurpleLight, maxLines = 1, softWrap = false)
+                        }
                     }
 
-                    val leaders = ((publicUsersState as? UiState.Success)?.data ?: emptyList())
-                        .sortedByDescending { it.rankPoints }
-                        .take(5)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(listOf("friends" to "Friends", "city" to "City", "global" to "Global")) { (key, label) ->
+                            FilterChip(
+                                selected = leaderboardScope == key,
+                                onClick = { leaderboardScope = key },
+                                label = { Text(label, maxLines = 1, softWrap = false) }
+                            )
+                        }
+                    }
 
-                    if (leaders.isEmpty()) {
-                        Text(
-                            text = "No ranked players yet.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        leaders.forEachIndexed { idx, player ->
-                            val rank = idx + 1
-                            val rankColor = when (rank) {
-                                1 -> WeGold
-                                2 -> Color(0xFFC0C0C0)
-                                3 -> Color(0xFFCD7F32)
-                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                            }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(listOf("week" to "Week", "month" to "Month", "all" to "All Time")) { (key, label) ->
+                            FilterChip(
+                                selected = leaderboardPeriod == key,
+                                onClick = { leaderboardPeriod = key },
+                                label = { Text(label, maxLines = 1, softWrap = false) }
+                            )
+                        }
+                    }
+
+                    val lb = leaderboardData
+                    if (lb != null && lb.notRanked) {
+                        Surface(
+                            color = WePurple.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
-                                    .padding(12.dp),
+                                modifier = Modifier.padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(32.dp)
-                                            .clip(CircleShape)
-                                            .background(rankColor.copy(alpha = 0.22f)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = "#$rank",
-                                            color = rankColor,
-                                            fontWeight = FontWeight.Bold,
-                                            style = MaterialTheme.typography.labelLarge
-                                        )
-                                    }
-                                    WeAppAvatar(name = player.displayName.ifBlank { player.username }, size = 36.dp)
-                                    Column {
-                                        Text(
-                                            text = player.displayName.ifBlank { player.username },
-                                            style = MaterialTheme.typography.titleMedium
-                                        )
-                                        Text(
-                                            text = player.city,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
                                 Text(
-                                    text = "${player.rankPoints} pts",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = WePurpleLight,
-                                    fontWeight = FontWeight.Bold
+                                    text = "Not ranked yet. Play a real match to earn points.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f)
                                 )
+                                TextButton(onClick = { showMatchmakingDialog = true }) {
+                                    Text("Play", fontWeight = FontWeight.Bold, color = WePurpleLight)
+                                }
                             }
+                        }
+                    }
+
+                    when {
+                        leaderboardLoading && lb == null -> Box(
+                            Modifier.fillMaxWidth().padding(16.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(color = WePurple, modifier = Modifier.size(28.dp))
+                        }
+                        leaderboardError != null && lb == null -> Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = leaderboardError.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            TextButton(
+                                onClick = { leaderboardRetryTick++ },
+                                modifier = Modifier.testTag("leaderboard_retry_button")
+                            ) {
+                                Text("Retry", color = WePurpleLight, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        lb != null && lb.entries.isNotEmpty() -> {
+                            lb.entries.take(10).forEach { entry ->
+                                val rankColor = when (entry.rank) {
+                                    1 -> WeGold
+                                    2 -> Color(0xFFC0C0C0)
+                                    3 -> Color(0xFFCD7F32)
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                                        .clickable { onOpenUserProfile(entry.userId) }
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .clip(CircleShape)
+                                                .background(rankColor.copy(alpha = 0.22f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = "#${entry.rank}",
+                                                color = rankColor,
+                                                fontWeight = FontWeight.Bold,
+                                                style = MaterialTheme.typography.labelLarge
+                                            )
+                                        }
+                                        WeAppAvatar(name = entry.displayName.ifBlank { entry.username }, size = 36.dp)
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = entry.displayName.ifBlank { entry.username },
+                                                style = MaterialTheme.typography.titleMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (entry.city.isNotBlank()) {
+                                                Text(
+                                                    text = entry.city,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = "${entry.points} pts",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = WePurpleLight,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                        else -> {
+                            Text(
+                                text = "No ranked players in this view yet. Complete a match to appear here.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Live Matches (real accepted matches only, honest empty state)
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Live Matches", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    if (liveMatchesError != null && liveMatches.isEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = liveMatchesError.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            TextButton(
+                                onClick = { liveMatchesRetryTick++ },
+                                modifier = Modifier.testTag("live_matches_retry_button")
+                            ) {
+                                Text("Retry", color = WePurpleLight, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    } else if (liveMatches.isEmpty()) {
+                        Text(
+                            text = "No live matches happening right now.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        liveMatches.take(5).forEach { m ->
+                            Text(
+                                text = "${m.gameName}: ${m.creatorName} vs ${m.opponentName ?: "TBD"}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
@@ -370,88 +694,4 @@ fun GameArenaScreen(
             }
         }
     }
-
-    dialogMode?.let { activeMode ->
-        CreateChallengeDialog(
-            mode = activeMode,
-            defaultGame = selectedGame,
-            isLoading = MainViewModel.ACTION_CREATE_CHALLENGE in loadingActions,
-            onDismiss = { dialogMode = null },
-            onSubmit = { game, note, stake ->
-                onCreateChallenge(game, activeMode, note, stake)
-                dialogMode = null
-            }
-        )
-    }
-}
-
-@Composable
-private fun CreateChallengeDialog(
-    mode: String,
-    defaultGame: String,
-    isLoading: Boolean = false,
-    onDismiss: () -> Unit,
-    onSubmit: (game: String, note: String, stakeCoins: Long) -> Unit
-) {
-    var game by remember { mutableStateOf(defaultGame) }
-    var note by remember { mutableStateOf("") }
-    var stakeText by remember { mutableStateOf("50") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = "$mode • $game",
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(SupportedGames.all) { g ->
-                        FilterChip(
-                            selected = game == g,
-                            onClick = { game = g },
-                            label = {
-                                Text(
-                                    text = g,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            },
-                            modifier = Modifier.testTag("dialog_game_chip_${g.replace(" ", "_")}")
-                        )
-                    }
-                }
-                OutlinedTextField(
-                    value = note,
-                    onValueChange = { note = it.take(200) },
-                    label = { Text("Match / Squad Note") },
-                    placeholder = { Text("1v1 room or 4-player squad") },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = stakeText,
-                    onValueChange = { stakeText = it.filter { ch -> ch.isDigit() }.take(5) },
-                    label = { Text("Stake WeCoins") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            WeAppButton(
-                isLoading = isLoading,
-                onClick = {
-                    val stake = stakeText.toLongOrNull() ?: 0L
-                    onSubmit(game, note, stake)
-                }
-            ) { Text("Create") }
-        },
-        dismissButton = { WeAppTextButton(onClick = onDismiss) { Text("Cancel") } }
-    )
 }

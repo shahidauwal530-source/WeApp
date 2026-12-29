@@ -237,7 +237,7 @@ fun VerificationScreen(
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    listOf(Color(0xFF0A0D1E), Color(0xFF1A1040), Color(0xFF0B1739))
+                    listOf(WeVerifyBgStart, WeVerifyBgMid, WeVerifyBgEnd)
                 )
             )
             .statusBarsPadding()
@@ -247,7 +247,7 @@ fun VerificationScreen(
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             Surface(
-                color = Color(0xFF0D1128).copy(alpha = 0.92f),
+                color = WeVerifyPanelDark.copy(alpha = 0.92f),
                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -383,7 +383,7 @@ fun VerificationScreen(
 
                 Surface(
                     shape = RoundedCornerShape(22.dp),
-                    color = Color(0xFF14122B).copy(alpha = 0.94f),
+                    color = WeVerifyCardDark.copy(alpha = 0.94f),
                     border = BorderStroke(1.dp, WePurple.copy(alpha = 0.35f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -437,9 +437,9 @@ fun VerificationScreen(
 
                         if (errorMessage != null) {
                             Surface(
-                                color = Color(0xFFDC2626).copy(alpha = 0.25f),
+                                color = WeErrorRed.copy(alpha = 0.25f),
                                 shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.5.dp, Color(0xFFEF4444)),
+                                border = BorderStroke(1.5.dp, WeErrorRedBright),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("verification_error_box")
@@ -452,7 +452,7 @@ fun VerificationScreen(
                                     Icon(
                                         imageVector = Icons.Filled.ErrorOutline,
                                         contentDescription = "Verification error",
-                                        tint = Color(0xFFFCA5A5),
+                                        tint = WeErrorBorderLight,
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Text(

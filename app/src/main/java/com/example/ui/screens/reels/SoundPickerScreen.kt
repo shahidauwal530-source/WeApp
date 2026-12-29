@@ -36,9 +36,8 @@ import com.example.data.rememberWeAppImageRequest
 import com.example.media.ReelAudioLoopPlayer
 import com.example.media.ReelMusicCatalog
 import com.example.media.ReelMusicTrack
-import com.example.ui.theme.WeCyan
-import com.example.ui.theme.WePurple
-import com.example.ui.theme.WeRose
+import com.example.ui.components.WeAppFullScreenOverlay
+import com.example.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -151,7 +150,7 @@ fun SoundPickerScreen(
 
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = Color(0xFF0E0C1A)
+        color = WeMediaSurfaceDark
     ) {
         Column(
             modifier = Modifier
@@ -231,8 +230,8 @@ fun SoundPickerScreen(
                     unfocusedTextColor = Color.White,
                     focusedBorderColor = WePurple,
                     unfocusedBorderColor = Color.White.copy(alpha = 0.2f),
-                    focusedContainerColor = Color(0xFF1A172B),
-                    unfocusedContainerColor = Color(0xFF1A172B),
+                    focusedContainerColor = WeMediaSurfaceElevated,
+                    unfocusedContainerColor = WeMediaSurfaceElevated,
                     cursorColor = WePurple
                 ),
                 modifier = Modifier
@@ -326,7 +325,7 @@ fun SoundPickerScreen(
                         val isPreviewing = previewingId == trackKey
                         val isSelected = selectedTrack.id == trackKey
                         Surface(
-                            color = if (isSelected) WePurple.copy(alpha = 0.25f) else Color(0xFF19162B),
+                            color = if (isSelected) WePurple.copy(alpha = 0.25f) else WeMediaSurfaceCard,
                             shape = RoundedCornerShape(16.dp),
                             border = BorderStroke(1.dp, if (isSelected) WePurple else Color.White.copy(alpha = 0.12f)),
                             modifier = Modifier
@@ -485,7 +484,7 @@ fun SoundPickerScreen(
                             val isSelected = beat.id == selectedTrack.id
                             val isPreviewing = previewingId == "local_${beat.id}"
                             Surface(
-                                color = if (isSelected) WePurple.copy(alpha = 0.28f) else Color(0xFF19162B),
+                                color = if (isSelected) WePurple.copy(alpha = 0.28f) else WeMediaSurfaceCard,
                                 shape = RoundedCornerShape(14.dp),
                                 border = BorderStroke(1.dp, if (isSelected) WePurple else Color.White.copy(alpha = 0.12f)),
                                 modifier = Modifier
@@ -507,7 +506,7 @@ fun SoundPickerScreen(
                                         modifier = Modifier
                                             .size(48.dp)
                                             .clip(CircleShape)
-                                            .background(if (beat.rawResId == null) Color(0xFF334155) else WePurple)
+                                            .background(if (beat.rawResId == null) WeSlate700 else WePurple)
                                             .clickable(enabled = beat.rawResId != null) {
                                                 if (isPreviewing) {
                                                     previewingId = null
@@ -552,103 +551,119 @@ fun SoundPickerScreen(
         var artistInput by remember { mutableStateOf("") }
         var uploadError by remember { mutableStateOf<String?>(null) }
 
-        AlertDialog(
-            onDismissRequest = { if (!isUploadingAudio) showUploadDialog = false },
-            title = { Text("Upload My Sound (MP3/M4A)") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = titleInput,
-                        onValueChange = { titleInput = it.take(80) },
-                        label = { Text("Sound Title") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("custom_sound_title_input")
-                    )
-                    OutlinedTextField(
-                        value = artistInput,
-                        onValueChange = { artistInput = it.take(60) },
-                        label = { Text("Artist Name (optional)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (isUploadingAudio) {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = WePurple)
-                    }
-                    if (uploadError != null) {
-                        Text(uploadError.orEmpty(), color = WeRose, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val uri = pendingAudioUri ?: return@Button
-                        val cleanTitle = titleInput.trim()
-                        if (cleanTitle.isEmpty()) {
-                            uploadError = "Please enter a title for your sound."
-                            return@Button
-                        }
-                        isUploadingAudio = true
-                        uploadError = null
-                        scope.launch {
-                            val uploadRes = CloudinaryUploader.uploadAudioWithBackendFallback(
-                                context = context,
-                                audioUri = uri,
-                                fileNameHint = "${cleanTitle.replace(" ", "_")}.mp3",
-                                cloudName = BuildConfig.CLOUDINARY_CLOUD_NAME,
-                                uploadPreset = BuildConfig.CLOUDINARY_UPLOAD_PRESET
-                            )
-                            uploadRes.fold(
-                                onSuccess = { url ->
-                                    onUploadCustomSound(
-                                        cleanTitle,
-                                        artistInput.trim().ifBlank { "WeApp Creator" },
-                                        "Custom",
-                                        url
-                                    ).fold(
-                                        onSuccess = { created ->
-                                            isUploadingAudio = false
-                                            showUploadDialog = false
-                                            if (created != null) {
-                                                val key = created.soundId.ifBlank { created.id }
-                                                onSelectTrack(
-                                                    ReelMusicTrack(
-                                                        id = key,
-                                                        title = created.title,
-                                                        artist = created.artist,
-                                                        durationLabel = "0:30",
-                                                        rawResId = null,
-                                                        streamUrl = created.streamUrl
-                                                    )
-                                                )
-                                                onDismiss()
-                                            }
-                                        },
-                                        onFailure = { err ->
-                                            isUploadingAudio = false
-                                            uploadError = err.localizedMessage ?: "Failed to save sound"
-                                        }
-                                    )
-                                },
-                                onFailure = { err ->
-                                    isUploadingAudio = false
-                                    uploadError = err.localizedMessage ?: "Audio upload failed"
-                                }
-                            )
-                        }
-                    },
-                    enabled = !isUploadingAudio && titleInput.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = WePurple)
+        WeAppFullScreenOverlay(
+            title = "Upload My Sound",
+            subtitle = "MP3 / M4A audio",
+            onDismiss = { if (!isUploadingAudio) showUploadDialog = false },
+            backTestTag = "upload_sound_back_button",
+            bottomBar = {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text("Upload & Use", color = Color.White)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { if (!isUploadingAudio) showUploadDialog = false }) {
-                    Text("Cancel")
+                    OutlinedButton(
+                        onClick = { if (!isUploadingAudio) showUploadDialog = false },
+                        enabled = !isUploadingAudio,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    ) { Text("Cancel") }
+                    Button(
+                        onClick = {
+                            val uri = pendingAudioUri ?: return@Button
+                            val cleanTitle = titleInput.trim()
+                            if (cleanTitle.isEmpty()) {
+                                uploadError = "Please enter a title for your sound."
+                                return@Button
+                            }
+                            isUploadingAudio = true
+                            uploadError = null
+                            scope.launch {
+                                val uploadRes = CloudinaryUploader.uploadAudioWithBackendFallback(
+                                    context = context,
+                                    audioUri = uri,
+                                    fileNameHint = "${cleanTitle.replace(" ", "_")}.mp3",
+                                    cloudName = BuildConfig.CLOUDINARY_CLOUD_NAME,
+                                    uploadPreset = BuildConfig.CLOUDINARY_UPLOAD_PRESET
+                                )
+                                uploadRes.fold(
+                                    onSuccess = { url ->
+                                        onUploadCustomSound(
+                                            cleanTitle,
+                                            artistInput.trim().ifBlank { "WeApp Creator" },
+                                            "Custom",
+                                            url
+                                        ).fold(
+                                            onSuccess = { created ->
+                                                isUploadingAudio = false
+                                                showUploadDialog = false
+                                                if (created != null) {
+                                                    val key = created.soundId.ifBlank { created.id }
+                                                    onSelectTrack(
+                                                        ReelMusicTrack(
+                                                            id = key,
+                                                            title = created.title,
+                                                            artist = created.artist,
+                                                            durationLabel = "0:30",
+                                                            rawResId = null,
+                                                            streamUrl = created.streamUrl
+                                                        )
+                                                    )
+                                                    onDismiss()
+                                                }
+                                            },
+                                            onFailure = { err ->
+                                                isUploadingAudio = false
+                                                uploadError = err.localizedMessage ?: "Failed to save sound"
+                                            }
+                                        )
+                                    },
+                                    onFailure = { err ->
+                                        isUploadingAudio = false
+                                        uploadError = err.localizedMessage ?: "Audio upload failed"
+                                    }
+                                )
+                            }
+                        },
+                        enabled = !isUploadingAudio && titleInput.isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(containerColor = WePurple),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    ) {
+                        Text("Upload & Use", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
-        )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                OutlinedTextField(
+                    value = titleInput,
+                    onValueChange = { titleInput = it.take(80) },
+                    label = { Text("Sound Title") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("custom_sound_title_input")
+                )
+                OutlinedTextField(
+                    value = artistInput,
+                    onValueChange = { artistInput = it.take(60) },
+                    label = { Text("Artist Name (optional)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (isUploadingAudio) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = WePurple)
+                }
+                if (uploadError != null) {
+                    Text(uploadError.orEmpty(), color = WeRose, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
     }
 }
 
@@ -661,7 +676,7 @@ private fun SoundCategoryTab(
     onClick: () -> Unit
 ) {
     Surface(
-        color = if (selected) WePurple else Color(0xFF1A172B),
+        color = if (selected) WePurple else WeMediaSurfaceElevated,
         shape = RoundedCornerShape(999.dp),
         border = BorderStroke(1.dp, if (selected) WePurple else Color.White.copy(alpha = 0.16f)),
         modifier = modifier

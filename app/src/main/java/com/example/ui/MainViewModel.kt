@@ -473,6 +473,11 @@ class MainViewModel(
         searchableByEmail: Boolean,
         searchableByPhone: Boolean,
         searchableByUsername: Boolean,
+        privacyReels: String = "Everyone",
+        privacyStatus: String = "Everyone",
+        privacyLastSeen: String = "Everyone",
+        privacyLeaderboard: String = "Everyone",
+        privacyProfileInfo: String = "Everyone",
         onDone: () -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -480,7 +485,8 @@ class MainViewModel(
             try {
                 val res = repository.updatePrivacySettings(
                     privacyPosts, privacyFollow, privacyMessage, privacyFriends, privacyTag,
-                    privacyContact, privacyBirthday, searchableByEmail, searchableByPhone, searchableByUsername
+                    privacyContact, privacyBirthday, searchableByEmail, searchableByPhone, searchableByUsername,
+                    privacyReels, privacyStatus, privacyLastSeen, privacyLeaderboard, privacyProfileInfo
                 )
                 res.fold(
                     onSuccess = {
@@ -492,6 +498,19 @@ class MainViewModel(
             } finally {
                 endAction(ACTION_SAVE_PRIVACY)
             }
+        }
+    }
+
+    fun recordReelInteraction(
+        reelId: String,
+        action: String = "",
+        watchSeconds: Int = 0,
+        finished: Boolean = false,
+        rewatch: Boolean = false,
+        notInterested: Boolean = false
+    ) {
+        viewModelScope.launch {
+            repository.recordReelInteraction(reelId, action, watchSeconds, finished, rewatch, notInterested)
         }
     }
 
@@ -1098,9 +1117,39 @@ class MainViewModel(
         gameName: String,
         mode: String,
         note: String,
-        stakeCoins: Long
-    ) = launchMutation(ACTION_CREATE_CHALLENGE, "$mode created for $gameName!") { repo ->
-        repo.createGameChallenge(gameName, mode, note, stakeCoins)
+        stakeCoins: Long,
+        opponentId: String? = null
+    ) = launchMutation(
+        ACTION_CREATE_CHALLENGE,
+        if (opponentId != null) "Challenge sent" else "$mode created for $gameName!"
+    ) { repo ->
+        repo.createGameChallenge(gameName, mode, note, stakeCoins, opponentId)
+    }
+
+    fun sendTeamInvite(
+        targetUserId: String,
+        gameName: String,
+        onResult: (Boolean) -> Unit = {}
+    ) {
+        val key = "invite_team_${targetUserId}_$gameName"
+        if (key in _loadingActions.value) return
+        viewModelScope.launch {
+            beginAction(key)
+            try {
+                repository.sendTeamInvite(targetUserId, gameName).fold(
+                    onSuccess = {
+                        _statusBanner.value = "Invite sent!"
+                        onResult(true)
+                    },
+                    onFailure = { e ->
+                        _statusBanner.value = e.localizedMessage ?: "Failed to send invite"
+                        onResult(false)
+                    }
+                )
+            } finally {
+                endAction(key)
+            }
+        }
     }
 
     fun acceptChallenge(challengeId: String) =

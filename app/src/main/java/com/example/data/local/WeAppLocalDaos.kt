@@ -134,3 +134,27 @@ interface OutboxDao {
     @Query("DELETE FROM outbox_actions")
     suspend fun clearAll()
 }
+
+@Dao
+interface UnreadNotificationDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: UnreadNotificationEntity)
+
+    @Query("SELECT * FROM unread_notification_messages WHERE chatId = :chatId ORDER BY sentAt ASC")
+    suspend fun getByChatId(chatId: String): List<UnreadNotificationEntity>
+
+    @Query("SELECT * FROM unread_notification_messages ORDER BY sentAt ASC")
+    suspend fun getAllUnread(): List<UnreadNotificationEntity>
+
+    @Query("DELETE FROM unread_notification_messages WHERE chatId = :chatId")
+    suspend fun deleteByChatId(chatId: String)
+
+    @Query("DELETE FROM unread_notification_messages")
+    suspend fun deleteAll()
+
+    @Query("SELECT COUNT(*) FROM unread_notification_messages")
+    suspend fun countTotalMessages(): Int
+
+    @Query("SELECT COUNT(DISTINCT chatId) FROM unread_notification_messages")
+    suspend fun countTotalChats(): Int
+}

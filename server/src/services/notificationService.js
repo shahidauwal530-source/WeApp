@@ -6,8 +6,11 @@ const { emitToUser, isUserViewingChat } = require('../realtime/socketServer');
 const ANDROID_ACCENT_COLOR = '#7B2FF7';
 
 const CHANNEL_MESSAGES = 'weapp_messages';
+const CHANNEL_CALLS = 'weapp_calls';
 const CHANNEL_LIKES_COMMENTS = 'weapp_likes_comments';
 const CHANNEL_FOLLOWS = 'weapp_follows';
+const GROUP_CHATS = 'weapp_chats';
+const GROUP_SOCIAL = 'weapp_social';
 
 function resolveChannelId(notifType) {
   if (notifType === 'chat_message' || notifType === 'chat') return CHANNEL_MESSAGES;
@@ -23,6 +26,31 @@ function resolvePayloadType(notifType) {
   if (notifType === 'like' || notifType === 'comment' || notifType === 'following_post') return 'post';
   if (notifType === 'follow' || notifType === 'friend_request' || notifType === 'friend_accepted') return 'profile';
   return String(notifType || 'general');
+}
+
+function resolveNotificationGroup(payloadType, notifType) {
+  if (payloadType === 'chat' || notifType === 'chat_message' || notifType === 'chat') {
+    return GROUP_CHATS;
+  }
+  if (
+    payloadType === 'post' ||
+    payloadType === 'reel' ||
+    payloadType === 'profile' ||
+    [
+      'like',
+      'comment',
+      'follow',
+      'reel_like',
+      'reel_comment',
+      'following_post',
+      'following_reel',
+      'friend_request',
+      'friend_accepted'
+    ].includes(notifType)
+  ) {
+    return GROUP_SOCIAL;
+  }
+  return '';
 }
 
 function shouldDeliverCategory(user, notifType) {
@@ -80,11 +108,15 @@ function buildFcmDataMap({
   notificationId,
   title,
   body,
+  actorId = '',
+  actorName = '',
   avatarUrl,
   badge,
   isMuted,
-  channelId
+  channelId,
+  chatMeta = null
 }) {
+  const group = resolveNotificationGroup(payloadType, notifType);
   const data = {
     type: String(payloadType || 'general'),
     notifType: String(notifType || 'system'),
@@ -94,11 +126,40 @@ function buildFcmDataMap({
     title: String(title || 'WeApp'),
     body: String(body || ''),
     avatarUrl: String(avatarUrl || ''),
+    actorId: String(actorId || ''),
+    actorName: String(actorName || ''),
     badge: String(Number.isFinite(badge) ? Math.max(0, Math.floor(badge)) : 0),
     muted: isMuted ? 'true' : 'false',
-    channelId: String(channelId || CHANNEL_LIKES_COMMENTS)
+    channelId: String(channelId || CHANNEL_LIKES_COMMENTS),
+    group: String(group || '')
   };
-  if (payloadType === 'chat' && targetId) data.conversationId = String(targetId);
+  if (payloadType === 'chat' && targetId) {
+    const safeChatId = String(chatMeta?.chatId || targetId);
+    const safeSenderUid = String(chatMeta?.senderUid || actorId || '');
+    const safeSenderName = String(chatMeta?.senderName || actorName || '');
+    const safeSenderPhoto = String(chatMeta?.senderPhoto ?? avatarUrl ?? '');
+    const safeMessageType = String(chatMeta?.messageType || 'text');
+    const safeImageUrl = safeMessageType === 'image' ? String(chatMeta?.imageUrl || '') : '';
+    const safeVoiceDuration = Number.isFinite(Number(chatMeta?.voiceDuration))
+      ? Math.max(0, Math.floor(Number(chatMeta.voiceDuration)))
+      : 0;
+    const safeSentAt = Number.isFinite(Number(chatMeta?.sentAt))
+      ? Math.floor(Number(chatMeta.sentAt))
+      : Date.now();
+    data.chatId = safeChatId;
+    data.conversationId = safeChatId;
+    data.messageId = String(chatMeta?.messageId || notificationId || '');
+    data.senderUid = safeSenderUid;
+    data.senderName = safeSenderName;
+    data.senderPhoto = safeSenderPhoto;
+    data.messageText = String(chatMeta?.messageText ?? body ?? '');
+    data.messageType = safeMessageType;
+    data.imageUrl = safeImageUrl;
+    data.voiceDuration = String(safeVoiceDuration);
+    data.sentAt = String(safeSentAt);
+    data.isGroup = chatMeta?.isGroup ? 'true' : 'false';
+    data.groupName = String(chatMeta?.groupName || '');
+  }
   if (payloadType === 'post' && targetId) data.postId = String(targetId);
   if (payloadType === 'reel' && targetId) data.reelId = String(targetId);
   if (payloadType === 'profile' && targetId) data.userId = String(targetId);
@@ -124,6 +185,14 @@ async function sendFcmToUserTokens({
   }
 
   const safeBadge = Number.isFinite(badge) ? Math.max(0, Math.floor(badge)) : 0;
+  // Data-only on Android for chats and social alerts so WeAppFirebaseMessagingService.onMessageReceived
+  // always executes (even when the app is killed) to persist unread rows, build MessagingStyle, attach
+  // Reply / Mark-as-Read actions, and compute real group summaries.
+  const androidDataOnly =
+    dataMap?.type === 'chat' ||
+    dataMap?.type === 'call' ||
+    dataMap?.type === 'call_end' ||
+    dataMap?.group === GROUP_SOCIAL;
   let sentCount = 0;
 
   await Promise.all(
@@ -153,7 +222,7 @@ async function sendFcmToUserTokens({
           }
         };
 
-        if (!isMuted) {
+        if (!isMuted && !androidDataOnly) {
           message.notification = {
             title,
             body,
@@ -200,7 +269,8 @@ async function notifyUser({
   badge = null,
   isChatMuted = false,
   skipIfViewingChat = true,
-  persistNotification = true
+  persistNotification = true,
+  chatMeta = null
 }) {
   try {
     const cleanReceiver = String(receiverId || '').trim();
@@ -291,10 +361,13 @@ async function notifyUser({
       notificationId: String(serialized.id || ''),
       title: serialized.title,
       body: serialized.body,
+      actorId: serialized.actorId,
+      actorName: serialized.actorName,
       avatarUrl,
       badge: badge ?? 0,
       isMuted: isChatMuted,
-      channelId
+      channelId,
+      chatMeta
     });
 
     // Real-time Socket.IO notification event (skip banner if muted)
@@ -349,7 +422,8 @@ async function notifyUsers(recipientIds, payload, excludeUserId = '') {
         badge: typeof payload.getBadge === 'function' ? payload.getBadge(receiverId) : payload.badge,
         isChatMuted: typeof payload.isMutedFor === 'function' ? payload.isMutedFor(receiverId) : Boolean(payload.isChatMuted),
         skipIfViewingChat: payload.skipIfViewingChat !== false,
-        persistNotification: payload.persistNotification !== false
+        persistNotification: payload.persistNotification !== false,
+        chatMeta: payload.chatMeta || null
       })
     )
   );
@@ -365,12 +439,18 @@ async function notifyFollowersOfNewContent({
   avatarUrl = '',
   kind = 'post', // 'post' | 'reel'
   targetId,
-  previewText = ''
+  previewText = '',
+  allowedReceiverIds = null
 }) {
   try {
     if (!authorId || !targetId) return { ok: false, skipped: true };
     const followRows = await UserFollow.find({ targetUserId: authorId }).select('userId').limit(500).lean();
-    const followerIds = followRows.map((r) => String(r.userId || '').trim()).filter((id) => id && id !== authorId);
+    const allowedSet = allowedReceiverIds
+      ? (allowedReceiverIds instanceof Set ? allowedReceiverIds : new Set(allowedReceiverIds))
+      : null;
+    const followerIds = followRows
+      .map((r) => String(r.userId || '').trim())
+      .filter((id) => id && id !== authorId && (!allowedSet || allowedSet.has(id)));
     if (followerIds.length === 0) return { ok: true, notified: 0 };
 
     const optedInUsers = await User.find({
@@ -393,7 +473,7 @@ async function notifyFollowersOfNewContent({
         notifyUser({
           receiverId: u.userId,
           actorId: authorId,
-          actorName,
+          actorName: authorName,
           avatarUrl,
           notifType,
           title,
@@ -410,18 +490,111 @@ async function notifyFollowersOfNewContent({
   }
 }
 
+async function sendIncomingCallPush({
+  receiverId,
+  callerId,
+  callerName,
+  callerPhoto = '',
+  chatId,
+  callId,
+  callType = 'voice'
+}) {
+  try {
+    const cleanReceiver = String(receiverId || '').trim();
+    if (!cleanReceiver || !callId || !callerId) return { sent: 0, skipped: true };
+    if (await areUsersBlocked(cleanReceiver, callerId)) return { sent: 0, blocked: true };
+
+    const receiver = await User.findOne({ userId: cleanReceiver })
+      .select('userId fcmToken fcmTokens')
+      .lean();
+    const tokens = collectUniqueTokens(receiver);
+    if (tokens.length === 0) return { sent: 0, skipped: 'no_tokens' };
+
+    const safeType = callType === 'video' ? 'video' : 'voice';
+    const dataMap = {
+      type: 'call',
+      callId: String(callId),
+      chatId: String(chatId || ''),
+      callType: safeType,
+      callerId: String(callerId),
+      callerName: String(callerName || 'WeApp User'),
+      callerPhoto: String(callerPhoto || ''),
+      channelId: CHANNEL_CALLS,
+      sentAt: String(Date.now())
+    };
+    const title = String(callerName || 'WeApp User');
+    const body = safeType === 'video' ? 'Incoming video call' : 'Incoming voice call';
+
+    return await sendFcmToUserTokens({
+      receiverId: cleanReceiver,
+      tokens,
+      title,
+      body,
+      dataMap,
+      channelId: CHANNEL_CALLS,
+      badge: 0,
+      soundEnabled: true,
+      vibrationEnabled: true,
+      isMuted: false,
+      avatarUrl: String(callerPhoto || '')
+    });
+  } catch (err) {
+    console.warn('[CALL_FCM] Incoming call push failed:', err?.message || err);
+    return { sent: 0, error: err?.message || 'push_failed' };
+  }
+}
+
+async function sendCallEndedPush({ receiverId, callId, reason = 'ended' }) {
+  try {
+    const cleanReceiver = String(receiverId || '').trim();
+    if (!cleanReceiver || !callId) return { sent: 0, skipped: true };
+    const receiver = await User.findOne({ userId: cleanReceiver })
+      .select('userId fcmToken fcmTokens')
+      .lean();
+    const tokens = collectUniqueTokens(receiver);
+    if (tokens.length === 0) return { sent: 0 };
+
+    return await sendFcmToUserTokens({
+      receiverId: cleanReceiver,
+      tokens,
+      title: '',
+      body: '',
+      dataMap: {
+        type: 'call_end',
+        callId: String(callId),
+        reason: String(reason || 'ended'),
+        sentAt: String(Date.now())
+      },
+      channelId: CHANNEL_CALLS,
+      badge: 0,
+      soundEnabled: false,
+      vibrationEnabled: false,
+      isMuted: true
+    });
+  } catch (err) {
+    console.warn('[CALL_FCM] Call end push failed:', err?.message || err);
+    return { sent: 0 };
+  }
+}
+
 module.exports = {
   notifyUser,
   notifyUsers,
   notifyFollowersOfNewContent,
+  sendIncomingCallPush,
+  sendCallEndedPush,
   isInvalidFcmTokenError,
   removeInvalidFcmToken,
   resolveChannelId,
   resolvePayloadType,
+  resolveNotificationGroup,
   buildFcmDataMap,
   shouldDeliverCategory,
   CHANNEL_MESSAGES,
+  CHANNEL_CALLS,
   CHANNEL_LIKES_COMMENTS,
   CHANNEL_FOLLOWS,
+  GROUP_CHATS,
+  GROUP_SOCIAL,
   ANDROID_ACCENT_COLOR
 };

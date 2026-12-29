@@ -53,8 +53,14 @@ const ChatMessageSchema = new Schema(
     text: { type: String, required: true, maxlength: 1000 },
     messageType: {
       type: String,
-      enum: ['text', 'audio', 'image', 'video', 'document', 'system', 'location', 'contact'],
+      enum: ['text', 'audio', 'image', 'video', 'document', 'system', 'location', 'contact', 'call'],
       default: 'text'
+    },
+    callMeta: {
+      callId: { type: String, default: '' },
+      callType: { type: String, default: '' }, // voice | video
+      status: { type: String, default: '' }, // completed | missed | rejected | busy | cancelled
+      durationSec: { type: Number, default: 0, min: 0 }
     },
     mediaUrl: { type: String, default: '' },
     fileName: { type: String, default: '' },

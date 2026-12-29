@@ -77,36 +77,61 @@ async function computeTotalUnreadForUser(userId, options = {}) {
 }
 
 async function upsertMemberState(chatId, userId, patch = {}) {
-  const thread = await ChatThread.findOne({ chatId, participantIds: userId });
-  if (!thread) return null;
-  const list = Array.isArray(thread.memberStates) ? thread.memberStates : [];
-  let entry = list.find((s) => s.userId === userId);
-  if (!entry) {
-    entry = {
-      userId,
-      lastReadAt: null,
-      isMuted: false,
-      isArchived: false,
-      clearedAt: null
-    };
-    list.push(entry);
-    thread.memberStates = list;
-  }
+  if (!chatId || !userId) return null;
+
+  const setFields = {};
+  const newEntry = {
+    userId,
+    lastReadAt: null,
+    isMuted: false,
+    isArchived: false,
+    clearedAt: null
+  };
+
   if (Object.prototype.hasOwnProperty.call(patch, 'lastReadAt')) {
-    entry.lastReadAt = patch.lastReadAt;
+    setFields['memberStates.$[m].lastReadAt'] = patch.lastReadAt;
+    newEntry.lastReadAt = patch.lastReadAt;
   }
   if (Object.prototype.hasOwnProperty.call(patch, 'isMuted')) {
-    entry.isMuted = Boolean(patch.isMuted);
+    const val = Boolean(patch.isMuted);
+    setFields['memberStates.$[m].isMuted'] = val;
+    newEntry.isMuted = val;
   }
   if (Object.prototype.hasOwnProperty.call(patch, 'isArchived')) {
-    entry.isArchived = Boolean(patch.isArchived);
+    const val = Boolean(patch.isArchived);
+    setFields['memberStates.$[m].isArchived'] = val;
+    newEntry.isArchived = val;
   }
   if (Object.prototype.hasOwnProperty.call(patch, 'clearedAt')) {
-    entry.clearedAt = patch.clearedAt;
+    setFields['memberStates.$[m].clearedAt'] = patch.clearedAt;
+    newEntry.clearedAt = patch.clearedAt;
   }
-  thread.markModified('memberStates');
-  await thread.save();
-  return thread;
+
+  const updateExisting = () => {
+    if (Object.keys(setFields).length === 0) {
+      return ChatThread.findOne({ chatId, participantIds: userId, 'memberStates.userId': userId });
+    }
+    return ChatThread.findOneAndUpdate(
+      { chatId, participantIds: userId, 'memberStates.userId': userId },
+      { $set: setFields },
+      { arrayFilters: [{ 'm.userId': userId }], returnDocument: 'after' }
+    );
+  };
+
+  // 1) Fast atomic update when member state already exists
+  const updated = await updateExisting();
+  if (updated) return updated;
+
+  // 2) Atomically push member state only if still absent (handles concurrent inserts)
+  const pushed = await ChatThread.findOneAndUpdate(
+    { chatId, participantIds: userId, 'memberStates.userId': { $ne: userId } },
+    { $push: { memberStates: newEntry } },
+    { returnDocument: 'after' }
+  );
+  if (pushed) return pushed;
+
+  // 3) Race recovery: another concurrent request pushed the entry right before step 2
+  return updateExisting();
 }
 
 async function unarchiveReceiversOnNewMessage(thread, senderId) {

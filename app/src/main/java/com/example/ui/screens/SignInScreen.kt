@@ -14,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import com.example.ui.components.WeAppFullScreenOverlay
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -223,10 +224,11 @@ fun SignInScreen(
                         errorMessage = "Unable to start login session. Please try again."
                     }
                     else -> {
-                        ApiClient.setAuthToken(response.token)
+                        val accessToken = response.resolvedAccessToken()
+                        ApiClient.setTokens(accessToken, response.refreshToken)
                         FirebaseAuthSyncService.syncSignInWithFirebase(
                             context = context,
-                            backendToken = response.token,
+                            backendToken = accessToken,
                             password = rawPassword,
                             user = user,
                             customToken = response.firebaseCustomToken
@@ -234,7 +236,7 @@ fun SignInScreen(
                         val savedHint = activeIdentifier.ifBlank { user.email.ifBlank { user.phone } }
                         signInPassword = ""
                         onRememberSessionChanged(rememberSession, savedHint)
-                        onLoginSuccess(response.token, user, rememberSession, savedHint)
+                        onLoginSuccess(accessToken, user, rememberSession, savedHint)
                     }
                 }
             } catch (e: CancellationException) {
@@ -355,7 +357,7 @@ fun SignInScreen(
                 Text(
                     text = "Welcome Back to WeApp",
                     style = MaterialTheme.typography.headlineMedium.copy(fontSize = 26.sp),
-                    color = Color(0xFF0F172A),
+                    color = WeSlate900,
                     fontWeight = FontWeight.ExtraBold,
                     textAlign = TextAlign.Center
                 )
@@ -370,7 +372,7 @@ fun SignInScreen(
                 Text(
                     text = "Sign in with your email, username, or phone number to sync your profile, chats, games & WeCoins.",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = Color(0xFF334155),
+                    color = WeSlate700,
                     textAlign = TextAlign.Center
                 )
             }
@@ -416,9 +418,9 @@ fun SignInScreen(
                             shape = RoundedCornerShape(14.dp),
                             colors = CardDefaults.outlinedCardColors(
                                 containerColor = Color.White,
-                                contentColor = Color(0xFF0F172A)
+                                contentColor = WeSlate900
                             ),
-                            border = BorderStroke(1.dp, Color(0xFFCBD5E1)),
+                            border = BorderStroke(1.dp, WeSlate300),
                             modifier = Modifier
                                 .height(56.dp)
                                 .testTag("signin_dial_code_picker")
@@ -434,12 +436,12 @@ fun SignInScreen(
                                     "${signInDialCountry.flag} ${signInDialCountry.dialCode}",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = Color(0xFF0F172A)
+                                    color = WeSlate900
                                 )
                                 Icon(
                                     Icons.Filled.ArrowDropDown,
                                     contentDescription = "Select dial code",
-                                    tint = Color(0xFF475569)
+                                    tint = WeSlate600
                                 )
                             }
                         }
@@ -485,7 +487,7 @@ fun SignInScreen(
                             Icon(
                                 imageVector = if (signInPasswordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                                 contentDescription = if (signInPasswordVisible) "Hide password" else "Show password",
-                                tint = Color(0xFF64748B)
+                                tint = WeSlate500
                             )
                         }
                     },
@@ -604,7 +606,7 @@ fun SignInScreen(
                         },
                         colors = CheckboxDefaults.colors(
                             checkedColor = WePurple,
-                            uncheckedColor = Color(0xFF64748B),
+                            uncheckedColor = WeSlate500,
                             checkmarkColor = Color.White
                         ),
                         modifier = Modifier.testTag("remember_me_checkbox")
@@ -613,7 +615,7 @@ fun SignInScreen(
                     Text(
                         text = "Keep me signed in on this device",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Color(0xFF1E293B),
+                        color = WeSlate800,
                         fontWeight = FontWeight.Medium
                     )
                 }
@@ -640,7 +642,7 @@ fun SignInScreen(
                         )
                         Text(
                             text = infoMessage ?: "",
-                            color = Color(0xFF065F46),
+                            color = WeSuccessTextDark,
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium
                         )
@@ -650,9 +652,9 @@ fun SignInScreen(
 
             if (errorMessage != null) {
                 Surface(
-                    color = Color(0xFFFEF2F2),
+                    color = WeErrorContainerLight,
                     shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, Color(0xFFFCA5A5)),
+                    border = BorderStroke(1.dp, WeErrorBorderLight),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("auth_error_box")
@@ -665,11 +667,11 @@ fun SignInScreen(
                         Icon(
                             Icons.Filled.ErrorOutline,
                             contentDescription = "Sign-in error",
-                            tint = Color(0xFFDC2626)
+                            tint = WeErrorRed
                         )
                         Text(
                             text = errorMessage ?: "",
-                            color = Color(0xFF991B1B),
+                            color = WeErrorTextDark,
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium
                         )
@@ -698,14 +700,14 @@ fun SignInScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                HorizontalDivider(modifier = Modifier.weight(1f), color = Color(0xFFE2E8F0))
+                HorizontalDivider(modifier = Modifier.weight(1f), color = WeSlate200)
                 Text(
                     text = "OR",
                     style = MaterialTheme.typography.labelMedium,
-                    color = Color(0xFF64748B),
+                    color = WeSlate500,
                     fontWeight = FontWeight.Bold
                 )
-                HorizontalDivider(modifier = Modifier.weight(1f), color = Color(0xFFE2E8F0))
+                HorizontalDivider(modifier = Modifier.weight(1f), color = WeSlate200)
             }
 
             // Google Sign-In Button
@@ -725,10 +727,10 @@ fun SignInScreen(
                 },
                 enabled = !isSigningIn && !isGoogleSigningIn,
                 shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.2.dp, Color(0xFFCBD5E1)),
+                border = BorderStroke(1.2.dp, WeSlate300),
                 colors = ButtonDefaults.outlinedButtonColors(
                     containerColor = Color.White,
-                    contentColor = Color(0xFF0F172A)
+                    contentColor = WeSlate900
                 ),
                 spinnerColor = WePurple,
                 modifier = Modifier
@@ -747,7 +749,7 @@ fun SignInScreen(
                     text = "Continue with Phone",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF0F172A)
+                    color = WeSlate900
                 )
             }
 
@@ -762,7 +764,7 @@ fun SignInScreen(
                 Text(
                     text = "Don't have an account?",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = Color(0xFF475569)
+                    color = WeSlate600
                 )
                 WeAppTextButton(
                     onClick = {
@@ -901,15 +903,16 @@ private fun TwoFactorLoginDialog(
                     isError = true
                     statusMessage = "Could not complete 2FA verification."
                 } else {
-                    ApiClient.setAuthToken(res.token)
+                    val accessToken = res.resolvedAccessToken()
+                    ApiClient.setTokens(accessToken, res.refreshToken)
                     FirebaseAuthSyncService.syncSignInWithFirebase(
                         context = context,
-                        backendToken = res.token,
+                        backendToken = accessToken,
                         password = passwordForFirebaseSync,
                         user = user,
                         customToken = res.firebaseCustomToken
                     )
-                    onVerified(res.token, user)
+                    onVerified(accessToken, user)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -922,107 +925,121 @@ private fun TwoFactorLoginDialog(
         }
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
+    WeAppFullScreenOverlay(
+        title = "Two-Factor Verification",
+        subtitle = "Security check",
+        onDismiss = onDismiss,
         containerColor = Color.White,
-        titleContentColor = Color(0xFF0F172A),
-        textContentColor = Color(0xFF0F172A),
-        title = { Text("Two-Factor Verification", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    "Enter the 6-digit login verification code sent to ${maskedEmail.ifBlank { "your email" }}.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color(0xFF334155)
-                )
-                OutlinedTextField(
-                    value = codeInput,
-                    onValueChange = { raw ->
-                        codeInput = raw.filter { it.isDigit() }.take(6)
-                        statusMessage = null
-                        isError = false
-                    },
-                    label = { Text("6-Digit 2FA Code") },
-                    placeholder = { Text("123456") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Number,
-                        imeAction = ImeAction.Done
-                    ),
-                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(
-                        onDone = { submitTwoFactorCode() }
-                    ),
-                    colors = lightFieldColors,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("two_factor_code_input")
-                )
-                WeAppOutlinedButton(
-                    onClick = {
-                        if (isResending || isVerifying) return@WeAppOutlinedButton
-                        scope.launch {
-                            isResending = true
-                            statusMessage = null
-                            isError = false
-                            when (
-                                val res = EmailVerificationService.sendVerification(
-                                    email = "",
-                                    language = currentLanguage,
-                                    purpose = "2fa_login",
-                                    challengeToken = challengeToken
-                                )
-                            ) {
-                                is EmailSendResult.OtpCodeSent -> {
-                                    isError = false
-                                    statusMessage = "New 6-digit 2FA code sent. Expires in ${res.expiresMinutes} min."
-                                }
-                                is EmailSendResult.AlreadyVerified -> Unit
-                                is EmailSendResult.Error -> {
-                                    isError = true
-                                    statusMessage = res.message
-                                }
-                            }
-                            isResending = false
-                        }
-                    },
-                    enabled = !isResending && !isVerifying,
-                    isLoading = isResending,
-                    autoTapLoading = false,
-                    border = BorderStroke(1.2.dp, WePurple),
-                    spinnerColor = WePurple,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("two_factor_resend_button")
-                ) {
-                    Text("Resend 2FA Code", color = WePurple, fontWeight = FontWeight.Bold)
-                }
-                if (statusMessage != null) {
-                    Text(
-                        text = statusMessage ?: "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (isError) WeRose else WeEmerald
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            WeAppButton(
-                onClick = ::submitTwoFactorCode,
-                enabled = codeInput.length == 6 && !isVerifying,
-                isLoading = isVerifying,
-                autoTapLoading = false,
-                modifier = Modifier.testTag("two_factor_verify_button")
+        topBarColor = Color.White,
+        titleColor = WeSlate900,
+        subtitleColor = WeSlate600,
+        backIconTint = WeSlate900,
+        backTestTag = "two_factor_back_button",
+        bottomBar = {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
-                Text("Verify & Sign In")
-            }
-        },
-        dismissButton = {
-            WeAppTextButton(onClick = onDismiss) {
-                Text("Cancel", color = Color(0xFF475569))
+                WeAppButton(
+                    onClick = ::submitTwoFactorCode,
+                    enabled = codeInput.length == 6 && !isVerifying,
+                    isLoading = isVerifying,
+                    autoTapLoading = false,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 50.dp)
+                        .testTag("two_factor_verify_button")
+                ) {
+                    Text("Verify & Sign In")
+                }
             }
         }
-    )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(
+                "Enter the 6-digit login verification code sent to ${maskedEmail.ifBlank { "your email" }}.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = WeSlate700
+            )
+            OutlinedTextField(
+                value = codeInput,
+                onValueChange = { raw ->
+                    codeInput = raw.filter { it.isDigit() }.take(6)
+                    statusMessage = null
+                    isError = false
+                },
+                label = { Text("6-Digit 2FA Code") },
+                placeholder = { Text("123456") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                    onDone = { submitTwoFactorCode() }
+                ),
+                colors = lightFieldColors,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("two_factor_code_input")
+            )
+            WeAppOutlinedButton(
+                onClick = {
+                    if (isResending || isVerifying) return@WeAppOutlinedButton
+                    scope.launch {
+                        isResending = true
+                        statusMessage = null
+                        isError = false
+                        when (
+                            val res = EmailVerificationService.sendVerification(
+                                email = "",
+                                language = currentLanguage,
+                                purpose = "2fa_login",
+                                challengeToken = challengeToken
+                            )
+                        ) {
+                            is EmailSendResult.OtpCodeSent -> {
+                                isError = false
+                                statusMessage = "New 6-digit 2FA code sent. Expires in ${res.expiresMinutes} min."
+                            }
+                            is EmailSendResult.AlreadyVerified -> Unit
+                            is EmailSendResult.Error -> {
+                                isError = true
+                                statusMessage = res.message
+                            }
+                        }
+                        isResending = false
+                    }
+                },
+                enabled = !isResending && !isVerifying,
+                isLoading = isResending,
+                autoTapLoading = false,
+                border = BorderStroke(1.2.dp, WePurple),
+                spinnerColor = WePurple,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("two_factor_resend_button")
+            ) {
+                Text("Resend 2FA Code", color = WePurple, fontWeight = FontWeight.Bold)
+            }
+            if (statusMessage != null) {
+                Text(
+                    text = statusMessage ?: "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isError) WeRose else WeEmerald
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -1084,175 +1101,186 @@ internal fun ForgotPasswordResetDialog(
         }
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
+    WeAppFullScreenOverlay(
+        title = "Reset Password",
+        subtitle = "Verify your email to reset",
+        onDismiss = onDismiss,
         containerColor = Color.White,
-        titleContentColor = Color(0xFF0F172A),
-        textContentColor = Color(0xFF0F172A),
-        title = { Text("Reset Password", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = emailInput,
-                    onValueChange = {
-                        val trimmedNext = it.take(120)
-                        if (codeSent && trimmedNext.trim() != emailInput.trim()) {
-                            codeSent = false
-                            codeInput = ""
-                        }
-                        emailInput = trimmedNext
-                        message = null
-                    },
-                    label = { Text("Account Email") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Email,
-                        imeAction = ImeAction.Next
-                    ),
-                    colors = lightFieldColors,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                WeAppOutlinedButton(
-                    onClick = {
-                        if (isSending) return@WeAppOutlinedButton
-                        val cleanEmail = emailInput.trim()
-                        if (!EmailVerificationService.isValidEmail(cleanEmail)) {
-                            isError = true
-                            message = "Please enter a valid email address."
-                            return@WeAppOutlinedButton
-                        }
-                        scope.launch {
-                            isSending = true
-                            message = null
-                            isError = false
-                            when (
-                                val res = EmailVerificationService.sendVerification(
-                                    email = cleanEmail,
-                                    language = currentLanguage,
-                                    purpose = "reset_password"
-                                )
-                            ) {
-                                is EmailSendResult.OtpCodeSent -> {
-                                    codeSent = true
-                                    isError = false
-                                    message = "6-digit reset code sent to ${res.email}."
-                                }
-                                is EmailSendResult.AlreadyVerified -> {
-                                    codeSent = true
-                                }
-                                is EmailSendResult.Error -> {
-                                    isError = true
-                                    message = res.message
-                                }
-                            }
-                            isSending = false
-                        }
-                    },
-                    enabled = !isSending,
-                    isLoading = isSending,
-                    autoTapLoading = false,
-                    border = BorderStroke(1.2.dp, WePurple),
-                    spinnerColor = WePurple,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        if (codeSent) "Resend Reset Code" else "Send Reset Code",
-                        color = WePurple,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                if (codeSent) {
-                    OutlinedTextField(
-                        value = codeInput,
-                        onValueChange = { codeInput = it.filter { ch -> ch.isDigit() }.take(6); message = null },
-                        label = { Text("6-Digit Code") },
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Number,
-                            imeAction = ImeAction.Next
-                        ),
-                        singleLine = true,
-                        colors = lightFieldColors,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = newPassword,
-                        onValueChange = { newPassword = it.take(128); message = null },
-                        label = { Text("New Password") },
-                        trailingIcon = {
-                            WeAppIconButton(onClick = { showNewPassword = !showNewPassword }) {
-                                Icon(
-                                    imageVector = if (showNewPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                    contentDescription = if (showNewPassword) "Hide password" else "Show password",
-                                    tint = Color(0xFF64748B)
-                                )
-                            }
-                        },
-                        visualTransformation = if (showNewPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Password,
-                            imeAction = ImeAction.Next
-                        ),
-                        singleLine = true,
-                        colors = lightFieldColors,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = confirmPassword,
-                        onValueChange = { confirmPassword = it.take(128); message = null },
-                        label = { Text("Confirm Password") },
-                        trailingIcon = {
-                            WeAppIconButton(onClick = { showConfirmPassword = !showConfirmPassword }) {
-                                Icon(
-                                    imageVector = if (showConfirmPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                    contentDescription = if (showConfirmPassword) "Hide password" else "Show password",
-                                    tint = Color(0xFF64748B)
-                                )
-                            }
-                        },
-                        visualTransformation = if (showConfirmPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Password,
-                            imeAction = ImeAction.Done
-                        ),
-                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(
-                            onDone = { submitReset() }
-                        ),
-                        singleLine = true,
-                        colors = lightFieldColors,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-
-                if (message != null) {
-                    Text(
-                        text = message ?: "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (isError) WeRose else WeEmerald
-                    )
-                }
-            }
-        },
-        confirmButton = {
+        topBarColor = Color.White,
+        titleColor = WeSlate900,
+        subtitleColor = WeSlate600,
+        backIconTint = WeSlate900,
+        backTestTag = "reset_password_back_button",
+        bottomBar = {
             if (codeSent) {
-                WeAppButton(
-                    onClick = ::submitReset,
-                    enabled = !isResetting,
-                    isLoading = isResetting,
-                    autoTapLoading = false
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
                 ) {
-                    Text("Reset Password")
+                    WeAppButton(
+                        onClick = ::submitReset,
+                        enabled = !isResetting,
+                        isLoading = isResetting,
+                        autoTapLoading = false,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)
+                    ) {
+                        Text("Reset Password")
+                    }
                 }
-            }
-        },
-        dismissButton = {
-            WeAppTextButton(onClick = onDismiss) {
-                Text("Cancel", color = Color(0xFF475569))
             }
         }
-    )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            OutlinedTextField(
+                value = emailInput,
+                onValueChange = {
+                    val trimmedNext = it.take(120)
+                    if (codeSent && trimmedNext.trim() != emailInput.trim()) {
+                        codeSent = false
+                        codeInput = ""
+                    }
+                    emailInput = trimmedNext
+                    message = null
+                },
+                label = { Text("Account Email") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Email,
+                    imeAction = ImeAction.Next
+                ),
+                colors = lightFieldColors,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            WeAppOutlinedButton(
+                onClick = {
+                    if (isSending) return@WeAppOutlinedButton
+                    val cleanEmail = emailInput.trim()
+                    if (!EmailVerificationService.isValidEmail(cleanEmail)) {
+                        isError = true
+                        message = "Please enter a valid email address."
+                        return@WeAppOutlinedButton
+                    }
+                    scope.launch {
+                        isSending = true
+                        message = null
+                        isError = false
+                        when (
+                            val res = EmailVerificationService.sendVerification(
+                                email = cleanEmail,
+                                language = currentLanguage,
+                                purpose = "reset_password"
+                            )
+                        ) {
+                            is EmailSendResult.OtpCodeSent -> {
+                                codeSent = true
+                                isError = false
+                                message = "6-digit reset code sent to ${res.email}."
+                            }
+                            is EmailSendResult.AlreadyVerified -> {
+                                codeSent = true
+                            }
+                            is EmailSendResult.Error -> {
+                                isError = true
+                                message = res.message
+                            }
+                        }
+                        isSending = false
+                    }
+                },
+                enabled = !isSending,
+                isLoading = isSending,
+                autoTapLoading = false,
+                border = BorderStroke(1.2.dp, WePurple),
+                spinnerColor = WePurple,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            ) {
+                Text(
+                    if (codeSent) "Resend Reset Code" else "Send Reset Code",
+                    color = WePurple,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            if (codeSent) {
+                OutlinedTextField(
+                    value = codeInput,
+                    onValueChange = { codeInput = it.filter { ch -> ch.isDigit() }.take(6); message = null },
+                    label = { Text("6-Digit Code") },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Next
+                    ),
+                    singleLine = true,
+                    colors = lightFieldColors,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = newPassword,
+                    onValueChange = { newPassword = it.take(128); message = null },
+                    label = { Text("New Password") },
+                    trailingIcon = {
+                        WeAppIconButton(onClick = { showNewPassword = !showNewPassword }) {
+                            Icon(
+                                imageVector = if (showNewPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = if (showNewPassword) "Hide password" else "Show password",
+                                tint = WeSlate500
+                            )
+                        }
+                    },
+                    visualTransformation = if (showNewPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Next
+                    ),
+                    singleLine = true,
+                    colors = lightFieldColors,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = confirmPassword,
+                    onValueChange = { confirmPassword = it.take(128); message = null },
+                    label = { Text("Confirm Password") },
+                    trailingIcon = {
+                        WeAppIconButton(onClick = { showConfirmPassword = !showConfirmPassword }) {
+                            Icon(
+                                imageVector = if (showConfirmPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = if (showConfirmPassword) "Hide password" else "Show password",
+                                tint = WeSlate500
+                            )
+                        }
+                    },
+                    visualTransformation = if (showConfirmPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                        onDone = { submitReset() }
+                    ),
+                    singleLine = true,
+                    colors = lightFieldColors,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            if (message != null) {
+                Text(
+                    text = message ?: "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isError) WeRose else WeEmerald
+                )
+            }
+        }
+    }
 }

@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.data.AppEfficiencyState
 import com.example.data.PushSyncBus
 import com.example.data.normalizeApiBaseUrl
+import com.example.data.local.UnreadNotificationEntity
 import com.example.notifications.InAppNotificationBus
 import com.example.notifications.InAppPushBanner
 import com.example.notifications.PushDeepLink
@@ -89,6 +90,14 @@ object WeAppSocketManager {
 
     private val _callSignalEvents = MutableSharedFlow<Map<String, Any?>>(extraBufferCapacity = 8)
     val callSignalEvents: SharedFlow<Map<String, Any?>> = _callSignalEvents.asSharedFlow()
+
+    data class SocketCallEvent(
+        val eventName: String,
+        val payload: Map<String, Any?>
+    )
+
+    private val _callEvents = MutableSharedFlow<SocketCallEvent>(extraBufferCapacity = 64)
+    val callEvents: SharedFlow<SocketCallEvent> = _callEvents.asSharedFlow()
 
     data class SocketActionEvent(
         val eventName: String,
@@ -201,6 +210,162 @@ object WeAppSocketManager {
         emitEvent("chat:typing", mapOf("chatId" to chatId, "typing" to typing))
     }
 
+    fun sendCallInvite(
+        callId: String,
+        chatId: String,
+        targetUserId: String,
+        callType: String
+    ): Boolean {
+        if (!socketConnected || callId.isBlank() || chatId.isBlank() || targetUserId.isBlank()) return false
+        emitEvent(
+            "call:invite",
+            mapOf(
+                "callId" to callId,
+                "chatId" to chatId,
+                "targetUserId" to targetUserId,
+                "callType" to callType
+            )
+        )
+        return true
+    }
+
+    fun sendCallRinging(callId: String, chatId: String, targetUserId: String) {
+        if (!socketConnected || callId.isBlank()) return
+        emitEvent(
+            "call:ringing",
+            mapOf(
+                "callId" to callId,
+                "chatId" to chatId,
+                "targetUserId" to targetUserId
+            )
+        )
+    }
+
+    fun sendCallAccept(callId: String, chatId: String, targetUserId: String) {
+        if (!socketConnected || callId.isBlank()) return
+        emitEvent(
+            "call:accept",
+            mapOf(
+                "callId" to callId,
+                "chatId" to chatId,
+                "targetUserId" to targetUserId
+            )
+        )
+    }
+
+    fun sendCallReject(
+        callId: String,
+        chatId: String,
+        targetUserId: String,
+        reason: String = "rejected"
+    ) {
+        if (!socketConnected || callId.isBlank()) return
+        emitEvent(
+            "call:reject",
+            mapOf(
+                "callId" to callId,
+                "chatId" to chatId,
+                "targetUserId" to targetUserId,
+                "reason" to reason
+            )
+        )
+    }
+
+    fun sendCallBusy(callId: String, chatId: String, targetUserId: String) {
+        if (!socketConnected || callId.isBlank()) return
+        emitEvent(
+            "call:busy",
+            mapOf(
+                "callId" to callId,
+                "chatId" to chatId,
+                "targetUserId" to targetUserId
+            )
+        )
+    }
+
+    fun sendCallEnd(
+        callId: String,
+        chatId: String,
+        targetUserId: String,
+        reason: String = "ended",
+        durationSec: Int = 0
+    ) {
+        if (!socketConnected || callId.isBlank()) return
+        emitEvent(
+            "call:end",
+            mapOf(
+                "callId" to callId,
+                "chatId" to chatId,
+                "targetUserId" to targetUserId,
+                "reason" to reason,
+                "durationSec" to durationSec
+            )
+        )
+    }
+
+    fun sendWebRtcOffer(
+        callId: String,
+        chatId: String,
+        targetUserId: String,
+        sdp: String,
+        type: String = "offer"
+    ) {
+        if (!socketConnected || callId.isBlank() || sdp.isBlank()) return
+        emitEvent(
+            "webrtc:offer",
+            mapOf(
+                "callId" to callId,
+                "chatId" to chatId,
+                "targetUserId" to targetUserId,
+                "sdp" to mapOf("type" to type, "sdp" to sdp)
+            )
+        )
+    }
+
+    fun sendWebRtcAnswer(
+        callId: String,
+        chatId: String,
+        targetUserId: String,
+        sdp: String,
+        type: String = "answer"
+    ) {
+        if (!socketConnected || callId.isBlank() || sdp.isBlank()) return
+        emitEvent(
+            "webrtc:answer",
+            mapOf(
+                "callId" to callId,
+                "chatId" to chatId,
+                "targetUserId" to targetUserId,
+                "sdp" to mapOf("type" to type, "sdp" to sdp)
+            )
+        )
+    }
+
+    fun sendWebRtcIceCandidate(
+        callId: String,
+        chatId: String,
+        targetUserId: String,
+        sdpMid: String?,
+        sdpMLineIndex: Int,
+        candidate: String
+    ) {
+        if (!socketConnected || callId.isBlank() || candidate.isBlank()) return
+        emitEvent(
+            "webrtc:ice-candidate",
+            mapOf(
+                "callId" to callId,
+                "chatId" to chatId,
+                "targetUserId" to targetUserId,
+                "candidate" to mapOf(
+                    "sdpMid" to sdpMid,
+                    "sdpMLineIndex" to sdpMLineIndex,
+                    "candidate" to candidate
+                )
+            )
+        )
+    }
+
+    @Deprecated("Use sendCallInvite / sendCallEnd / sendWebRtc* instead")
     fun sendCallSignal(
         targetUserId: String,
         chatId: String,
@@ -363,14 +528,31 @@ object WeAppSocketManager {
                                 )
                             )
                         }
-                    } else {
-                        WeAppFirebaseMessagingService.showPushNotification(
-                            context = ctx,
-                            title = senderName,
-                            body = text,
-                            channelId = WeAppFirebaseMessagingService.CHANNEL_MESSAGES,
-                            deepLink = deepLink
-                        )
+                    } else if (chatId.isNotBlank()) {
+                        val msgId = (payload?.get("id") as? String).orEmpty()
+                            .ifBlank { (payload?.get("_id") as? String).orEmpty() }
+                            .ifBlank { "${chatId}_${senderId}_${System.currentTimeMillis()}" }
+                        val msgType = (payload?.get("messageType") as? String).orEmpty().ifBlank { "text" }
+                        val mediaUrl = (payload?.get("mediaUrl") as? String).orEmpty()
+                        val audioDurationSec = (payload?.get("audioDurationSec") as? Number)?.toInt() ?: 0
+                        val sentAt = (payload?.get("createdAt") as? Number)?.toLong() ?: System.currentTimeMillis()
+                        scope.launch {
+                            WeAppFirebaseMessagingService.handleIncomingChatNotification(
+                                ctx,
+                                UnreadNotificationEntity(
+                                    messageId = msgId,
+                                    chatId = chatId,
+                                    senderUid = senderId,
+                                    senderName = senderName,
+                                    senderPhoto = avatarUrl,
+                                    messageText = text,
+                                    messageType = msgType,
+                                    imageUrl = if (msgType.equals("image", ignoreCase = true)) mediaUrl else "",
+                                    voiceDuration = if (msgType.equals("audio", ignoreCase = true)) audioDurationSec else 0,
+                                    sentAt = sentAt
+                                )
+                            )
+                        }
                     }
                 }
             }
@@ -413,19 +595,33 @@ object WeAppSocketManager {
                                 )
                             )
                         }
-                    } else {
+                    } else if (deepLink?.type != "chat") {
                         WeAppFirebaseMessagingService.showPushNotification(
                             context = ctx,
                             title = title,
                             body = body,
                             channelId = channelId,
-                            deepLink = deepLink
+                            deepLink = deepLink,
+                            avatarUrl = avatarUrl
                         )
                     }
                 }
             }
             "user:plan_updated" -> {
                 PushSyncBus.emitPushEvent(eventName)
+            }
+            "call:invite",
+            "call:ringing",
+            "call:accept",
+            "call:reject",
+            "call:end",
+            "call:busy",
+            "webrtc:offer",
+            "webrtc:answer",
+            "webrtc:ice-candidate" -> {
+                if (payload != null) {
+                    _callEvents.tryEmit(SocketCallEvent(eventName, payload))
+                }
             }
             "call:signal" -> {
                 if (payload != null) {

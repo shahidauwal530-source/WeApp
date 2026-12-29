@@ -27,8 +27,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.notifications.InAppPushBanner
+import com.example.ui.theme.WePurple
 
-private val PushBannerAccent = Color(0xFF7B2FF7)
+private val PushBannerAccent = WePurple
 
 @Composable
 fun InAppPushBannerOverlay(

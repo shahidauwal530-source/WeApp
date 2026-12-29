@@ -199,10 +199,10 @@ object GoogleAuthService {
                 }
 
                 val user = authResponse.user
-                if (authResponse.token.isBlank() || user == null) {
+                if (authResponse.resolvedAccessToken().isBlank() || user == null) {
                     GoogleAuthOutcome.Failure("Unable to complete Google sign-in. Please try again.")
                 } else {
-                    ApiClient.setAuthToken(authResponse.token)
+                    ApiClient.setTokens(authResponse.resolvedAccessToken(), authResponse.refreshToken)
 
                     // Best-effort Firebase Auth & directory sync (short timeout, never blocks success)
                     withContext(Dispatchers.IO) {

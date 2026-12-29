@@ -106,3 +106,22 @@ data class OutboxActionEntity(
     val lastError: String = "",
     val createdAt: Long = System.currentTimeMillis()
 )
+
+@Entity(
+    tableName = "unread_notification_messages",
+    indices = [Index(value = ["chatId", "sentAt"])]
+)
+data class UnreadNotificationEntity(
+    @PrimaryKey val messageId: String,
+    val chatId: String,
+    val senderUid: String,
+    val senderName: String,
+    val senderPhoto: String = "",
+    val messageText: String,
+    val messageType: String = "text",
+    val imageUrl: String = "",
+    val voiceDuration: Int = 0,
+    val isGroup: Boolean = false,
+    val groupName: String = "",
+    val sentAt: Long
+)

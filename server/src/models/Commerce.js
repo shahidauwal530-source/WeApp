@@ -19,6 +19,8 @@ const GameChallengeSchema = new Schema(
     opponentIp: { type: String, default: '' },
     opponentDeviceKey: { type: String, default: '' },
     winnerId: { type: String, default: null },
+    creatorConfirmedWinnerId: { type: String, default: '' },
+    opponentConfirmedWinnerId: { type: String, default: '' },
     completionIdempotencyKey: { type: String, default: '' },
     visibility: { type: String, default: 'public', index: true }
   },
@@ -67,17 +69,28 @@ const LiveMessageSchema = new Schema(
   { timestamps: true }
 );
 
+const crypto = require('crypto');
 const WalletTransactionSchema = new Schema(
   {
     userId: { type: String, required: true, index: true },
     title: { type: String, required: true },
     txType: { type: String, enum: ['earn', 'spend', 'withdraw'], default: 'earn' },
     amount: { type: Number, required: true },
-    idempotencyKey: { type: String, default: undefined }
+    idempotencyKey: { type: String, default: () => crypto.randomUUID() }
   },
   { timestamps: true }
 );
-WalletTransactionSchema.index({ userId: 1, idempotencyKey: 1 }, { unique: true, sparse: true });
+WalletTransactionSchema.pre('validate', function ensureIdempotencyKey() {
+  if (typeof this.idempotencyKey !== 'string' || !this.idempotencyKey.trim()) {
+    this.idempotencyKey = crypto.randomUUID();
+  } else {
+    this.idempotencyKey = this.idempotencyKey.trim();
+  }
+});
+WalletTransactionSchema.index(
+  { userId: 1, idempotencyKey: 1 },
+  { unique: true, partialFilterExpression: { idempotencyKey: { $type: 'string' } } }
+);
 
 const WithdrawRecordSchema = new Schema(
   {

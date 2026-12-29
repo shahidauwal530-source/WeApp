@@ -10,6 +10,7 @@ const { requireAuth } = require('../middleware/auth');
 const { cleanString } = require('../middleware/sanitize');
 const { notifyUser } = require('../services/notificationService');
 const { emitToUser } = require('../realtime/socketServer');
+const { createIdempotentWalletTransaction } = require('../utils/walletTx');
 
 const router = express.Router();
 
@@ -63,13 +64,17 @@ async function applySuccessfulPlanUpgrade({ reference, userId, plan, amountKobo 
     { upsert: true }
   );
 
-  await WalletTransaction.create({
+  const txRes = await createIdempotentWalletTransaction(WalletTransaction, {
     userId,
     title: `${safePlan} Plan Bonus`,
     txType: 'earn',
     amount: cfg.bonusCoins,
     idempotencyKey: paystackIdempotencyKey
   });
+  if (txRes.duplicate) {
+    const currentUser = await User.findOne({ userId }).lean();
+    return { ok: true, alreadyProcessed: true, user: currentUser ? toPrivateUser(currentUser) : null };
+  }
 
   const updated = await User.findOneAndUpdate(
     { userId },

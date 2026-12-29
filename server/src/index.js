@@ -31,6 +31,7 @@ const messageRoutes = require('./routes/messages');
 const postRoutes = require('./routes/posts');
 const reelRoutes = require('./routes/reels');
 const commentRoutes = require('./routes/comments');
+const callsRoutes = require('./routes/calls');
 
 const app = express();
 const server = http.createServer(app);
@@ -121,6 +122,7 @@ app.use('/api/payments', paymentRoutes);
 app.use('/api/safety', safetyRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/uploads', uploadRoutes);
+app.use('/api/calls', callsRoutes);
 
 app.get('/', (_req, res) => {
   res.json({
@@ -141,6 +143,9 @@ app.use(async (err, req, res, _next) => {
   if (err && /CORS policy/i.test(err.message || '')) {
     return res.status(403).json({ error: 'CORS origin not permitted.' });
   }
+  if (err && err.name === 'CastError') {
+    return res.status(400).json({ error: 'Invalid resource ID format.' });
+  }
   const status = err && err.status ? err.status : 500;
   if (status >= 500) {
     console.error('[SERVER_ERROR]', err);
@@ -158,9 +163,20 @@ app.use(async (err, req, res, _next) => {
 });
 
 async function start() {
-  await connectDatabase().catch((err) => {
+  const connected = await connectDatabase().catch((err) => {
     console.error('[DB] Initial MongoDB connection failed:', err?.message || err);
+    return false;
   });
+
+  if (connected && typeof statusRoutes.cleanupExpiredStatuses === 'function') {
+    statusRoutes.cleanupExpiredStatuses().catch(() => {});
+    const statusCleanupTimer = setInterval(() => {
+      statusRoutes.cleanupExpiredStatuses().catch(() => {});
+    }, 10 * 60 * 1000);
+    if (typeof statusCleanupTimer.unref === 'function') {
+      statusCleanupTimer.unref();
+    }
+  }
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`[WeApp API v2] Listening on port ${PORT} (MongoDB + Cloudinary + Socket.IO)`);

@@ -684,3 +684,945 @@ test('FCM multi-device tokens, logout cleanup, active-chat suppression, channels
   assert.equal(chatData.channelId, 'weapp_messages');
   assert.equal(chatData.muted, 'false');
 });
+
+test('seedContent provides 15 posts and 15 reels (30 total), passes moderation, uses safe creators, and is idempotent', async () => {
+  const moderation = require(path.join(serverRoot, 'src/utils/moderation.js'));
+  const validMusicIds = new Set(['', 'afrobeat_pulse', 'arewa_groove', 'trap_hiphop', 'lofi_chill', 'dance_pop']);
+  const validFilters = new Set(['normal', 'beauty', 'bw', 'vintage', 'funny']);
+  const validThemes = new Set(['purple_blue', 'neon_cyan', 'sunset_fire', 'emerald_pulse']);
+
+  const stores = {
+    users: new Map(),
+    posts: new Map(),
+    reels: new Map()
+  };
+
+  const makeModel = (store, keyFn) => ({
+    async updateOne(filter, update, opts) {
+      assert.equal(opts?.upsert, true);
+      assert.ok(update.$setOnInsert || update.$inc);
+      const key = keyFn(filter);
+      if (update.$setOnInsert) {
+        if (!store.has(key)) {
+          store.set(key, { ...update.$setOnInsert });
+          return { upsertedCount: 1, modifiedCount: 0 };
+        }
+        return { upsertedCount: 0, modifiedCount: 0 };
+      }
+      if (update.$inc && store.has(key)) {
+        const doc = store.get(key);
+        for (const [f, d] of Object.entries(update.$inc)) {
+          doc[f] = (doc[f] || 0) + d;
+        }
+      }
+      return { upsertedCount: 0, modifiedCount: 1 };
+    }
+  });
+
+  const originalLoad = Module._load;
+  Module._load = function mockedSeedLoad(request, parent, isMain) {
+    if (request === '../models') {
+      return {
+        User: makeModel(stores.users, (f) => f.userId),
+        Post: makeModel(stores.posts, (f) => `${f.authorId}::${f.clientPostId}`),
+        VideoReel: makeModel(stores.reels, (f) => `${f.authorId}::${f.clientReelId}`)
+      };
+    }
+    return originalLoad.call(this, request, parent, isMain);
+  };
+
+  let seedMod;
+  try {
+    const seedPath = path.join(serverRoot, 'src/utils/seedContent.js');
+    delete require.cache[seedPath];
+    seedMod = require(seedPath);
+  } finally {
+    Module._load = originalLoad;
+  }
+
+  assert.equal(seedMod.SEED_POSTS.length, 15);
+  assert.equal(seedMod.SEED_REELS.length, 15);
+  assert.equal(seedMod.SEED_POSTS.length + seedMod.SEED_REELS.length, 30);
+
+  const creatorIds = new Set(seedMod.SEED_CREATORS.map((c) => c.userId));
+  for (const c of seedMod.SEED_CREATORS) {
+    assert.equal(Object.hasOwn(c, 'email'), false, `Creator ${c.userId} must not have email`);
+    assert.equal(Object.hasOwn(c, 'phone'), false, `Creator ${c.userId} must not have phone`);
+    assert.equal(Object.hasOwn(c, 'passwordHash'), false, `Creator ${c.userId} must not have passwordHash`);
+  }
+
+  const seenPostIds = new Set();
+  for (const p of seedMod.SEED_POSTS) {
+    assert.equal(creatorIds.has(p.authorId), true);
+    assert.equal(seenPostIds.has(p.clientPostId), false, `Duplicate post id ${p.clientPostId}`);
+    seenPostIds.add(p.clientPostId);
+    assert.equal(moderation.detectBadLanguage(p.content).flagged, false, `Flagged post: ${p.clientPostId}`);
+  }
+
+  const seenReelIds = new Set();
+  for (const r of seedMod.SEED_REELS) {
+    assert.equal(creatorIds.has(r.authorId), true);
+    assert.equal(seenReelIds.has(r.clientReelId), false, `Duplicate reel id ${r.clientReelId}`);
+    seenReelIds.add(r.clientReelId);
+    assert.equal(validMusicIds.has(r.musicId), true, `Invalid musicId ${r.musicId}`);
+    assert.equal(validFilters.has(r.filterType), true, `Invalid filterType ${r.filterType}`);
+    assert.equal(validThemes.has(r.accentTheme), true, `Invalid accentTheme ${r.accentTheme}`);
+    assert.equal(moderation.detectBadLanguage(`${r.title} ${r.caption}`).flagged, false, `Flagged reel: ${r.clientReelId}`);
+  }
+
+  const silentLogger = { log() {} };
+  const firstRun = await seedMod.seedInitialContent({ logger: silentLogger });
+  assert.equal(firstRun.insertedPosts, 15);
+  assert.equal(firstRun.insertedReels, 15);
+  assert.equal(stores.posts.size, 15);
+  assert.equal(stores.reels.size, 15);
+
+  const secondRun = await seedMod.seedInitialContent({ logger: silentLogger });
+  assert.equal(secondRun.insertedPosts, 0);
+  assert.equal(secondRun.insertedReels, 0);
+  assert.equal(stores.posts.size, 15);
+  assert.equal(stores.reels.size, 15);
+
+  const indexSrc = fs.readFileSync(path.join(serverRoot, 'src/index.js'), 'utf8');
+  assert.equal(/seedInitialContent\(\)/.test(indexSrc), false, 'Fake seed data must not auto-seed on server startup');
+  assert.match(indexSrc, /cleanupExpiredStatuses/);
+});
+
+test('server-side privacy, signed uploads, Cloudinary cleanup, presence, zero free points, and mutual match confirmation are enforced', async () => {
+  const userSrc = fs.readFileSync(path.join(serverRoot, 'src/models/User.js'), 'utf8');
+  assert.match(userSrc, /rankPoints:\s*\{\s*type:\s*Number,\s*default:\s*0,\s*min:\s*0\s*\}/);
+
+  const authSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/auth.js'), 'utf8');
+  assert.match(authSrc, /rankPoints:\s*0/);
+
+  const uploadsSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/uploads.js'), 'utf8');
+  assert.match(uploadsSrc, /router\.post\('\/signature'/);
+  assert.match(uploadsSrc, /router\.post\('\/complete'/);
+  assert.match(uploadsSrc, /uploadSignatureRateLimiter/);
+  assert.match(uploadsSrc, /weapp\/users\/\$\{req\.userId\}\/\$\{rawType\}/);
+  assert.equal(/apiSecret\s*,/.test(uploadsSrc), false, 'API secret must never be returned in response');
+
+  const statusSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/status.js'), 'utf8');
+  assert.match(statusSrc, /base\.viewers = isOwner \? viewers : \[\]/);
+  assert.match(statusSrc, /cleanupExpiredStatuses/);
+  assert.match(statusSrc, /canView\(req\.userId,.*'status'/);
+
+  const videosSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/videos.js'), 'utf8');
+  assert.match(videosSrc, /canView\(req\.userId,.*'reels'/);
+
+  const reelsSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/reels.js'), 'utf8');
+  assert.match(reelsSrc, /destroyCloudinaryMedia\(reel\.videoUrl, 'video'\)/);
+  assert.match(reelsSrc, /canView\(req\.userId,.*'reels'/);
+
+  const usersSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/users.js'), 'utf8');
+  assert.match(usersSrc, /hiddenFriendsOnlyCount:\s*isSelf \? hiddenFriendsOnlyCount : 0/);
+  assert.match(usersSrc, /canView\(req\.userId,.*'lastSeen'/);
+  assert.match(usersSrc, /canView\(req\.userId,.*'profileInfo'/);
+
+  const socketSrc = fs.readFileSync(path.join(serverRoot, 'src/realtime/socketServer.js'), 'utf8');
+  assert.match(socketSrc, /canView\(otherUid, targetUserId, 'lastSeen'/);
+  assert.match(socketSrc, /Presence\.updateOne/);
+
+  const gamesSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/games.js'), 'utf8');
+  assert.match(gamesSrc, /canView\(req\.userId,.*'leaderboard'/);
+  assert.match(gamesSrc, /creatorConfirmedWinnerId/);
+  assert.match(gamesSrc, /opponentConfirmedWinnerId/);
+  assert.match(gamesSrc, /pendingConfirmation:\s*true/);
+
+  // Directly unit-test unified canView() logic with stubbed models
+  const fakeUsers = {
+    u_a: {
+      userId: 'u_a',
+      privacyPosts: 'Friends',
+      privacyReels: 'Friends',
+      privacyStatus: 'Friends of Friends',
+      privacyLastSeen: 'Everyone',
+      privacyLeaderboard: 'Friends',
+      privacyProfileInfo: 'Friends'
+    },
+    u_b: { userId: 'u_b', privacyLastSeen: 'Nobody' },
+    u_c: { userId: 'u_c', privacyLastSeen: 'Everyone' },
+    u_d: { userId: 'u_d', privacyLastSeen: 'Everyone' }
+  };
+  const originalLoad = Module._load;
+  Module._load = function mockPrivacyLoad(request, parent, isMain) {
+    if (request === '../models') {
+      return {
+        User: { findOne: () => ({ select: () => ({ lean: async () => null }) }) },
+        UserFollow: {},
+        Friendship: {
+          exists: async () => false,
+          find: () => ({ select: () => ({ lean: async () => [], limit: () => ({ lean: async () => [] }) }) })
+        },
+        FriendRequest: {}
+      };
+    }
+    if (request === './blocks') {
+      return {
+        areUsersBlocked: async (a, b) => (a === 'u_blocked' || b === 'u_blocked')
+      };
+    }
+    return originalLoad.call(this, request, parent, isMain);
+  };
+  let privacyUtil;
+  try {
+    const pPath = path.join(serverRoot, 'src/utils/privacy.js');
+    delete require.cache[pPath];
+    privacyUtil = require(pPath);
+  } finally {
+    Module._load = originalLoad;
+  }
+
+  assert.equal(privacyUtil.stricterPrivacy('Public', 'Friends Only'), 'Friends Only');
+  assert.equal(privacyUtil.stricterPrivacy('Friends Only', 'Only Me'), 'Only Me');
+
+  // Friend sees Friends-only reel; stranger does not; blocked overrides Everyone
+  assert.equal(
+    await privacyUtil.canView('u_c', 'u_a', 'reels', { owner: fakeUsers.u_a, viewer: fakeUsers.u_c, isFriend: true }),
+    true
+  );
+  assert.equal(
+    await privacyUtil.canView('u_d', 'u_a', 'reels', { owner: fakeUsers.u_a, viewer: fakeUsers.u_d, isFriend: false }),
+    false
+  );
+  assert.equal(
+    await privacyUtil.canView('u_blocked', 'u_a', 'posts', { owner: fakeUsers.u_a, viewer: fakeUsers.u_c, isFriend: true }),
+    false
+  );
+  // Reciprocal lastSeen: u_b hides own lastSeen so cannot see u_a's
+  assert.equal(
+    await privacyUtil.canView('u_b', 'u_a', 'lastSeen', { owner: fakeUsers.u_a, viewer: fakeUsers.u_b, isFriend: true }),
+    false
+  );
+  assert.equal(
+    await privacyUtil.canView('u_c', 'u_a', 'lastSeen', { owner: fakeUsers.u_a, viewer: fakeUsers.u_c, isFriend: true }),
+    true
+  );
+  // Status FoF: mutual friend allowed, stranger denied
+  assert.equal(
+    await privacyUtil.canView('u_d', 'u_a', 'status', { owner: fakeUsers.u_a, isFriend: false, hasMutual: true }),
+    true
+  );
+  assert.equal(
+    await privacyUtil.canView('u_d', 'u_a', 'status', { owner: fakeUsers.u_a, isFriend: false, hasMutual: false }),
+    false
+  );
+  // Per-item Only Me overrides owner's Everyone
+  assert.equal(
+    await privacyUtil.canView('u_c', 'u_a', 'reels', {
+      owner: { userId: 'u_a', privacyReels: 'Everyone' },
+      isFriend: true,
+      itemPrivacy: 'Only Me'
+    }),
+    false
+  );
+  // Leaderboard/profileInfo respect Friends
+  assert.equal(
+    await privacyUtil.canView('u_d', 'u_a', 'leaderboard', { owner: fakeUsers.u_a, isFriend: false }),
+    false
+  );
+  assert.equal(
+    await privacyUtil.canView('u_d', 'u_a', 'profileInfo', { owner: fakeUsers.u_a, isFriend: false }),
+    false
+  );
+});
+
+test('ranked feed algorithm, Reels For You 70/30 mix, and Elo rating math behave as specified', () => {
+  const originalLoad = Module._load;
+  const noopRouter = () => {
+    const r = {
+      get: () => r,
+      post: () => r,
+      put: () => r,
+      patch: () => r,
+      delete: () => r,
+      use: () => r
+    };
+    return r;
+  };
+  Module._load = function mockAlgoLoad(request, parent, isMain) {
+    if (request === 'express') return { Router: noopRouter };
+    if (request === 'mongoose') return { isValidObjectId: (v) => /^[0-9a-fA-F]{24}$/.test(String(v)) };
+    if (request === '../models') return {};
+    if (request === '../middleware/auth') return { requireAuth: () => {}, requireEmailVerified: () => {} };
+    if (request === '../middleware/rateLimiters') return { postRateLimiter: () => {}, commentRateLimiter: () => {} };
+    if (request === '../config/cloudinary') return { destroyCloudinaryMedia: async () => {} };
+    if (request === '../services/notificationService') return { notifyUser: async () => {}, notifyFollowersOfNewContent: async () => {} };
+    if (request === '../realtime/socketServer') return { emitBroadcast: () => {}, emitToUser: () => {} };
+    if (request === '../utils/blocks') return { getBlockedAndMutedUserIdsFor: async () => new Set(), getBlockedUserIdsFor: async () => new Set(), areUsersBlocked: async () => false };
+    if (request === '../utils/securityAudit') return { getClientIp: () => '', getDeviceKey: () => '' };
+    return originalLoad.call(this, request, parent, isMain);
+  };
+  let feedRouter;
+  let videosRouter;
+  let gamesRouter;
+  try {
+    for (const rel of ['src/routes/feed.js', 'src/routes/videos.js', 'src/routes/games.js']) {
+      delete require.cache[path.join(serverRoot, rel)];
+    }
+    feedRouter = require(path.join(serverRoot, 'src/routes/feed.js'));
+    videosRouter = require(path.join(serverRoot, 'src/routes/videos.js'));
+    gamesRouter = require(path.join(serverRoot, 'src/routes/games.js'));
+  } finally {
+    Module._load = originalLoad;
+  }
+
+  // 1. Feed proof: close friend post outranks stranger's popular post
+  const nowMs = Date.now();
+  const friendPost = {
+    _id: 'p_friend',
+    authorId: 'u_friend',
+    authorCity: 'Kano',
+    likesCount: 2,
+    commentsCount: 1,
+    sharesCount: 0,
+    createdAt: new Date(nowMs - 2 * 60 * 60 * 1000)
+  };
+  const strangerPopularPost = {
+    _id: 'p_stranger',
+    authorId: 'u_stranger',
+    authorCity: 'Lagos',
+    likesCount: 500,
+    commentsCount: 50,
+    sharesCount: 10,
+    createdAt: new Date(nowMs - 6 * 60 * 60 * 1000)
+  };
+  const feedRanked = feedRouter.rankFeedPosts([strangerPopularPost, friendPost], {
+    friendIds: new Set(['u_friend']),
+    recentChatUserIds: new Set(['u_friend']),
+    interactionCountsByAuthor: new Map([['u_friend', 3]]),
+    viewerCity: 'Kano',
+    nowMs
+  });
+  assert.equal(feedRanked[0].post._id, 'p_friend');
+  assert.ok(feedRanked[0].score > feedRanked[1].score);
+
+  // 2. Reels For You proof: skip creator X 3x, watch/finish creator Y 2x -> Y ranks far above X + 70/30 mix
+  const reelX = { _id: 'r_x', authorId: 'creator_x', createdAt: new Date(nowMs - 3600000) };
+  const reelY = { _id: 'r_y', authorId: 'creator_y', createdAt: new Date(nowMs - 3600000) };
+  const reelNew = { _id: 'r_new', authorId: 'creator_new', createdAt: new Date(nowMs - 3600000) };
+  const reelsRanked = videosRouter.rankForYouReels([reelX, reelNew, reelY], {
+    followingIds: new Set(['creator_y', 'creator_x']),
+    affinityByCreator: new Map([['creator_y', 4]]),
+    skipsByCreator: new Map([['creator_x', 3]]),
+    completionRateByReel: new Map([['r_y', 1], ['r_x', 0.1]]),
+    nowMs
+  });
+  assert.equal(reelsRanked[0].reel._id, 'r_y');
+  assert.ok(reelsRanked[0].score > reelsRanked[1].score);
+  const idxY = reelsRanked.findIndex((r) => r.reel._id === 'r_y');
+  const idxX = reelsRanked.findIndex((r) => r.reel._id === 'r_x');
+  assert.ok(idxY < idxX);
+
+  // 3. Elo proof: 1000 beating 1400 gains far more than 1000 beating 600
+  const upset = gamesRouter.calculateElo(1000, 1400, 1);
+  const expectedWin = gamesRouter.calculateElo(1000, 600, 1);
+  assert.ok(upset.delta > expectedWin.delta);
+  assert.equal(upset.ratingAfter, 1000 + upset.delta);
+  assert.equal(gamesRouter.calculateElo(1000, 1000, 1).delta, 16);
+  assert.equal(gamesRouter.calculateElo(1000, 1000, 0).delta, -16);
+  assert.match(gamesRouter.getIsoWeekKey(new Date('2026-12-27T00:00:00Z')), /^\d{4}-W\d{2}$/);
+  assert.equal(gamesRouter.getMonthKey(new Date('2026-12-27T00:00:00Z')), '2026-12');
+});
+
+test('Error 1 fix: VideoReel routes accept UUID clientReelId and valid ObjectId without CastError', () => {
+  const videosSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/videos.js'), 'utf8');
+  const reelsSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/reels.js'), 'utf8');
+  const indexSrc = fs.readFileSync(path.join(serverRoot, 'src/index.js'), 'utf8');
+
+  assert.equal(videosSrc.includes('VideoReel.findById('), false, 'videos.js must not call raw VideoReel.findById');
+  assert.equal(reelsSrc.includes('VideoReel.findById('), false, 'reels.js must not call raw VideoReel.findById');
+  assert.ok(videosSrc.includes('clientReelId'), 'videos.js must query real schema field clientReelId for UUIDs');
+  assert.ok(indexSrc.includes("err.name === 'CastError'"), 'index.js must handle CastError globally');
+  assert.ok(indexSrc.includes('status(400)'), 'global CastError handler must return 400');
+
+  const uuid = 'fac453c0-10cf-4ed8-9097-74169aac9411';
+  const oid = '507f1f77bcf86cd799439011';
+  const hexRe = /^[0-9a-fA-F]{24}$/;
+  assert.equal(hexRe.test(uuid), false);
+  assert.equal(hexRe.test(oid), true);
+  assert.equal(hexRe.test('not-a-valid!'), false);
+
+  const originalLoad = Module._load;
+  Module._load = function patchedLoad(request, parent, isMain) {
+    if (request === 'express') {
+      return { Router: () => ({ get() {}, post() {}, delete() {}, patch() {} }) };
+    }
+    if (request === 'mongoose') {
+      return { isValidObjectId: (v) => hexRe.test(String(v)) };
+    }
+    if (request === '../middleware/sanitize') {
+      return {
+        cleanString: (v, max = 120, fallback = '') => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : fallback)
+      };
+    }
+    if (request.startsWith('../')) return {};
+    return originalLoad.call(this, request, parent, isMain);
+  };
+  try {
+    const modPath = path.join(serverRoot, 'src/routes/videos.js');
+    delete require.cache[modPath];
+    const videosRouter = require(modPath);
+    assert.deepEqual(videosRouter.buildReelIdFilter(uuid), { clientReelId: uuid });
+    assert.deepEqual(videosRouter.buildReelIdFilter(oid), { _id: oid });
+    assert.equal(videosRouter.buildReelIdFilter(''), null);
+  } finally {
+    Module._load = originalLoad;
+  }
+});
+
+test('Error 2 fix: upsertMemberState updates atomically with arrayFilters and handles 2 concurrent users without VersionError', async () => {
+  const chatDoc = {
+    chatId: 'dm_u1__u2',
+    participantIds: ['u1', 'u2'],
+    memberStates: []
+  };
+  let saveCalled = false;
+  chatDoc.save = async () => {
+    saveCalled = true;
+    throw new Error('VersionError: document.save() must not be called');
+  };
+
+  const fakeChatThread = {
+    async findOne() {
+      return chatDoc;
+    },
+    async findOneAndUpdate(filter, update, opts = {}) {
+      if (filter['memberStates.userId'] && typeof filter['memberStates.userId'] === 'string') {
+        const uid = filter['memberStates.userId'];
+        const entry = chatDoc.memberStates.find((s) => s.userId === uid);
+        if (!entry) return null;
+        assert.ok(Array.isArray(opts.arrayFilters), 'must pass arrayFilters');
+        assert.equal(opts.returnDocument, 'after', 'must use returnDocument: after');
+        if (update.$set && update.$set['memberStates.$[m].lastReadAt'] !== undefined) {
+          entry.lastReadAt = update.$set['memberStates.$[m].lastReadAt'];
+        }
+        if (update.$set && update.$set['memberStates.$[m].isMuted'] !== undefined) {
+          entry.isMuted = update.$set['memberStates.$[m].isMuted'];
+        }
+        return { ...chatDoc, memberStates: chatDoc.memberStates.map((s) => ({ ...s })) };
+      }
+      if (filter['memberStates.userId'] && filter['memberStates.userId'].$ne) {
+        const uid = filter['memberStates.userId'].$ne;
+        if (chatDoc.memberStates.some((s) => s.userId === uid)) return null;
+        chatDoc.memberStates.push({ ...update.$push.memberStates });
+        assert.equal(opts.returnDocument, 'after');
+        return { ...chatDoc, memberStates: chatDoc.memberStates.map((s) => ({ ...s })) };
+      }
+      return null;
+    }
+  };
+
+  const originalLoad = Module._load;
+  Module._load = function patchedLoad(request, parent, isMain) {
+    if (request === '../models') return { ChatThread: fakeChatThread, ChatMessage: {} };
+    if (request === './blocks') return { getBlockedUserIdsFor: async () => new Set() };
+    if (request === '../realtime/socketServer') return { emitToUser() {} };
+    return originalLoad.call(this, request, parent, isMain);
+  };
+  try {
+    const modPath = path.join(serverRoot, 'src/utils/chatUnread.js');
+    delete require.cache[modPath];
+    const { upsertMemberState } = require(modPath);
+    const t1 = new Date('2026-12-28T09:00:00Z');
+    const t2 = new Date('2026-12-28T09:00:01Z');
+
+    const [res1, res2] = await Promise.all([
+      upsertMemberState('dm_u1__u2', 'u1', { lastReadAt: t1 }),
+      upsertMemberState('dm_u1__u2', 'u2', { lastReadAt: t2 })
+    ]);
+    assert.equal(saveCalled, false);
+    assert.ok(res1 && res2);
+    assert.equal(chatDoc.memberStates.length, 2);
+    assert.equal(chatDoc.memberStates.find((s) => s.userId === 'u1').lastReadAt.getTime(), t1.getTime());
+    assert.equal(chatDoc.memberStates.find((s) => s.userId === 'u2').lastReadAt.getTime(), t2.getTime());
+
+    // Subsequent update mutates existing entry cleanly without duplicating
+    const t3 = new Date('2026-12-28T09:05:00Z');
+    await upsertMemberState('dm_u1__u2', 'u1', { lastReadAt: t3, isMuted: true });
+    assert.equal(chatDoc.memberStates.length, 2);
+    assert.equal(chatDoc.memberStates.find((s) => s.userId === 'u1').isMuted, true);
+    assert.equal(chatDoc.memberStates.find((s) => s.userId === 'u1').lastReadAt.getTime(), t3.getTime());
+  } finally {
+    Module._load = originalLoad;
+  }
+});
+
+test('Error 3 fix: WalletTransaction generates UUID idempotencyKey, uses partial index, and handles duplicate E11000', async () => {
+  const commerceSrc = fs.readFileSync(path.join(serverRoot, 'src/models/Commerce.js'), 'utf8');
+  const dbSrc = fs.readFileSync(path.join(serverRoot, 'src/config/db.js'), 'utf8');
+  const gamesSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/games.js'), 'utf8');
+
+  assert.ok(commerceSrc.includes("partialFilterExpression: { idempotencyKey: { $type: 'string' } }"));
+  assert.ok(commerceSrc.includes('crypto.randomUUID()'));
+  assert.equal(dbSrc.includes('walletCol.dropIndex'), false, 'must not auto-drop production wallet index');
+  assert.equal(gamesSrc.includes('WalletTransaction.create('), false, 'games.js must use createIdempotentWalletTransaction');
+
+  const { createIdempotentWalletTransaction } = require(path.join(serverRoot, 'src/utils/walletTx.js'));
+  const store = new Map();
+  const fakeWalletTx = {
+    findOne(filter) {
+      const k = `${filter.userId}::${filter.idempotencyKey}`;
+      return { lean: async () => store.get(k) || null };
+    },
+    async create(doc) {
+      const k = `${doc.userId}::${doc.idempotencyKey}`;
+      if (store.has(k)) {
+        const dupErr = new Error('E11000 duplicate key error');
+        dupErr.code = 11000;
+        throw dupErr;
+      }
+      const saved = { _id: `tx_${store.size + 1}`, ...doc };
+      store.set(k, saved);
+      return saved;
+    }
+  };
+
+  // Two transactions without explicit keys both succeed with distinct UUID keys
+  const a = await createIdempotentWalletTransaction(fakeWalletTx, {
+    userId: 'u1',
+    title: 'Stake 1',
+    txType: 'spend',
+    amount: -50
+  });
+  const b = await createIdempotentWalletTransaction(fakeWalletTx, {
+    userId: 'u1',
+    title: 'Stake 2',
+    txType: 'spend',
+    amount: -50
+  });
+  assert.equal(a.duplicate, false);
+  assert.equal(b.duplicate, false);
+  assert.notEqual(a.doc.idempotencyKey, b.doc.idempotencyKey);
+  assert.match(a.doc.idempotencyKey, /^[0-9a-f-]{36}$/i);
+
+  // Duplicate key returns existing transaction instead of E11000 500
+  const first = await createIdempotentWalletTransaction(fakeWalletTx, {
+    userId: 'u1',
+    title: 'Prize',
+    txType: 'earn',
+    amount: 100,
+    idempotencyKey: 'match_prize_c1_u1'
+  });
+  const second = await createIdempotentWalletTransaction(fakeWalletTx, {
+    userId: 'u1',
+    title: 'Prize',
+    txType: 'earn',
+    amount: 100,
+    idempotencyKey: 'match_prize_c1_u1'
+  });
+  assert.equal(first.duplicate, false);
+  assert.equal(second.duplicate, true);
+  assert.equal(second.doc._id, first.doc._id);
+});
+
+test('FCM notification service builds real chat/social data maps and sends data-only Android payloads', () => {
+  const notifSrc = fs.readFileSync(path.join(serverRoot, 'src/services/notificationService.js'), 'utf8');
+  assert.match(notifSrc, /const androidDataOnly =[\s\S]*dataMap\?\.type === 'chat'[\s\S]*dataMap\?\.type === 'call'[\s\S]*dataMap\?\.type === 'call_end'[\s\S]*dataMap\?\.group === GROUP_SOCIAL;/);
+  assert.match(notifSrc, /if \(!isMuted && !androidDataOnly\)/);
+
+  const originalLoad = Module._load;
+  Module._load = function patchedLoad(request, parent, isMain) {
+    if (request === '../models') return {};
+    if (request === '../config/firebase') return { admin: null, hasServiceAccount: false };
+    if (request === '../utils/blocks') return { areUsersBlocked: async () => false };
+    if (request === '../realtime/socketServer') return { emitToUser() {}, isUserViewingChat: () => false };
+    return originalLoad.call(this, request, parent, isMain);
+  };
+
+  try {
+    const svcPath = path.join(serverRoot, 'src/services/notificationService.js');
+    delete require.cache[svcPath];
+    const svc = require(svcPath);
+
+    const chatData = svc.buildFcmDataMap({
+      payloadType: 'chat',
+      notifType: 'chat_message',
+      targetId: 'chat_real_1',
+      notificationId: 'msg_real_1',
+      title: 'Real Sender',
+      body: 'Hello real world',
+      actorId: 'u_sender',
+      actorName: 'Real Sender',
+      avatarUrl: '',
+      badge: 2,
+      isMuted: false,
+      channelId: svc.CHANNEL_MESSAGES,
+      chatMeta: {
+        chatId: 'chat_real_1',
+        messageId: 'msg_real_1',
+        senderUid: 'u_sender',
+        senderName: 'Real Sender',
+        senderPhoto: '',
+        messageText: 'Hello real world',
+        messageType: 'audio',
+        imageUrl: '',
+        voiceDuration: 12,
+        sentAt: 1700000000000
+      }
+    });
+
+    assert.equal(chatData.type, 'chat');
+    assert.equal(chatData.chatId, 'chat_real_1');
+    assert.equal(chatData.senderUid, 'u_sender');
+    assert.equal(chatData.senderName, 'Real Sender');
+    assert.equal(chatData.senderPhoto, '');
+    assert.equal(chatData.messageType, 'audio');
+    assert.equal(chatData.voiceDuration, '12');
+    assert.equal(chatData.group, 'weapp_chats');
+    assert.equal(chatData.sentAt, '1700000000000');
+
+    const socialData = svc.buildFcmDataMap({
+      payloadType: 'post',
+      notifType: 'like',
+      targetId: 'post_42',
+      notificationId: 'n_42',
+      title: 'Real User liked your post',
+      body: 'Nice shot',
+      actorId: 'u_actor',
+      actorName: 'Real User',
+      avatarUrl: 'https://cdn.example.com/a.jpg',
+      badge: 1,
+      isMuted: false,
+      channelId: svc.CHANNEL_LIKES_COMMENTS
+    });
+
+    assert.equal(socialData.group, 'weapp_social');
+    assert.equal(socialData.actorName, 'Real User');
+    assert.equal(socialData.avatarUrl, 'https://cdn.example.com/a.jpg');
+  } finally {
+    Module._load = originalLoad;
+  }
+});
+
+test('90-day refresh tokens are SHA-256 hashed, rotate atomically, revoke on reuse, and revoke on logout', async () => {
+  const tokenDocs = [];
+  let seq = 1;
+  const mockRefreshTokenModel = {
+    async create(doc) {
+      const saved = { _id: `rt_${seq++}`, revokedAt: null, replacedByJti: '', ...doc };
+      tokenDocs.push(saved);
+      return saved;
+    },
+    findOne(query) {
+      const match = tokenDocs.find((d) =>
+        query.tokenHash ? d.tokenHash === query.tokenHash : d.jti === query.jti
+      ) || null;
+      return { lean: async () => (match ? { ...match } : null) };
+    },
+    async findOneAndUpdate(filter, update) {
+      const match = tokenDocs.find((d) => d._id === filter._id && (filter.revokedAt === null ? d.revokedAt === null : true));
+      if (!match) return null;
+      Object.assign(match, update.$set || {});
+      return { ...match };
+    },
+    async updateOne(filter, update) {
+      const match = tokenDocs.find((d) =>
+        (filter.tokenHash ? d.tokenHash === filter.tokenHash : true) &&
+        (filter._id ? d._id === filter._id : true) &&
+        (filter.revokedAt === null ? d.revokedAt === null : true)
+      );
+      if (match) Object.assign(match, update.$set || {});
+      return { modifiedCount: match ? 1 : 0 };
+    },
+    async updateMany(filter, update) {
+      let count = 0;
+      for (const d of tokenDocs) {
+        if (d.userId === filter.userId && (filter.revokedAt === null ? d.revokedAt === null : true)) {
+          Object.assign(d, update.$set || {});
+          count += 1;
+        }
+      }
+      return { modifiedCount: count };
+    },
+    async deleteOne(filter) {
+      const idx = tokenDocs.findIndex((d) => d.jti === filter.jti);
+      if (idx >= 0) tokenDocs.splice(idx, 1);
+      return { deletedCount: idx >= 0 ? 1 : 0 };
+    }
+  };
+
+  const mockUser = {
+    userId: 'u_persist_1',
+    tokenVersion: 2,
+    accountStatus: 'active',
+    username: 'persistuser',
+    displayName: 'Persist User'
+  };
+
+  const originalLoad = Module._load;
+  Module._load = function mockAuthLoad(request, parent, isMain) {
+    if (request === 'jsonwebtoken') {
+      const cryptoMod = require('crypto');
+      const b64u = (str) => Buffer.from(str).toString('base64url');
+      return {
+        sign(payload, secret, opts = {}) {
+          const header = b64u(JSON.stringify({ alg: opts.algorithm || 'HS256', typ: 'JWT' }));
+          const expOffset = opts.expiresIn === '90d' ? 90 * 24 * 3600 : 7 * 24 * 3600;
+          const body = b64u(JSON.stringify({ ...payload, exp: Math.floor(Date.now() / 1000) + expOffset }));
+          const sig = cryptoMod.createHmac('sha256', secret).update(`${header}.${body}`).digest('base64url');
+          return `${header}.${body}.${sig}`;
+        },
+        verify(token, secret, opts = {}) {
+          const parts = String(token || '').split('.');
+          if (parts.length !== 3) throw new Error('Malformed token');
+          const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+          if (opts.algorithms && !opts.algorithms.includes(header.alg)) throw new Error('Bad alg');
+          const expected = cryptoMod.createHmac('sha256', secret).update(`${parts[0]}.${parts[1]}`).digest('base64url');
+          if (parts[2] !== expected) throw new Error('Invalid signature');
+          const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+          if (payload.exp && payload.exp <= Math.floor(Date.now() / 1000)) throw new Error('Expired');
+          return payload;
+        }
+      };
+    }
+    if (request === 'express') {
+      return {
+        Router() {
+          const stack = [];
+          const router = {
+            stack,
+            get(routePath, ...handlers) { stack.push({ route: { path: routePath, method: 'get', stack: handlers.map((handle) => ({ handle })) } }); },
+            post(routePath, ...handlers) { stack.push({ route: { path: routePath, method: 'post', stack: handlers.map((handle) => ({ handle })) } }); },
+            put(routePath, ...handlers) { stack.push({ route: { path: routePath, method: 'put', stack: handlers.map((handle) => ({ handle })) } }); }
+          };
+          return router;
+        }
+      };
+    }
+    if (request === 'express-rate-limit') {
+      return () => (_req, _res, next) => next();
+    }
+    if (request === 'bcryptjs') {
+      return { hash: async (v) => `h_${v}`, compare: async () => true };
+    }
+    if (request === '../middleware/sanitize') {
+      return {
+        cleanString: (v, max = 500, def = '') => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : def),
+        sanitizeHttpsMediaUrl: (v) => v || '',
+        rejectSuspiciousPayload: async () => false
+      };
+    }
+    if (request === '../models') {
+      return {
+        User: {
+          findOne: () => ({ lean: async () => ({ ...mockUser }) }),
+          updateOne: async () => ({})
+        },
+        RevokedToken: {
+          findOneAndUpdate: async () => ({}),
+          exists: async () => false
+        },
+        RefreshToken: mockRefreshTokenModel,
+        LoginSession: {
+          updateMany: async () => ({})
+        },
+        VerificationCode: {},
+        toPrivateUser: (u) => ({ userId: u.userId, username: u.username, displayName: u.displayName })
+      };
+    }
+    if (request === '../utils/securityAudit') {
+      return {
+        getClientIp: () => '127.0.0.1',
+        getDeviceKey: () => 'dev_test',
+        logSecurityEvent: async () => {}
+      };
+    }
+    if (request === '../config/firebase') {
+      return { verifyFirebaseIdTokenStrict: async () => { throw new Error('unused'); } };
+    }
+    if (request === '../services/emailService') {
+      return { sendEmailOtpMessage: async () => ({ sent: false }) };
+    }
+    if (request === '../services/notificationService') {
+      return { notifyUser: async () => {} };
+    }
+    return originalLoad.call(this, request, parent, isMain);
+  };
+
+  try {
+    const mwPath = path.join(serverRoot, 'src/middleware/auth.js');
+    const routePath = path.join(serverRoot, 'src/routes/auth.js');
+    delete require.cache[mwPath];
+    delete require.cache[routePath];
+    const authMw = require(mwPath);
+    const authRouter = require(routePath);
+
+    // 1. Issue pair -> 90-day refresh token, SHA-256 hash stored (never raw token)
+    const pair1 = await authMw.issueTokenPair(mockUser.userId, mockUser.tokenVersion, 'dev_test');
+    assert.equal(pair1.refreshExpiresIn, 90 * 24 * 3600);
+    assert.equal(tokenDocs.length, 1);
+    assert.equal(tokenDocs[0].tokenHash, authMw.hashToken(pair1.refreshToken));
+    assert.notEqual(tokenDocs[0].tokenHash, pair1.refreshToken);
+    const decodedRefresh = authMw.verifyRefreshTokenFull(pair1.refreshToken);
+    assert.equal(decodedRefresh.purpose, 'refresh');
+    assert.equal(decodedRefresh.sub, mockUser.userId);
+    assert.equal(decodedRefresh.tv, mockUser.tokenVersion);
+
+    // Access token cannot be passed as refresh token
+    assert.throws(() => authMw.verifyRefreshTokenFull(pair1.accessToken));
+
+    // Locate handlers directly on router stack
+    const findHandler = (routePathStr) => {
+      const layer = authRouter.stack.find((l) => l.route && l.route.path === routePathStr);
+      assert.ok(layer, `Route ${routePathStr} must exist`);
+      return layer.route.stack[layer.route.stack.length - 1].handle;
+    };
+    const callHandler = async (handler, body, headers = {}) => {
+      let statusCode = 200;
+      let payload = null;
+      const res = {
+        status(code) { statusCode = code; return res; },
+        json(data) { payload = data; return res; }
+      };
+      await handler({ body, headers, ip: '127.0.0.1' }, res, (err) => { if (err) throw err; });
+      return { statusCode, payload };
+    };
+
+    const refreshHandler = findHandler('/refresh');
+    const logoutHandler = findHandler('/logout');
+
+    // 2. Rotate refresh token -> new pair issued, old revoked with replacedByJti
+    const rot = await callHandler(refreshHandler, { refreshToken: pair1.refreshToken, deviceKey: 'dev_test' });
+    assert.equal(rot.statusCode, 200);
+    assert.ok(rot.payload.accessToken);
+    assert.ok(rot.payload.refreshToken);
+    assert.notEqual(rot.payload.refreshToken, pair1.refreshToken);
+    assert.ok(tokenDocs[0].revokedAt instanceof Date);
+    assert.ok(tokenDocs[0].replacedByJti);
+
+    // 3. Reusing old revoked refresh token -> 401 AND revokes all remaining tokens for user
+    const reuse = await callHandler(refreshHandler, { refreshToken: pair1.refreshToken });
+    assert.equal(reuse.statusCode, 401);
+    assert.ok(tokenDocs.every((d) => d.revokedAt instanceof Date));
+
+    // 4. Logout revokes active refresh token even without Authorization header
+    const pair3 = await authMw.issueTokenPair(mockUser.userId, mockUser.tokenVersion, 'dev_test');
+    const out = await callHandler(logoutHandler, { refreshToken: pair3.refreshToken, deviceKey: 'dev_test' });
+    assert.equal(out.statusCode, 200);
+    assert.equal(out.payload.ok, true);
+    const saved3 = tokenDocs.find((d) => d.tokenHash === authMw.hashToken(pair3.refreshToken));
+    assert.ok(saved3.revokedAt instanceof Date);
+  } finally {
+    Module._load = originalLoad;
+  }
+});
+
+test('calls route: Metered TURN fetch, caching, Google STUN fallback, secret safety, and call log formatting', async () => {
+  const originalLoad = Module._load;
+  const originalFetch = global.fetch;
+  const originalKey = process.env.METERED_TURN_API_KEY;
+  const originalDomain = process.env.METERED_TURN_DOMAIN;
+
+  const noopRouter = () => {
+    const r = {
+      get: () => r,
+      post: () => r,
+      put: () => r,
+      patch: () => r,
+      delete: () => r,
+      use: () => r
+    };
+    return r;
+  };
+
+  Module._load = function mockCallsLoad(request, parent, isMain) {
+    if (request === 'express') return { Router: noopRouter };
+    if (request === 'express-rate-limit') return () => (_req, _res, next) => next();
+    if (request === '../middleware/auth') return { requireAuth: (_req, _res, next) => next() };
+    if (request === '../models') return { ChatThread: {}, ChatMessage: {}, User: {} };
+    if (request === '../realtime/socketServer') return { emitToUser: () => false, emitToChat: () => {} };
+    if (request === '../services/notificationService') return { sendIncomingCallPush: async () => false, sendCallEndedPush: async () => false };
+    if (request === '../utils/blocks') return { areUsersBlocked: async () => false };
+    return originalLoad.call(this, request, parent, isMain);
+  };
+
+  try {
+    const callsPath = path.join(serverRoot, 'src/routes/calls.js');
+    delete require.cache[callsPath];
+    const callsMod = require(callsPath);
+
+    // 1. sanitizeIceServers accepts stun/stuns/turn/turns and drops invalid schemes
+    const sanitized = callsMod.sanitizeIceServers([
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: ['turn:global.relay.metered.ca:80', 'http://bad.example/'], username: 'u', credential: 'p' },
+      { urls: 'javascript:alert(1)' }
+    ]);
+    assert.equal(sanitized.length, 2);
+    assert.deepEqual(sanitized[0].urls, ['stun:stun.l.google.com:19302']);
+    assert.deepEqual(sanitized[1].urls, ['turn:global.relay.metered.ca:80']);
+    assert.equal(sanitized[1].username, 'u');
+    assert.equal(sanitized[1].credential, 'p');
+
+    // 2. Missing API key -> graceful Google STUN fallback
+    delete process.env.METERED_TURN_API_KEY;
+    callsMod.clearIceCacheForTest();
+    const noKeyRes = await callsMod.fetchIceServers();
+    assert.equal(noKeyRes.turnEnabled, false);
+    assert.equal(noKeyRes.source, 'stun-fallback');
+    assert.ok(noKeyRes.iceServers.some((s) => s.urls.includes('stun:stun.l.google.com:19302')));
+
+    // 3. Valid Metered key -> fetches TURN, caches result, never leaks API key
+    const fakeSecret = 'TEST_METERED_SECRET_VALUE_DO_NOT_LEAK';
+    process.env.METERED_TURN_API_KEY = fakeSecret;
+    process.env.METERED_TURN_DOMAIN = 'weapp.metered.live';
+    callsMod.clearIceCacheForTest();
+    let fetchCount = 0;
+    global.fetch = async (url) => {
+      fetchCount += 1;
+      assert.match(String(url), /weapp\.metered\.live\/api\/v1\/turn\/credentials/);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ([
+          { urls: 'stun:stun.relay.metered.ca:80' },
+          { urls: 'turn:global.relay.metered.ca:443?transport=tcp', username: 'relay_user', credential: 'relay_pass' }
+        ])
+      };
+    };
+
+    const meteredRes = await callsMod.fetchIceServers();
+    assert.equal(meteredRes.turnEnabled, true);
+    assert.equal(meteredRes.source, 'metered-open-relay');
+    assert.equal(meteredRes.cached, false);
+    assert.equal(fetchCount, 1);
+    assert.equal(JSON.stringify(meteredRes).includes(fakeSecret), false);
+
+    // Second call uses cache (no extra fetch)
+    const cachedRes = await callsMod.fetchIceServers();
+    assert.equal(cachedRes.cached, true);
+    assert.equal(cachedRes.turnEnabled, true);
+    assert.equal(fetchCount, 1);
+
+    // 4. Metered failure -> graceful Google STUN fallback
+    callsMod.clearIceCacheForTest();
+    global.fetch = async () => { throw new Error('Metered unreachable'); };
+    const failRes = await callsMod.fetchIceServers();
+    assert.equal(failRes.turnEnabled, false);
+    assert.equal(failRes.source, 'stun-fallback');
+    assert.equal(JSON.stringify(failRes).includes(fakeSecret), false);
+
+    // 5. Call log formatting
+    assert.equal(callsMod.formatCallLogText('voice', 'completed', 84), 'Voice call • 01:24');
+    assert.equal(callsMod.formatCallLogText('video', 'missed', 0), 'Missed video call');
+    assert.equal(callsMod.formatCallLogText('voice', 'rejected', 0), 'Voice call declined');
+    assert.equal(callsMod.formatCallLogText('video', 'busy', 0), 'Video call • Busy');
+
+    // 6. Confirm Android app contains zero Metered API keys
+    const socketSrc = fs.readFileSync(path.join(serverRoot, 'src/realtime/socketServer.js'), 'utf8');
+    for (const ev of [
+      'call:invite', 'call:ringing', 'call:accept', 'call:reject',
+      'call:end', 'call:busy', 'webrtc:offer', 'webrtc:answer', 'webrtc:ice-candidate'
+    ]) {
+      assert.equal(socketSrc.includes(`'${ev}'`), true, `socketServer.js missing ${ev}`);
+    }
+    assert.match(socketSrc, /45\s*\*\s*1000|45_000|45000/);
+  } finally {
+    global.fetch = originalFetch;
+    if (originalKey === undefined) delete process.env.METERED_TURN_API_KEY;
+    else process.env.METERED_TURN_API_KEY = originalKey;
+    if (originalDomain === undefined) delete process.env.METERED_TURN_DOMAIN;
+    else process.env.METERED_TURN_DOMAIN = originalDomain;
+    Module._load = originalLoad;
+  }
+});

@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import retrofit2.HttpException
 import java.util.UUID
 
 class WeAppRepository(
@@ -40,6 +41,13 @@ class WeAppRepository(
     private val messagePayloadAdapter by lazy { ApiClient.moshi.adapter(MessageOutboxPayload::class.java) }
     private val photoPayloadAdapter by lazy { ApiClient.moshi.adapter(PhotoUpdateOutboxPayload::class.java) }
     @Volatile private var cacheHydrated = false
+    private val hiddenStarterIds = mutableSetOf<String>()
+    private val starterPostComments = mutableMapOf<String, List<Comment>>()
+    private val starterVideoComments = mutableMapOf<String, List<Comment>>()
+    private val seenServerPostClientIds = mutableSetOf<String>()
+    private val seenServerReelClientIds = mutableSetOf<String>()
+    private val forYouExcludedReelIds = mutableSetOf<String>()
+    private var useLegacyVideosFeed = false
 
     private fun api(): WeAppApiService = ApiClient.service()
 
@@ -98,28 +106,53 @@ class WeAppRepository(
         return (serverMessages + pendingLocal).sortedBy { it.createdAt ?: 0L }
     }
 
+    private fun mergeStarterPosts(posts: List<Post>): List<Post> {
+        return posts.filterNot { StarterContentCatalog.isStarterId(it.id) }
+    }
+
+    private fun mergeStarterReels(reels: List<VideoReel>): List<VideoReel> {
+        return reels.filterNot { StarterContentCatalog.isStarterId(it.id) }
+    }
+
+    private fun syncStarterCommentList(commentId: String, updated: Comment?) {
+        starterPostComments.replaceAll { _, list ->
+            if (updated == null) list.filterNot { it.id == commentId }
+            else list.map { if (it.id == commentId) updated else it }
+        }
+        starterVideoComments.replaceAll { _, list ->
+            if (updated == null) list.filterNot { it.id == commentId }
+            else list.map { if (it.id == commentId) updated else it }
+        }
+    }
+
     suspend fun hydrateCacheIfNeeded() {
         if (cacheHydrated) return
-        val cache = localCache ?: return
         cacheHydrated = true
-        runCatching {
-            val cachedPosts = cache.loadPosts()
-            if (cachedPosts.isNotEmpty() && _posts.value.isEmpty()) {
-                _posts.value = cachedPosts
-            }
-            val cachedReels = cache.loadReels()
-            if (cachedReels.isNotEmpty() && _videos.value.isEmpty()) {
-                _videos.value = cachedReels
-            }
-            val cachedStatuses = cache.loadStatuses()
-            if (cachedStatuses.isNotEmpty() && _statuses.value.isEmpty()) {
-                _statuses.value = cachedStatuses
-            }
-            val cachedThreads = cache.loadChatThreads()
-            if (cachedThreads.isNotEmpty() && _chats.value.isEmpty()) {
-                _chats.value = cachedThreads
+        val cache = localCache
+        if (cache != null) {
+            runCatching {
+                val cachedPosts = cache.loadPosts()
+                if (cachedPosts.isNotEmpty() && _posts.value.isEmpty()) {
+                    seenServerPostClientIds.addAll(cachedPosts.mapNotNull { it.clientPostId.takeIf(String::isNotBlank) })
+                    _posts.value = cachedPosts
+                }
+                val cachedReels = cache.loadReels()
+                if (cachedReels.isNotEmpty() && _videos.value.isEmpty()) {
+                    seenServerReelClientIds.addAll(cachedReels.mapNotNull { it.clientReelId.takeIf(String::isNotBlank) })
+                    _videos.value = cachedReels
+                }
+                val cachedStatuses = cache.loadStatuses()
+                if (cachedStatuses.isNotEmpty() && _statuses.value.isEmpty()) {
+                    _statuses.value = cachedStatuses
+                }
+                val cachedThreads = cache.loadChatThreads()
+                if (cachedThreads.isNotEmpty() && _chats.value.isEmpty()) {
+                    _chats.value = cachedThreads
+                }
             }
         }
+        _posts.value = mergeStarterPosts(_posts.value)
+        _videos.value = mergeStarterReels(_videos.value)
     }
 
     suspend fun retryOutboxItem(clientId: String): Result<Unit> {
@@ -371,7 +404,8 @@ class WeAppRepository(
                     api().getPosts(page = 1, limit = FEED_PAGE_SIZE, markSeen = markSeen)
                 }
             }
-            _posts.value = mergeUnsyncedPosts(res.posts)
+            seenServerPostClientIds.addAll(res.posts.mapNotNull { it.clientPostId.takeIf(String::isNotBlank) })
+            _posts.value = mergeStarterPosts(mergeUnsyncedPosts(res.posts))
             localCache?.saveServerPosts(res.posts, replaceSynced = true)
             currentFeedPage = 1
             _hasMorePosts.value = res.hasMore
@@ -388,6 +422,7 @@ class WeAppRepository(
         } catch (e: TimeoutCancellationException) {
             val msg = "Request timed out. Please try again."
             if (!homeLoadedOnce) {
+                _posts.value = mergeStarterPosts(_posts.value)
                 _homeErrorMessage.value = msg
                 _homeLoadStatus.value = TabLoadStatus.ERROR
             }
@@ -397,6 +432,7 @@ class WeAppRepository(
         } catch (e: Exception) {
             val msg = ApiClient.parseErrorMessage(e, "Failed to load posts.")
             if (!homeLoadedOnce) {
+                _posts.value = mergeStarterPosts(_posts.value)
                 _homeErrorMessage.value = msg
                 _homeLoadStatus.value = TabLoadStatus.ERROR
             }
@@ -414,9 +450,18 @@ class WeAppRepository(
             val res = withTimeout(FEED_REQUEST_TIMEOUT_MS) {
                 api().getPosts(page = nextPage, limit = FEED_PAGE_SIZE)
             }
-            val existingIds = _posts.value.map { it.id }.toSet()
+            val incomingClientIds = res.posts.mapNotNull { it.clientPostId.takeIf(String::isNotBlank) }.toSet()
+            seenServerPostClientIds.addAll(incomingClientIds)
+            val basePosts = if (incomingClientIds.isEmpty()) {
+                _posts.value
+            } else {
+                _posts.value.filterNot { post ->
+                    StarterContentCatalog.isStarterId(post.id) && post.clientPostId in incomingClientIds
+                }
+            }
+            val existingIds = basePosts.map { it.id }.toSet()
             val newPosts = res.posts.filter { it.id !in existingIds }
-            _posts.value = _posts.value + newPosts
+            _posts.value = basePosts + newPosts
             localCache?.saveServerPosts(res.posts, replaceSynced = false)
             if (res.posts.isNotEmpty()) {
                 currentFeedPage = nextPage
@@ -455,13 +500,33 @@ class WeAppRepository(
             _videoErrorMessage.value = null
         }
         return try {
+            if (isRefresh) {
+                forYouExcludedReelIds.clear()
+                useLegacyVideosFeed = false
+            }
             val res = withTimeout(FEED_REQUEST_TIMEOUT_MS) {
                 coroutineScope {
                     launch { ensureFeedPrefsLoaded() }
-                    api().getVideos(page = 1, limit = FEED_PAGE_SIZE, markSeen = markSeen)
+                    val forYou = if (!useLegacyVideosFeed) {
+                        try {
+                            api().getReelsForYou(limit = FEED_PAGE_SIZE, excludeIds = null)
+                        } catch (e: HttpException) {
+                            if (e.code() == 404 || e.code() == 405) {
+                                useLegacyVideosFeed = true
+                                null
+                            } else {
+                                throw e
+                            }
+                        }
+                    } else {
+                        null
+                    }
+                    forYou ?: api().getVideos(page = 1, limit = FEED_PAGE_SIZE, markSeen = markSeen)
                 }
             }
-            _videos.value = mergeUnsyncedReels(res.videos)
+            seenServerReelClientIds.addAll(res.videos.mapNotNull { it.clientReelId.takeIf(String::isNotBlank) })
+            forYouExcludedReelIds.addAll(res.videos.mapNotNull { it.id.takeIf(String::isNotBlank) })
+            _videos.value = mergeStarterReels(mergeUnsyncedReels(res.videos))
             localCache?.saveServerReels(res.videos, replaceSynced = true)
             currentVideoPage = 1
             _hasMoreVideos.value = res.hasMore
@@ -478,6 +543,7 @@ class WeAppRepository(
         } catch (e: TimeoutCancellationException) {
             val msg = "Request timed out. Please try again."
             if (!videosLoadedOnce) {
+                _videos.value = mergeStarterReels(_videos.value)
                 _videoErrorMessage.value = msg
                 _videoLoadStatus.value = TabLoadStatus.ERROR
             }
@@ -487,6 +553,7 @@ class WeAppRepository(
         } catch (e: Exception) {
             val msg = ApiClient.parseErrorMessage(e, "Failed to load reels.")
             if (!videosLoadedOnce) {
+                _videos.value = mergeStarterReels(_videos.value)
                 _videoErrorMessage.value = msg
                 _videoLoadStatus.value = TabLoadStatus.ERROR
             }
@@ -502,10 +569,35 @@ class WeAppRepository(
         return try {
             val nextPage = currentVideoPage + 1
             val res = withTimeout(FEED_REQUEST_TIMEOUT_MS) {
-                api().getVideos(page = nextPage, limit = FEED_PAGE_SIZE)
+                val forYou = if (!useLegacyVideosFeed) {
+                    try {
+                        val excludeCsv = forYouExcludedReelIds.takeIf { it.isNotEmpty() }?.joinToString(",")
+                        api().getReelsForYou(limit = FEED_PAGE_SIZE, excludeIds = excludeCsv)
+                    } catch (e: HttpException) {
+                        if (e.code() == 404 || e.code() == 405) {
+                            useLegacyVideosFeed = true
+                            null
+                        } else {
+                            throw e
+                        }
+                    }
+                } else {
+                    null
+                }
+                forYou ?: api().getVideos(page = nextPage, limit = FEED_PAGE_SIZE)
             }
-            val existingIds = _videos.value.map { it.id }.toSet()
-            val merged = _videos.value + res.videos.filter { it.id !in existingIds }
+            val incomingClientIds = res.videos.mapNotNull { it.clientReelId.takeIf(String::isNotBlank) }.toSet()
+            seenServerReelClientIds.addAll(incomingClientIds)
+            forYouExcludedReelIds.addAll(res.videos.mapNotNull { it.id.takeIf(String::isNotBlank) })
+            val baseVideos = if (incomingClientIds.isEmpty()) {
+                _videos.value
+            } else {
+                _videos.value.filterNot { reel ->
+                    StarterContentCatalog.isStarterId(reel.id) && reel.clientReelId in incomingClientIds
+                }
+            }
+            val existingIds = baseVideos.map { it.id }.toSet()
+            val merged = baseVideos + res.videos.filter { it.id !in existingIds }
             _videos.value = merged
             localCache?.saveServerReels(res.videos, replaceSynced = false)
             if (res.videos.isNotEmpty()) {
@@ -1004,6 +1096,9 @@ class WeAppRepository(
                             t.copy(peerIsOnline = isOnline, peerLastSeenAt = lastSeenAt ?: t.peerLastSeenAt)
                         } else t
                     }
+                    _publicUsers.value = _publicUsers.value.map { u ->
+                        if (u.userId == presenceUserId) u.copy(isOnline = isOnline) else u
+                    }
                 }
             }
             "chat:thread_updated" -> {
@@ -1170,6 +1265,11 @@ class WeAppRepository(
     }
 
     fun observePostComments(postId: String): Flow<List<Comment>> = flow {
+        if (StarterContentCatalog.isStarterId(postId)) {
+            _postComments.value = starterPostComments[postId].orEmpty()
+            _postComments.collect { emit(it) }
+            return@flow
+        }
         coroutineScope {
             val fetcher = launch {
                 merge(adaptiveDetailTicker(), detailRefreshSignal, PushSyncBus.events.filter { true }).collect {
@@ -1208,6 +1308,11 @@ class WeAppRepository(
     fun observeVideos(): Flow<List<VideoReel>> = _videos.asStateFlow()
 
     fun observeVideoComments(videoId: String): Flow<List<Comment>> = flow {
+        if (StarterContentCatalog.isStarterId(videoId)) {
+            _videoComments.value = starterVideoComments[videoId].orEmpty()
+            _videoComments.collect { emit(it) }
+            return@flow
+        }
         coroutineScope {
             val fetcher = launch {
                 merge(adaptiveDetailTicker(), detailRefreshSignal, PushSyncBus.events.filter { true }).collect {
@@ -1392,14 +1497,24 @@ class WeAppRepository(
         privacyBirthday: String,
         searchableByEmail: Boolean,
         searchableByPhone: Boolean,
-        searchableByUsername: Boolean
+        searchableByUsername: Boolean,
+        privacyReels: String = "Everyone",
+        privacyStatus: String = "Everyone",
+        privacyLastSeen: String = "Everyone",
+        privacyLeaderboard: String = "Everyone",
+        privacyProfileInfo: String = "Everyone"
     ): Result<Unit> = runApiMutation {
         val res = api().updatePrivacy(
             UpdatePrivacyRequest(
                 privacyPosts = privacyPosts,
+                privacyReels = privacyReels,
+                privacyStatus = privacyStatus,
                 privacyFollow = privacyFollow,
                 privacyMessage = privacyMessage,
                 privacyFriends = privacyFriends,
+                privacyLastSeen = privacyLastSeen,
+                privacyLeaderboard = privacyLeaderboard,
+                privacyProfileInfo = privacyProfileInfo,
                 privacyTag = privacyTag,
                 privacyContact = privacyContact,
                 privacyBirthday = privacyBirthday,
@@ -1410,6 +1525,41 @@ class WeAppRepository(
         )
         res.user?.let { _privateUser.value = it }
     }
+
+    suspend fun recordReelInteraction(
+        reelId: String,
+        action: String = "",
+        watchSeconds: Int = 0,
+        finished: Boolean = false,
+        rewatch: Boolean = false,
+        notInterested: Boolean = false
+    ) {
+        if (reelId.isBlank() || StarterContentCatalog.isStarterId(reelId)) return
+        runCatching {
+            api().recordReelInteraction(
+                reelId = reelId,
+                body = ReelInteractionRequest(
+                    action = action,
+                    watchSeconds = watchSeconds,
+                    finished = finished,
+                    rewatch = rewatch,
+                    notInterested = notInterested
+                )
+            )
+        }
+    }
+
+    suspend fun fetchLeaderboard(scope: String = "friends", period: String = "week", game: String = "ALL"): Result<LeaderboardResponse> =
+        runCatching { api().getLeaderboard(scope = scope, period = period, game = game) }
+
+    suspend fun findMatchmakingOpponents(gameName: String = "ALL", waitSeconds: Int = 0): Result<MatchmakingResponse> =
+        runCatching { api().findMatchmakingOpponents(gameName = gameName, waitSeconds = waitSeconds) }
+
+    suspend fun findTeamCandidates(gameName: String = "ALL"): Result<FindTeamResponse> =
+        runCatching { api().findTeamCandidates(gameName = gameName) }
+
+    suspend fun fetchLiveMatches(): Result<List<GameChallenge>> =
+        runCatching { api().getLiveMatches().matches }
 
     suspend fun updateNotificationSettings(
         notifLikes: Boolean,
@@ -1476,9 +1626,10 @@ class WeAppRepository(
                 confirmPassword = confirmPassword
             )
         )
-        if (res.token.isNotBlank()) {
-            ApiClient.setAuthToken(res.token)
-            onAuthTokenRotated(res.token)
+        val nextToken = res.resolvedAccessToken()
+        if (nextToken.isNotBlank()) {
+            ApiClient.setTokens(nextToken, res.refreshToken.ifBlank { null })
+            onAuthTokenRotated(nextToken)
         }
         FirebaseAuthSyncService.updateCurrentFirebasePasswordIfInitialized(newPassword)
         runCatching {
@@ -1527,9 +1678,10 @@ class WeAppRepository(
 
     suspend fun revokeOtherSessions(): Result<Unit> = runApiMutation {
         val res = api().revokeOtherSessions(ApiClient.currentDeviceKey())
-        if (res.token.isNotBlank()) {
-            ApiClient.setAuthToken(res.token)
-            onAuthTokenRotated(res.token)
+        val nextToken = res.resolvedAccessToken()
+        if (nextToken.isNotBlank()) {
+            ApiClient.setTokens(nextToken, res.refreshToken.ifBlank { null })
+            onAuthTokenRotated(nextToken)
         }
         _sessions.value = api().getSessions().sessions
     }
@@ -1628,6 +1780,10 @@ class WeAppRepository(
         _hiddenPostIds.value = prevHidden + postId
         _posts.value = prevPosts.filterNot { it.id == postId }
         _savedPosts.value = prevSaved.filterNot { it.id == postId }
+        if (StarterContentCatalog.isStarterId(postId)) {
+            hiddenStarterIds.add(postId)
+            return Result.success(Unit)
+        }
         return try {
             api().hidePostById(postId)
             _isServerReachable.value = true
@@ -1651,6 +1807,12 @@ class WeAppRepository(
         val safeType = if (targetType in listOf("post", "user", "comment", "reel", "message")) targetType else "post"
         val safeReason = if (reason in ReportReasons.all) reason else "Spam"
         val cleanDetails = details.trim().take(500)
+        if ((safeType == "post" || safeType == "reel") && StarterContentCatalog.isStarterId(targetId)) {
+            return@runApiMutation
+        }
+        if (safeType == "comment" && StarterContentCatalog.isStarterCommentId(targetId)) {
+            return@runApiMutation
+        }
         when (safeType) {
             "post" -> api().reportPost(targetId, ReportItemRequest(safeReason, cleanDetails))
             "reel" -> api().reportReel(targetId, ReportItemRequest(safeReason, cleanDetails))
@@ -1685,7 +1847,7 @@ class WeAppRepository(
 
     suspend fun claimWatchVideoReward(videoId: String, watchSeconds: Int): Result<Long> {
         val cleanId = videoId.trim()
-        if (cleanId.isEmpty() || watchSeconds < 10 || cleanId in claimedWatchVideoIds) {
+        if (cleanId.isEmpty() || StarterContentCatalog.isStarterId(cleanId) || watchSeconds < 10 || cleanId in claimedWatchVideoIds) {
             return Result.success(0L)
         }
         return try {
@@ -1956,7 +2118,7 @@ class WeAppRepository(
         val cleanCat = category.trim().ifBlank { "Social" }.take(40)
         val cleanMediaUrl = mediaUrl.trim()
         val safeMediaType = if (cleanMediaUrl.isNotEmpty() && mediaType in listOf("image", "video")) mediaType else "none"
-        val safePrivacy = if (privacy in listOf("Public", "Friends Only", "Only Me")) privacy else "Public"
+        val safePrivacy = if (privacy in listOf("Public", "Friends Only", "Friends of Friends", "Only Me")) privacy else "Public"
         if (cleanContent.isEmpty() && cleanMediaUrl.isEmpty()) {
             return Result.failure(IllegalArgumentException("Post content or media cannot be empty"))
         }
@@ -2061,6 +2223,9 @@ class WeAppRepository(
         _savedPosts.value = prevSaved.map { post ->
             if (post.id == postId) post.copy(likesCount = (post.likesCount + delta).coerceAtLeast(0L)) else post
         }
+        if (StarterContentCatalog.isStarterId(postId)) {
+            return Result.success(Unit)
+        }
         return try {
             val res = if (currentlyLiked) api().unlikePost(postId) else api().likePost(postId)
             _likedPostIds.value = if (res.liked) _likedPostIds.value + postId else _likedPostIds.value - postId
@@ -2084,6 +2249,15 @@ class WeAppRepository(
         _savedPostIds.value = if (nextSaved) prevSavedIds + postId else prevSavedIds - postId
         if (!nextSaved) {
             _savedPosts.value = prevSavedPosts.filterNot { it.id == postId }
+        }
+        if (StarterContentCatalog.isStarterId(postId)) {
+            if (nextSaved) {
+                val target = prevPosts.firstOrNull { it.id == postId }
+                if (target != null && prevSavedPosts.none { it.id == postId }) {
+                    _savedPosts.value = listOf(target) + prevSavedPosts
+                }
+            }
+            return Result.success(Unit)
         }
         return try {
             val res = api().toggleSavePost(postId, ToggleSaveRequest(saved = nextSaved))
@@ -2171,6 +2345,29 @@ class WeAppRepository(
     ): Result<Unit> {
         val cleanText = text.trim().take(1000)
         if (cleanText.isEmpty()) return Result.failure(IllegalArgumentException("Comment cannot be empty"))
+        if (StarterContentCatalog.isStarterId(postId)) {
+            val starterCommentId = "${StarterContentCatalog.COMMENT_PREFIX}${UUID.randomUUID()}"
+            val me = _privateUser.value
+            val localComment = Comment(
+                id = starterCommentId,
+                parentType = "post",
+                parentId = postId,
+                authorId = userId,
+                authorName = me?.displayName?.ifBlank { me.username }.orEmpty().ifBlank { "Me" },
+                text = cleanText,
+                replyToCommentId = replyToCommentId.trim().take(64),
+                replyToAuthorName = replyToAuthorName.trim().take(60),
+                clientCommentId = starterCommentId,
+                localSyncState = LocalSyncState.SYNCED,
+                createdAt = System.currentTimeMillis()
+            )
+            val updatedList = starterPostComments[postId].orEmpty() + localComment
+            starterPostComments[postId] = updatedList
+            _postComments.value = updatedList
+            _posts.value = _posts.value.map { if (it.id == postId) it.copy(commentsCount = it.commentsCount + 1L) else it }
+            _savedPosts.value = _savedPosts.value.map { if (it.id == postId) it.copy(commentsCount = it.commentsCount + 1L) else it }
+            return Result.success(Unit)
+        }
         val clientCommentId = UUID.randomUUID().toString()
         val me = _privateUser.value
         val optimistic = Comment(
@@ -2222,6 +2419,9 @@ class WeAppRepository(
         val prevLiked = _likedCommentIds.value
         val nextLiked = !currentlyLiked
         _likedCommentIds.value = if (nextLiked) prevLiked + commentId else prevLiked - commentId
+        if (StarterContentCatalog.isStarterCommentId(commentId)) {
+            return Result.success(Unit)
+        }
         return try {
             val res = if (currentlyLiked) api().unlikeComment(commentId) else api().likeComment(commentId)
             _likedCommentIds.value = if (res.liked) _likedCommentIds.value + commentId else _likedCommentIds.value - commentId
@@ -2247,6 +2447,12 @@ class WeAppRepository(
         }
         _videoComments.value = prevVideoComments.map {
             if (it.id == commentId) it.copy(text = cleanText, isEdited = true, editedAt = now) else it
+        }
+        if (StarterContentCatalog.isStarterCommentId(commentId)) {
+            val updated = _postComments.value.firstOrNull { it.id == commentId }
+                ?: _videoComments.value.firstOrNull { it.id == commentId }
+            if (updated != null) syncStarterCommentList(commentId, updated)
+            return Result.success(Unit)
         }
         return try {
             val updated = api().editComment(commentId, EditCommentRequest(cleanText)).comment
@@ -2281,6 +2487,12 @@ class WeAppRepository(
         }
         _postComments.value = applyOptimistic(prevPostComments)
         _videoComments.value = applyOptimistic(prevVideoComments)
+        if (StarterContentCatalog.isStarterCommentId(commentId)) {
+            val updated = _postComments.value.firstOrNull { it.id == commentId }
+                ?: _videoComments.value.firstOrNull { it.id == commentId }
+            if (updated != null) syncStarterCommentList(commentId, updated)
+            return Result.success(Unit)
+        }
 
         return try {
             val res = api().reactToComment(commentId, ReactEmojiRequest(emoji))
@@ -2325,6 +2537,23 @@ class WeAppRepository(
                 }
             }
         }
+        if (StarterContentCatalog.isStarterCommentId(commentId)) {
+            syncStarterCommentList(commentId, null)
+            if (targetComment != null) {
+                if (targetComment.parentType == "post") {
+                    _savedPosts.value = _savedPosts.value.map {
+                        if (it.id == targetComment.parentId) it.copy(commentsCount = (it.commentsCount - 1L).coerceAtLeast(0L))
+                        else it
+                    }
+                } else {
+                    _savedReels.value = _savedReels.value.map {
+                        if (it.id == targetComment.parentId) it.copy(commentsCount = (it.commentsCount - 1L).coerceAtLeast(0L))
+                        else it
+                    }
+                }
+            }
+            return Result.success(Unit)
+        }
 
         return try {
             val res = api().softDeleteComment(commentId)
@@ -2355,8 +2584,13 @@ class WeAppRepository(
     }
 
     suspend fun sharePost(postId: String): Result<Unit> = runApiMutation {
-        api().sharePost(postId)
+        if (!StarterContentCatalog.isStarterId(postId)) {
+            api().sharePost(postId)
+        }
         _posts.value = _posts.value.map { post ->
+            if (post.id == postId) post.copy(sharesCount = post.sharesCount + 1L) else post
+        }
+        _savedPosts.value = _savedPosts.value.map { post ->
             if (post.id == postId) post.copy(sharesCount = post.sharesCount + 1L) else post
         }
     }
@@ -2409,7 +2643,7 @@ class WeAppRepository(
         sourceAuthorName: String = ""
     ): Result<Unit> {
         val cleanCaption = caption.trim().take(5000)
-        val cleanTitle = title.trim().ifBlank { cleanCaption.take(60).ifBlank { "WeApp Reel" } }.take(120)
+        val cleanTitle = title.trim().ifBlank { cleanCaption.take(60).ifBlank { "Reel • ${durationLabel.ifBlank { "New" }}" } }.take(120)
         if (cleanTitle.isEmpty()) return Result.failure(IllegalArgumentException("Reel caption or title required"))
         val cleanVideoUrl = videoUrl?.trim().orEmpty()
         val ctx = appContext
@@ -2544,6 +2778,9 @@ class WeAppRepository(
         _savedReels.value = prevSaved.map { item ->
             if (item.id == videoId) item.copy(likesCount = (item.likesCount + delta).coerceAtLeast(0L)) else item
         }
+        if (StarterContentCatalog.isStarterId(videoId)) {
+            return Result.success(Unit)
+        }
         return try {
             if (currentlyLiked) api().unlikeVideo(videoId) else api().likeVideo(videoId)
             _isServerReachable.value = true
@@ -2566,6 +2803,33 @@ class WeAppRepository(
     ): Result<Unit> {
         val cleanText = text.trim().take(1000)
         if (cleanText.isEmpty()) return Result.failure(IllegalArgumentException("Comment cannot be empty"))
+        if (StarterContentCatalog.isStarterId(videoId)) {
+            val starterCommentId = "${StarterContentCatalog.COMMENT_PREFIX}${UUID.randomUUID()}"
+            val me = _privateUser.value
+            val localComment = Comment(
+                id = starterCommentId,
+                parentType = "video",
+                parentId = videoId,
+                authorId = userId,
+                authorName = me?.displayName?.ifBlank { me.username }.orEmpty().ifBlank { "Me" },
+                text = cleanText,
+                replyToCommentId = replyToCommentId.trim().take(64),
+                replyToAuthorName = replyToAuthorName.trim().take(60),
+                clientCommentId = starterCommentId,
+                localSyncState = LocalSyncState.SYNCED,
+                createdAt = System.currentTimeMillis()
+            )
+            val updatedList = starterVideoComments[videoId].orEmpty() + localComment
+            starterVideoComments[videoId] = updatedList
+            _videoComments.value = updatedList
+            _videos.value = _videos.value.map { item ->
+                if (item.id == videoId) item.copy(commentsCount = item.commentsCount + 1L) else item
+            }
+            _savedReels.value = _savedReels.value.map { item ->
+                if (item.id == videoId) item.copy(commentsCount = item.commentsCount + 1L) else item
+            }
+            return Result.success(Unit)
+        }
         val clientCommentId = UUID.randomUUID().toString()
         val me = _privateUser.value
         val optimistic = Comment(
@@ -2617,7 +2881,9 @@ class WeAppRepository(
     }
 
     suspend fun shareVideo(videoId: String): Result<Unit> = runApiMutation {
-        api().shareVideo(videoId)
+        if (!StarterContentCatalog.isStarterId(videoId)) {
+            api().shareVideo(videoId)
+        }
         _videos.value = _videos.value.map { item ->
             if (item.id == videoId) item.copy(sharesCount = item.sharesCount + 1L) else item
         }
@@ -2633,6 +2899,15 @@ class WeAppRepository(
         _savedReelIds.value = if (nextSaved) prevSavedIds + reelId else prevSavedIds - reelId
         if (!nextSaved) {
             _savedReels.value = prevSavedReels.filterNot { it.id == reelId }
+        }
+        if (StarterContentCatalog.isStarterId(reelId)) {
+            if (nextSaved) {
+                val target = _videos.value.firstOrNull { it.id == reelId }
+                if (target != null && prevSavedReels.none { it.id == reelId }) {
+                    _savedReels.value = listOf(target) + prevSavedReels
+                }
+            }
+            return Result.success(Unit)
         }
         return try {
             val res = api().toggleSaveReel(reelId, ToggleSaveRequest(saved = nextSaved))
@@ -2710,6 +2985,10 @@ class WeAppRepository(
         val prevSavedReels = _savedReels.value
         _videos.value = prevVideos.filterNot { it.id == reelId }
         _savedReels.value = prevSavedReels.filterNot { it.id == reelId }
+        if (StarterContentCatalog.isStarterId(reelId)) {
+            hiddenStarterIds.add(reelId)
+            return Result.success(Unit)
+        }
         return try {
             api().hideReel(reelId)
             _isServerReachable.value = true
@@ -2729,13 +3008,27 @@ class WeAppRepository(
         gameName: String,
         mode: String,
         note: String,
-        stakeCoins: Long
+        stakeCoins: Long,
+        opponentId: String? = null
     ): Result<Unit> = runApiMutation {
         val safeGame = if (gameName in SupportedGames.all) gameName else "Free Fire"
         val safeMode = if (mode in listOf("Challenge", "Find Team")) mode else "Challenge"
         val safeStake = stakeCoins.coerceIn(0L, 50000L)
-        api().createChallenge(CreateChallengeRequest(safeGame, safeMode, note.trim().take(200), safeStake))
+        api().createChallenge(
+            CreateChallengeRequest(
+                gameName = safeGame,
+                mode = safeMode,
+                note = note.trim().take(200),
+                stakeCoins = safeStake,
+                opponentId = opponentId?.takeIf { it.isNotBlank() }
+            )
+        )
         _challenges.value = api().getChallenges().challenges
+    }
+
+    suspend fun sendTeamInvite(targetUserId: String, gameName: String): Result<Unit> = runApiMutation {
+        val safeGame = if (gameName in SupportedGames.all) gameName else "Free Fire"
+        api().sendTeamInvite(TeamInviteRequest(targetUserId = targetUserId, gameName = safeGame))
     }
 
     suspend fun acceptGameChallenge(challengeId: String): Result<Unit> = runApiMutation {
@@ -3113,6 +3406,9 @@ class WeAppRepository(
                     friendshipStatus = res.friendshipStatus,
                     pendingRequestId = res.pendingRequestId,
                     canSeeFriendsOnlyPosts = res.canSeeFriendsOnlyPosts,
+                    canSeeFriendsList = res.canSeeFriendsList,
+                    canMessage = res.canMessage,
+                    canFollow = res.canFollow,
                     hiddenFriendsOnlyCount = res.hiddenFriendsOnlyCount,
                     posts = res.posts,
                     photos = res.photos

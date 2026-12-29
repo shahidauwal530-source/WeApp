@@ -1,8 +1,14 @@
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
-const { User, RevokedToken } = require('../models');
+const { User, RevokedToken, RefreshToken } = require('../models');
 const { verifyFirebaseIdTokenStrict } = require('../config/firebase');
 const { getClientIp, getDeviceKey, logSecurityEvent } = require('../utils/securityAudit');
+
+const ACCESS_PAIR_TTL = '7d';
+const ACCESS_PAIR_SECONDS = 7 * 24 * 3600;
+const REFRESH_TOKEN_TTL = '90d';
+const REFRESH_TOKEN_SECONDS = 90 * 24 * 3600;
+const REFRESH_TOKEN_MS = REFRESH_TOKEN_SECONDS * 1000;
 
 let resolvedSecret = (process.env.JWT_SECRET || '').trim();
 if (!resolvedSecret) {
@@ -10,13 +16,50 @@ if (!resolvedSecret) {
   resolvedSecret = crypto.randomBytes(48).toString('hex');
 }
 
-function signAuthToken(userId, tokenVersion = 0) {
+function hashToken(rawToken) {
+  return crypto.createHash('sha256').update(String(rawToken || '')).digest('hex');
+}
+
+function signAuthToken(userId, tokenVersion = 0, expiresIn = '30d') {
   const jti = crypto.randomUUID();
   return jwt.sign(
     { sub: userId, jti, tv: Number(tokenVersion || 0), purpose: 'access' },
     resolvedSecret,
-    { algorithm: 'HS256', expiresIn: '30d' }
+    { algorithm: 'HS256', expiresIn }
   );
+}
+
+function signRefreshToken(userId, tokenVersion = 0, jti = crypto.randomUUID()) {
+  return {
+    jti,
+    token: jwt.sign(
+      { sub: userId, jti, tv: Number(tokenVersion || 0), purpose: 'refresh' },
+      resolvedSecret,
+      { algorithm: 'HS256', expiresIn: REFRESH_TOKEN_TTL }
+    ),
+    expiresAt: new Date(Date.now() + REFRESH_TOKEN_MS)
+  };
+}
+
+async function issueTokenPair(userId, tokenVersion = 0, deviceKey = '') {
+  const accessToken = signAuthToken(userId, tokenVersion, ACCESS_PAIR_TTL);
+  const refresh = signRefreshToken(userId, tokenVersion);
+  await RefreshToken.create({
+    tokenHash: hashToken(refresh.token),
+    jti: refresh.jti,
+    userId,
+    tokenVersion: Number(tokenVersion || 0),
+    deviceKey: String(deviceKey || '').slice(0, 80),
+    expiresAt: refresh.expiresAt
+  });
+  return {
+    token: accessToken,
+    accessToken,
+    refreshToken: refresh.token,
+    refreshJti: refresh.jti,
+    expiresIn: ACCESS_PAIR_SECONDS,
+    refreshExpiresIn: REFRESH_TOKEN_SECONDS
+  };
 }
 
 function signChallengeToken(payload, expiresIn = '5m') {
@@ -43,6 +86,14 @@ function verifyAuthTokenFull(token) {
   return decoded;
 }
 
+function verifyRefreshTokenFull(token) {
+  const decoded = jwt.verify(token, resolvedSecret, { algorithms: ['HS256'] });
+  if (decoded.purpose !== 'refresh' || !decoded.sub || !decoded.jti) {
+    throw new Error('Invalid refresh token purpose.');
+  }
+  return decoded;
+}
+
 async function revokeJwtToken(decoded) {
   if (!decoded || !decoded.jti || !decoded.sub) return;
   const expiresAt = decoded.exp ? new Date(decoded.exp * 1000) : new Date(Date.now() + 30 * 24 * 3600 * 1000);
@@ -50,6 +101,23 @@ async function revokeJwtToken(decoded) {
     { jti: decoded.jti },
     { $setOnInsert: { jti: decoded.jti, userId: decoded.sub, expiresAt } },
     { upsert: true }
+  );
+}
+
+async function revokeRefreshToken(rawToken) {
+  const clean = typeof rawToken === 'string' ? rawToken.trim() : '';
+  if (!clean) return;
+  await RefreshToken.updateOne(
+    { tokenHash: hashToken(clean), revokedAt: null },
+    { $set: { revokedAt: new Date() } }
+  );
+}
+
+async function revokeAllUserRefreshTokens(userId) {
+  if (!userId) return;
+  await RefreshToken.updateMany(
+    { userId, revokedAt: null },
+    { $set: { revokedAt: new Date() } }
   );
 }
 
@@ -210,13 +278,20 @@ async function requireEmailVerified(req, res, next) {
 }
 
 module.exports = {
+  hashToken,
   signAuthToken,
+  signRefreshToken,
+  issueTokenPair,
   signChallengeToken,
   verifyChallengeToken,
   verifyAuthTokenFull,
+  verifyRefreshTokenFull,
   revokeJwtToken,
+  revokeRefreshToken,
+  revokeAllUserRefreshTokens,
   authenticateTokenString,
   verifyFirebaseToken,
   requireAuth,
-  requireEmailVerified
+  requireEmailVerified,
+  REFRESH_TOKEN_SECONDS
 };

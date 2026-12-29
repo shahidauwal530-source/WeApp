@@ -12,6 +12,7 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
 
     <!-- Camera, Microphone & Audio -->
     <uses-permission android:name="android.permission.CAMERA" />
@@ -75,6 +76,14 @@
                 <action android:name="com.google.firebase.MESSAGING_EVENT" />
             </intent-filter>
         </service>
+
+        <receiver
+            android:name=".notifications.ChatNotificationActionReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".notifications.CallNotificationActionReceiver"
+            android:exported="false" />
     </application>
 
 </manifest>

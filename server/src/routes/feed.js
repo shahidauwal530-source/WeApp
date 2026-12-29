@@ -12,6 +12,8 @@ const {
   ContentReport,
   AminciSignal,
   VideoReel,
+  UserInteraction,
+  ChatThread,
   serializeEntity
 } = require('../models');
 const { requireAuth, requireEmailVerified } = require('../middleware/auth');
@@ -23,13 +25,72 @@ const {
   rejectSuspiciousPayload
 } = require('../middleware/sanitize');
 const { getBlockedAndMutedUserIdsFor, areUsersBlocked } = require('../utils/blocks');
-const { detectBadLanguage, normalizePostPrivacy } = require('../utils/moderation');
+const { detectBadLanguage } = require('../utils/moderation');
+const {
+  normalizePostPrivacy,
+  getFriendIdsFor,
+  getFriendsOfFriendsIdsFor,
+  canView,
+  canViewPostByPrivacy,
+  canViewerAccessPost
+} = require('../utils/privacy');
 const { destroyCloudinaryMedia } = require('../config/cloudinary');
 const { notifyUser, notifyFollowersOfNewContent } = require('../services/notificationService');
-const { emitBroadcast } = require('../realtime/socketServer');
+const { emitBroadcast, emitToUser } = require('../realtime/socketServer');
 const { buildThumbnailUrl } = require('../utils/mediaUrls');
 
 const router = express.Router();
+
+const FEED_FORMULA = Object.freeze({
+  friendCloseness: 30,
+  followingCloseness: 12,
+  recentChatCloseness: 18,
+  recentInteractionUnit: 6,
+  recentInteractionCap: 24,
+  sameCityBoost: 6,
+  coldStartCityBoost: 14,
+  freshnessMax: 25,
+  freshnessHalfLifeHours: 24,
+  shareWeight: 3,
+  commentWeight: 2,
+  likeWeight: 1,
+  engagementMultiplier: 4,
+  alreadySeenPenalty: 18,
+  sameAuthorRepeatPenalty: 10,
+  negativeSignalPenalty: 40
+});
+
+function toDayKey(date = new Date()) {
+  return date.toISOString().slice(0, 10);
+}
+
+function encodeCursor(offset) {
+  return Buffer.from(JSON.stringify({ offset: Math.max(0, Number(offset) || 0) }), 'utf8').toString('base64url');
+}
+
+function decodeCursor(raw) {
+  if (!raw) return 0;
+  try {
+    const parsed = JSON.parse(Buffer.from(String(raw), 'base64url').toString('utf8'));
+    const offset = Number(parsed?.offset);
+    return Number.isFinite(offset) && offset >= 0 ? Math.floor(offset) : 0;
+  } catch (_) {
+    const numeric = Number(raw);
+    return Number.isFinite(numeric) && numeric >= 0 ? Math.floor(numeric) : 0;
+  }
+}
+
+async function recordFeedInteraction({ userId, targetUserId = '', contentId = '', action, contentType = 'post' }) {
+  if (!userId || !action) return;
+  await UserInteraction.create({
+    userId,
+    targetUserId: targetUserId || '',
+    contentType,
+    contentId: contentId || '',
+    action,
+    dayKey: toDayKey()
+  }).catch(() => {});
+}
 
 function serializePost(doc) {
   return serializeEntity(doc, (base, raw) => {
@@ -46,93 +107,119 @@ function serializePost(doc) {
   });
 }
 
-function canUserViewPost(post, viewerId, friendIds) {
-  if (!post) return false;
-  if (post.authorId === viewerId) return true;
-  if (post.moderationStatus && post.moderationStatus !== 'active') return false;
-  if (post.visibility && post.visibility !== 'public') return false;
-
-  const privacy = normalizePostPrivacy(post.privacy || post.postPrivacy || 'Public');
-  if (privacy === 'Only Me') return false;
-  if (privacy === 'Friends Only') return friendIds.has(post.authorId);
-  return true;
+function canUserViewPost(post, viewerId, friendIds, friendsOfFriendsIds = new Set()) {
+  return canViewPostByPrivacy(post, viewerId, friendIds, friendsOfFriendsIds);
 }
 
-function buildWeightedFeed(visiblePosts, friendIds, followingIds, negativeAuthorIds = new Set(), negativeCategories = new Set()) {
-  const friendsBucket = [];
-  const followedBucket = [];
-  const otherBucket = [];
-  const downrankedBucket = [];
+function scorePostForViewer(post, ctx = {}) {
+  const {
+    friendIds = new Set(),
+    followingIds = new Set(),
+    recentChatUserIds = new Set(),
+    interactionCountsByAuthor = new Map(),
+    seenPostIds = new Set(),
+    negativeAuthorIds = new Set(),
+    negativeCategories = new Set(),
+    viewerCity = '',
+    isColdStart = false,
+    nowMs = Date.now()
+  } = ctx;
 
-  for (const post of visiblePosts) {
-    const isNegativeSignal =
-      negativeAuthorIds.has(post.authorId) ||
-      (post.category && negativeCategories.has(String(post.category).toLowerCase()));
-    if (isNegativeSignal) {
-      downrankedBucket.push(post);
-    } else if (friendIds.has(post.authorId)) {
-      friendsBucket.push(post);
-    } else if (followingIds.has(post.authorId)) {
-      followedBucket.push(post);
-    } else {
-      otherBucket.push(post);
-    }
+  const authorId = post.authorId || '';
+  const postId = String(post._id || post.id || '');
+  const createdMs = post.createdAt ? new Date(post.createdAt).getTime() : nowMs;
+  const ageHours = Math.max(0, (nowMs - createdMs) / (1000 * 60 * 60));
+
+  let closeness = 0;
+  if (friendIds.has(authorId)) closeness += FEED_FORMULA.friendCloseness;
+  if (followingIds.has(authorId)) closeness += FEED_FORMULA.followingCloseness;
+  if (recentChatUserIds.has(authorId)) closeness += FEED_FORMULA.recentChatCloseness;
+  const authorInteractions = Number(interactionCountsByAuthor.get(authorId) || 0);
+  closeness += Math.min(FEED_FORMULA.recentInteractionCap, authorInteractions * FEED_FORMULA.recentInteractionUnit);
+
+  const postCity = String(post.authorCity || '').trim().toLowerCase();
+  const normalizedViewerCity = String(viewerCity || '').trim().toLowerCase();
+  const sameCity = Boolean(postCity && normalizedViewerCity && postCity === normalizedViewerCity);
+  if (sameCity) {
+    closeness += isColdStart ? FEED_FORMULA.coldStartCityBoost : FEED_FORMULA.sameCityBoost;
   }
 
-  const trendingBucket = [...visiblePosts]
-    .filter((p) => !negativeAuthorIds.has(p.authorId))
-    .sort((a, b) => {
-      const scoreA = (a.likesCount || 0) + (a.commentsCount || 0) * 2 + (a.sharesCount || 0) * 3;
-      const scoreB = (b.likesCount || 0) + (b.commentsCount || 0) * 2 + (b.sharesCount || 0) * 3;
-      return scoreB - scoreA;
-    });
+  const freshness = FEED_FORMULA.freshnessMax * Math.exp(-ageHours / FEED_FORMULA.freshnessHalfLifeHours);
+  const rawEngagement =
+    Number(post.sharesCount || 0) * FEED_FORMULA.shareWeight +
+    Number(post.commentsCount || 0) * FEED_FORMULA.commentWeight +
+    Number(post.likesCount || 0) * FEED_FORMULA.likeWeight;
+  const engagement = Math.log1p(Math.max(0, rawEngagement)) * FEED_FORMULA.engagementMultiplier;
 
-  // 70% Friends, 20% Followed/Interested, 10% Trending weighted cadence (7-2-1 cycle)
-  const ordered = [];
-  const seen = new Set();
+  const alreadySeen = seenPostIds.has(postId) ? FEED_FORMULA.alreadySeenPenalty : 0;
+  const isNegative =
+    negativeAuthorIds.has(authorId) ||
+    (post.category && negativeCategories.has(String(post.category).toLowerCase()));
+  const negativePenalty = isNegative ? FEED_FORMULA.negativeSignalPenalty : 0;
 
-  const takeNext = (list, idxObj) => {
-    while (idxObj.i < list.length) {
-      const candidate = list[idxObj.i++];
-      const id = String(candidate._id || candidate.id || '');
-      if (id && !seen.has(id)) {
-        seen.add(id);
-        ordered.push(candidate);
-        return true;
-      }
+  const baseScore = closeness + freshness + engagement - alreadySeen - negativePenalty;
+  return {
+    score: Number(baseScore.toFixed(3)),
+    breakdown: {
+      closeness: Number(closeness.toFixed(3)),
+      freshness: Number(freshness.toFixed(3)),
+      engagement: Number(engagement.toFixed(3)),
+      alreadySeenPenalty: alreadySeen,
+      negativePenalty
     }
-    return false;
   };
+}
 
-  const fIdx = { i: 0 };
-  const flIdx = { i: 0 };
-  const tIdx = { i: 0 };
-  const oIdx = { i: 0 };
-  const dIdx = { i: 0 };
+function rankFeedPosts(visiblePosts, ctx = {}) {
+  const scored = visiblePosts.map((post) => {
+    const result = scorePostForViewer(post, ctx);
+    return {
+      post,
+      baseScore: result.score,
+      breakdown: result.breakdown
+    };
+  });
 
-  while (seen.size < visiblePosts.length) {
-    let addedInCycle = false;
-    for (let c = 0; c < 7; c++) {
-      if (takeNext(friendsBucket, fIdx)) addedInCycle = true;
-    }
-    for (let c = 0; c < 2; c++) {
-      if (takeNext(followedBucket, flIdx)) addedInCycle = true;
-    }
-    if (takeNext(trendingBucket, tIdx)) addedInCycle = true;
+  // Sort initially by base score, then greedily apply same-author repeat penalty
+  const remaining = [...scored].sort((a, b) => b.baseScore - a.baseScore);
+  const ordered = [];
+  const authorCounts = new Map();
 
-    if (!addedInCycle) {
-      if (
-        !takeNext(otherBucket, oIdx) &&
-        !takeNext(friendsBucket, fIdx) &&
-        !takeNext(followedBucket, flIdx) &&
-        !takeNext(downrankedBucket, dIdx)
-      ) {
-        break;
+  while (remaining.length > 0) {
+    let bestIdx = 0;
+    let bestEffective = -Infinity;
+    for (let i = 0; i < remaining.length; i += 1) {
+      const item = remaining[i];
+      const prior = authorCounts.get(item.post.authorId) || 0;
+      const effective = item.baseScore - prior * FEED_FORMULA.sameAuthorRepeatPenalty;
+      if (effective > bestEffective) {
+        bestEffective = effective;
+        bestIdx = i;
       }
     }
+    const [picked] = remaining.splice(bestIdx, 1);
+    const repeatCount = authorCounts.get(picked.post.authorId) || 0;
+    authorCounts.set(picked.post.authorId, repeatCount + 1);
+    ordered.push({
+      post: picked.post,
+      score: Number(bestEffective.toFixed(3)),
+      breakdown: {
+        ...picked.breakdown,
+        sameAuthorRepeatPenalty: repeatCount * FEED_FORMULA.sameAuthorRepeatPenalty
+      }
+    });
   }
 
   return ordered;
+}
+
+function buildWeightedFeed(visiblePosts, friendIds, followingIds, negativeAuthorIds = new Set(), negativeCategories = new Set()) {
+  return rankFeedPosts(visiblePosts, {
+    friendIds,
+    followingIds,
+    negativeAuthorIds,
+    negativeCategories
+  }).map((item) => item.post);
 }
 
 router.get('/stories', requireAuth, async (req, res, next) => {
@@ -169,59 +256,212 @@ router.post('/stories', requireAuth, requireEmailVerified, postRateLimiter, asyn
   }
 });
 
-router.get('/posts', requireAuth, async (req, res, next) => {
-  try {
-    const page = cleanInt(req.query.page, 1, 500, 1);
-    const limit = cleanInt(req.query.limit, 1, 50, 10);
-    const skip = (page - 1) * limit;
+async function loadRankedFeedForUser(req, { offset = 0, limit = 10, includeScores = false } = {}) {
+  const recentCutoff = new Date(Date.now() - 48 * 60 * 60 * 1000);
+  const chatCutoff = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000);
 
-    const [blockedOrMuted, hiddenDocs, friendships, follows, negativeSignals] = await Promise.all([
+  const [blockedOrMuted, hiddenDocs, friendships, follows, negativeSignals, interactions, recentChats] =
+    await Promise.all([
       getBlockedAndMutedUserIdsFor(req.userId),
       HiddenPost.find({ userId: req.userId }).select('targetId').lean(),
       Friendship.find({ userIds: req.userId }).select('userIds').lean(),
       UserFollow.find({ userId: req.userId }).select('targetUserId').lean(),
-      AminciSignal.find({ userId: req.userId, targetType: 'post', signal: 'negative' }).lean()
+      AminciSignal.find({ userId: req.userId, targetType: 'post', signal: 'negative' }).lean(),
+      UserInteraction && typeof UserInteraction.find === 'function'
+        ? UserInteraction.find({ userId: req.userId, createdAt: { $gte: recentCutoff } })
+            .select('targetUserId contentId contentType action')
+            .limit(400)
+            .lean()
+            .catch(() => [])
+        : Promise.resolve([]),
+      ChatThread && typeof ChatThread.find === 'function'
+        ? ChatThread.find({ participantIds: req.userId, lastMessageAt: { $gte: chatCutoff } })
+            .select('participantIds')
+            .limit(100)
+            .lean()
+            .catch(() => [])
+        : Promise.resolve([])
     ]);
 
-    const friendIds = new Set();
-    for (const fs of friendships) {
-      for (const id of fs.userIds || []) {
-        if (id && id !== req.userId) friendIds.add(id);
-      }
+  const friendIds = new Set();
+  for (const fs of friendships) {
+    for (const id of fs.userIds || []) {
+      if (id && id !== req.userId) friendIds.add(id);
     }
-    const followingIds = new Set(follows.map((f) => f.targetUserId).filter(Boolean));
-    const negativeAuthorIds = new Set(negativeSignals.map((s) => s.authorId).filter(Boolean));
-    const negativeCategories = new Set(
-      negativeSignals.map((s) => String(s.category || '').toLowerCase()).filter(Boolean)
-    );
-    const excludedAuthors = Array.from(blockedOrMuted);
-    const hiddenIds = hiddenDocs.map((h) => h.targetId).filter(Boolean);
+  }
+  const friendsOfFriendsIds = await getFriendsOfFriendsIdsFor(req.userId, friendIds);
+  const followingIds = new Set(follows.map((f) => f.targetUserId).filter(Boolean));
+  const negativeAuthorIds = new Set(negativeSignals.map((s) => s.authorId).filter(Boolean));
+  const negativeCategories = new Set(
+    negativeSignals.map((s) => String(s.category || '').toLowerCase()).filter(Boolean)
+  );
+  const recentChatUserIds = new Set();
+  for (const thread of recentChats || []) {
+    for (const pid of thread.participantIds || []) {
+      if (pid && pid !== req.userId) recentChatUserIds.add(pid);
+    }
+  }
+  const seenPostIds = new Set();
+  const interactionCountsByAuthor = new Map();
+  for (const ev of interactions || []) {
+    if (ev.contentType === 'post' && ev.action === 'view' && ev.contentId) {
+      seenPostIds.add(ev.contentId);
+    }
+    if (ev.action === 'hide' && ev.targetUserId) {
+      negativeAuthorIds.add(ev.targetUserId);
+    }
+    if (['like', 'comment', 'share', 'profile_tap'].includes(ev.action) && ev.targetUserId) {
+      interactionCountsByAuthor.set(ev.targetUserId, (interactionCountsByAuthor.get(ev.targetUserId) || 0) + 1);
+    }
+  }
 
-    const filter = {
-      visibility: 'public',
-      isDeleted: { $ne: true },
-      hiddenBy: { $ne: req.userId },
-      moderationStatus: { $in: ['active', undefined, null] },
-      ...(excludedAuthors.length > 0 ? { authorId: { $nin: excludedAuthors } } : {}),
-      ...(hiddenIds.length > 0 ? { _id: { $nin: hiddenIds } } : {})
-    };
+  const excludedAuthors = Array.from(blockedOrMuted);
+  const hiddenIds = hiddenDocs.map((h) => h.targetId).filter(Boolean);
 
-    const candidateDocs = await Post.find(filter)
-      .sort({ createdAt: -1 })
-      .limit(200)
-      .lean();
+  const filter = {
+    visibility: 'public',
+    isDeleted: { $ne: true },
+    hiddenBy: { $ne: req.userId },
+    moderationStatus: { $in: ['active', undefined, null] },
+    ...(excludedAuthors.length > 0 ? { authorId: { $nin: excludedAuthors } } : {}),
+    ...(hiddenIds.length > 0 ? { _id: { $nin: hiddenIds } } : {})
+  };
 
-    const visibleDocs = candidateDocs.filter((p) => canUserViewPost(p, req.userId, friendIds));
-    const rankedDocs = buildWeightedFeed(visibleDocs, friendIds, followingIds, negativeAuthorIds, negativeCategories);
-    const pageSlice = rankedDocs.slice(skip, skip + limit);
-    const hasMore = rankedDocs.length > skip + limit;
+  const candidateDocs = await Post.find(filter)
+    .sort({ createdAt: -1 })
+    .limit(250)
+    .lean();
 
-    if (page === 1 && String(req.query.markSeen) === 'true') {
+  const authorIds = Array.from(new Set(candidateDocs.map((p) => p.authorId).filter(Boolean)));
+  const authorDocs =
+    authorIds.length > 0
+      ? await User.find({ userId: { $in: authorIds } }).select('userId privacyPosts').lean()
+      : [];
+  const authorMap = new Map(authorDocs.map((u) => [u.userId, u]));
+
+  const visibleDocs = [];
+  for (const p of candidateDocs) {
+    if (p.authorId === req.userId) {
+      visibleDocs.push(p);
+      continue;
+    }
+    const owner = authorMap.get(p.authorId);
+    if (!owner) {
+      // Fall back to post-level privacy check only if owner record isn't returned (e.g., partial mock)
+      if (canUserViewPost(p, req.userId, friendIds, friendsOfFriendsIds)) visibleDocs.push(p);
+      continue;
+    }
+    const allowed = await canView(req.userId, p.authorId, 'posts', {
+      owner,
+      friendIds,
+      fofIds: friendsOfFriendsIds,
+      skipBlockCheck: true,
+      itemPrivacy: p.privacy || p.postPrivacy || 'Public'
+    });
+    if (allowed) visibleDocs.push(p);
+  }
+
+  const isColdStart = friendIds.size === 0 && followingIds.size === 0 && interactionCountsByAuthor.size === 0;
+  const rankedItems = rankFeedPosts(visibleDocs, {
+    friendIds,
+    followingIds,
+    recentChatUserIds,
+    interactionCountsByAuthor,
+    seenPostIds,
+    negativeAuthorIds,
+    negativeCategories,
+    viewerCity: req.user?.city || '',
+    isColdStart
+  });
+
+  const pageSlice = rankedItems.slice(offset, offset + limit);
+  const nextOffset = offset + pageSlice.length;
+  const hasMore = rankedItems.length > nextOffset;
+
+  const posts = pageSlice.map((item) => {
+    const serialized = serializePost(item.post);
+    if (includeScores) {
+      serialized.rankingScore = item.score;
+      serialized.rankingBreakdown = item.breakdown;
+    }
+    return serialized;
+  });
+
+  return {
+    posts,
+    hasMore,
+    nextCursor: hasMore ? encodeCursor(nextOffset) : null,
+    isColdStart
+  };
+}
+
+router.get('/', requireAuth, async (req, res, next) => {
+  try {
+    const limit = cleanInt(req.query.limit, 1, 50, 10);
+    const offset = req.query.cursor ? decodeCursor(req.query.cursor) : (cleanInt(req.query.page, 1, 500, 1) - 1) * limit;
+    const includeScores = String(req.query.includeScores) === 'true';
+
+    const result = await loadRankedFeedForUser(req, { offset, limit, includeScores });
+    if (offset === 0 && String(req.query.markSeen) === 'true') {
+      await User.updateOne({ userId: req.userId }, { $set: { lastSeenHomeAt: new Date() } }).catch(() => {});
+    }
+
+    return res.json({
+      posts: result.posts,
+      nextCursor: result.nextCursor,
+      hasMore: result.hasMore,
+      isColdStart: result.isColdStart,
+      ...(includeScores ? { formula: FEED_FORMULA } : {})
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/interactions', requireAuth, async (req, res, next) => {
+  try {
+    const action = cleanString(req.body?.action, 24, '').toLowerCase();
+    const allowedActions = ['view', 'like', 'comment', 'share', 'profile_tap', 'hide'];
+    if (!allowedActions.includes(action)) {
+      return res.status(400).json({ error: 'Invalid interaction action.' });
+    }
+    const contentType = ['post', 'reel', 'status', 'profile', 'game'].includes(req.body?.contentType)
+      ? req.body.contentType
+      : 'post';
+    const contentId = cleanString(req.body?.contentId, 80, '');
+    const targetUserId = cleanString(req.body?.targetUserId, 80, '');
+    if (!contentId && !targetUserId) {
+      return res.status(400).json({ error: 'contentId or targetUserId is required.' });
+    }
+    await recordFeedInteraction({ userId: req.userId, targetUserId, contentId, contentType, action });
+    return res.status(201).json({ ok: true });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get('/posts', requireAuth, async (req, res, next) => {
+  try {
+    const page = cleanInt(req.query.page, 1, 500, 1);
+    const limit = cleanInt(req.query.limit, 1, 50, 10);
+    const offset = req.query.cursor ? decodeCursor(req.query.cursor) : (page - 1) * limit;
+    const includeScores = String(req.query.includeScores) === 'true';
+
+    const result = await loadRankedFeedForUser(req, { offset, limit, includeScores });
+
+    if (page === 1 && offset === 0 && String(req.query.markSeen) === 'true') {
       const now = new Date();
       await User.updateOne({ userId: req.userId }, { $set: { lastSeenHomeAt: now } }).catch(() => {});
     }
 
-    return res.json({ posts: pageSlice.map(serializePost), page, limit, hasMore });
+    return res.json({
+      posts: result.posts,
+      page,
+      limit,
+      hasMore: result.hasMore,
+      nextCursor: result.nextCursor,
+      ...(includeScores ? { formula: FEED_FORMULA } : {})
+    });
   } catch (err) {
     return next(err);
   }
@@ -249,12 +489,15 @@ router.get('/new-counts', requireAuth, async (req, res, next) => {
       Friendship.find({ userIds: req.userId }).select('userIds').lean()
     ]);
 
-    const friendIds = [];
+    const friendIdSet = new Set();
     for (const fs of friendships) {
       for (const id of fs.userIds || []) {
-        if (id && id !== req.userId) friendIds.push(id);
+        if (id && id !== req.userId) friendIdSet.add(id);
       }
     }
+    const friendIds = Array.from(friendIdSet);
+    const fofIds = Array.from(await getFriendsOfFriendsIdsFor(req.userId, friendIdSet));
+    const fofAudienceIds = Array.from(new Set([...friendIds, ...fofIds]));
     const excludedAuthors = Array.from(new Set([...blockedOrMuted, req.userId]));
 
     const postFilter = {
@@ -268,6 +511,9 @@ router.get('/new-counts', requireAuth, async (req, res, next) => {
         { postPrivacy: 'Public' },
         ...(friendIds.length > 0
           ? [{ authorId: { $in: friendIds }, privacy: { $in: ['Friends Only', 'Friends'] } }]
+          : []),
+        ...(fofAudienceIds.length > 0
+          ? [{ authorId: { $in: fofAudienceIds }, privacy: 'Friends of Friends' }]
           : [])
       ],
       ...(homeSince ? { createdAt: { $gt: homeSince } } : {})
@@ -415,7 +661,7 @@ router.post('/posts', requireAuth, requireEmailVerified, postRateLimiter, async 
 
     await User.updateOne({ userId: req.userId }, { $inc: { postsCount: 1, rankPoints: 2 } });
 
-    if (privacy !== 'Only Me') {
+    if (privacy === 'Public') {
       emitBroadcast('feed:new_post', {
         postId: String(created._id),
         authorId: req.userId,
@@ -429,6 +675,28 @@ router.post('/posts', requireAuth, requireEmailVerified, postRateLimiter, async 
         targetId: String(created._id),
         previewText: content || 'Shared a new photo or video'
       }).catch(() => {});
+    } else if (privacy === 'Friends Only' || privacy === 'Friends of Friends') {
+      const friendIds = await getFriendIdsFor(req.userId);
+      const audienceIds = privacy === 'Friends of Friends'
+        ? new Set([...friendIds, ...(await getFriendsOfFriendsIdsFor(req.userId, friendIds))])
+        : friendIds;
+      const audienceList = Array.from(audienceIds);
+      if (audienceList.length > 0) {
+        emitToUser(audienceList, 'feed:new_post', {
+          postId: String(created._id),
+          authorId: req.userId,
+          createdAt: Date.now()
+        });
+        notifyFollowersOfNewContent({
+          authorId: req.userId,
+          authorName: req.user.displayName,
+          avatarUrl: req.user.photoUrl || req.user.photoURL || '',
+          kind: 'post',
+          targetId: String(created._id),
+          previewText: content || 'Shared a new photo or video',
+          allowedReceiverIds: audienceIds
+        }).catch(() => {});
+      }
     }
 
     return res.status(201).json({ post: serializePost(created.toObject()) });
@@ -497,8 +765,10 @@ router.delete('/posts/:postId', requireAuth, async (req, res, next) => {
 router.post('/posts/:postId/save', requireAuth, async (req, res, next) => {
   try {
     const postId = cleanString(req.params.postId, 64);
-    const exists = await Post.exists({ _id: postId, isDeleted: { $ne: true } });
-    if (!exists) return res.status(404).json({ error: 'Post not found.' });
+    const post = await Post.findById(postId).lean();
+    if (!post || post.isDeleted) return res.status(404).json({ error: 'Post not found.' });
+    const access = await canViewerAccessPost(post, req.userId);
+    if (!access.allowed) return res.status(403).json({ error: access.reason || 'Post unavailable.' });
     await Promise.all([
       Post.updateOne({ _id: postId }, { $addToSet: { savedBy: req.userId } }),
       SavedPost.findOneAndUpdate(
@@ -530,7 +800,11 @@ router.get('/saved', requireAuth, async (req, res, next) => {
   try {
     const savedDocs = await SavedPost.find({ userId: req.userId }).sort({ createdAt: -1 }).limit(100).lean();
     const ids = savedDocs.map((s) => s.postId).filter(Boolean);
-    const blockedOrMuted = await getBlockedAndMutedUserIdsFor(req.userId);
+    const [blockedOrMuted, friendIds] = await Promise.all([
+      getBlockedAndMutedUserIdsFor(req.userId),
+      getFriendIdsFor(req.userId)
+    ]);
+    const fofIds = await getFriendsOfFriendsIdsFor(req.userId, friendIds);
     const docs = await Post.find({
       $or: [
         ...(ids.length > 0 ? [{ _id: { $in: ids } }] : []),
@@ -543,7 +817,7 @@ router.get('/saved', requireAuth, async (req, res, next) => {
     const orderedIds = Array.from(new Set([...ids, ...docs.map((d) => String(d._id))]));
     const posts = orderedIds
       .map((id) => byId.get(id))
-      .filter((d) => d && !blockedOrMuted.has(d.authorId))
+      .filter((d) => d && !blockedOrMuted.has(d.authorId) && canViewPostByPrivacy(d, req.userId, friendIds, fofIds))
       .map(serializePost);
     return res.json({ posts });
   } catch (err) {
@@ -555,9 +829,10 @@ router.post('/posts/:postId/like', requireAuth, async (req, res, next) => {
   try {
     const postId = cleanString(req.params.postId, 64);
     const post = await Post.findById(postId).lean();
-    if (!post) return res.status(404).json({ error: 'Post not found.' });
-    if (await areUsersBlocked(req.userId, post.authorId)) {
-      return res.status(403).json({ error: 'Cannot interact with blocked user content.' });
+    if (!post || post.isDeleted) return res.status(404).json({ error: 'Post not found.' });
+    const access = await canViewerAccessPost(post, req.userId);
+    if (!access.allowed) {
+      return res.status(403).json({ error: access.reason || 'Cannot interact with this post.' });
     }
 
     const inserted = await UserLike.updateOne(
@@ -568,6 +843,7 @@ router.post('/posts/:postId/like', requireAuth, async (req, res, next) => {
 
     if (inserted.upsertedCount > 0) {
       await Post.updateOne({ _id: postId }, { $inc: { likesCount: 1 } });
+      recordFeedInteraction({ userId: req.userId, targetUserId: post.authorId, contentId: postId, action: 'like' });
       await notifyUser({
         receiverId: post.authorId,
         actorId: req.userId,
@@ -601,6 +877,12 @@ router.delete('/posts/:postId/like', requireAuth, async (req, res, next) => {
 router.get('/posts/:postId/comments', requireAuth, async (req, res, next) => {
   try {
     const postId = cleanString(req.params.postId, 64);
+    const post = await Post.findById(postId).lean();
+    if (!post || post.isDeleted) return res.status(404).json({ error: 'Post not found.' });
+    const access = await canViewerAccessPost(post, req.userId);
+    if (!access.allowed) {
+      return res.status(403).json({ error: access.reason || 'Comments unavailable.' });
+    }
     const blockedOrMuted = await getBlockedAndMutedUserIdsFor(req.userId);
     const docs = await Comment.find({
       parentType: 'post',
@@ -628,8 +910,9 @@ router.post('/posts/:postId/comments', requireAuth, commentRateLimiter, async (r
 
     const post = await Post.findById(postId).lean();
     if (!post || post.isDeleted) return res.status(404).json({ error: 'Post not found.' });
-    if (await areUsersBlocked(req.userId, post.authorId)) {
-      return res.status(403).json({ error: 'Cannot comment on blocked user post.' });
+    const access = await canViewerAccessPost(post, req.userId);
+    if (!access.allowed) {
+      return res.status(403).json({ error: access.reason || 'Cannot comment on this post.' });
     }
 
     const clientCommentId = cleanString(req.body.clientCommentId, 120, '');
@@ -662,6 +945,7 @@ router.post('/posts/:postId/comments', requireAuth, commentRateLimiter, async (r
       throw dupErr;
     }
     await Post.updateOne({ _id: postId }, { $inc: { commentsCount: 1 } });
+    recordFeedInteraction({ userId: req.userId, targetUserId: post.authorId, contentId: postId, action: 'comment' });
 
     await notifyUser({
       receiverId: post.authorId,
@@ -684,7 +968,19 @@ router.post('/comments/:commentId/like', requireAuth, async (req, res, next) => 
   try {
     const commentId = cleanString(req.params.commentId, 64);
     const comment = await Comment.findById(commentId).lean();
-    if (!comment) return res.status(404).json({ error: 'Comment not found.' });
+    if (!comment || comment.isDeleted) return res.status(404).json({ error: 'Comment not found.' });
+    if (await areUsersBlocked(req.userId, comment.authorId)) {
+      return res.status(403).json({ error: 'Cannot interact with blocked user content.' });
+    }
+    if (comment.parentType === 'post') {
+      const parentPost = await Post.findById(comment.parentId).lean();
+      if (parentPost) {
+        const access = await canViewerAccessPost(parentPost, req.userId);
+        if (!access.allowed) {
+          return res.status(403).json({ error: access.reason || 'Post unavailable.' });
+        }
+      }
+    }
 
     const inserted = await UserLike.updateOne(
       { userId: req.userId, targetType: 'comment', targetId: commentId },
@@ -725,7 +1021,10 @@ router.delete('/comments/:commentId', requireAuth, async (req, res, next) => {
         const parentPost = await Post.findById(comment.parentId).select('authorId').lean();
         isParentOwner = Boolean(parentPost && parentPost.authorId === req.userId);
       } else if (comment.parentType === 'video' || comment.parentType === 'reel') {
-        const parentReel = await VideoReel.findById(comment.parentId).select('authorId').lean();
+        const reelFilter = /^[0-9a-fA-F]{24}$/.test(String(comment.parentId || ''))
+          ? { _id: comment.parentId }
+          : { clientReelId: String(comment.parentId || '') };
+        const parentReel = await VideoReel.findOne(reelFilter).select('authorId').lean();
         isParentOwner = Boolean(parentReel && parentReel.authorId === req.userId);
       }
       if (!isParentOwner) {
@@ -744,16 +1043,19 @@ router.delete('/comments/:commentId', requireAuth, async (req, res, next) => {
       const updatedPost = await Post.findOneAndUpdate(
         { _id: comment.parentId, commentsCount: { $gt: 0 } },
         { $inc: { commentsCount: -1 } },
-        { new: true }
+        { returnDocument: 'after' }
       )
         .select('commentsCount')
         .lean();
       updatedCount = updatedPost?.commentsCount || 0;
     } else if (comment.parentType === 'video' || comment.parentType === 'reel') {
+      const reelFilter = /^[0-9a-fA-F]{24}$/.test(String(comment.parentId || ''))
+        ? { _id: comment.parentId, commentsCount: { $gt: 0 } }
+        : { clientReelId: String(comment.parentId || ''), commentsCount: { $gt: 0 } };
       const updatedReel = await VideoReel.findOneAndUpdate(
-        { _id: comment.parentId, commentsCount: { $gt: 0 } },
+        reelFilter,
         { $inc: { commentsCount: -1 } },
-        { new: true }
+        { returnDocument: 'after' }
       )
         .select('commentsCount')
         .lean();
@@ -775,8 +1077,14 @@ router.delete('/comments/:commentId', requireAuth, async (req, res, next) => {
 router.post('/posts/:postId/share', requireAuth, async (req, res, next) => {
   try {
     const postId = cleanString(req.params.postId, 64);
-    const post = await Post.findByIdAndUpdate(postId, { $inc: { sharesCount: 1 } }, { new: true }).lean();
-    if (!post) return res.status(404).json({ error: 'Post not found.' });
+    const existingPost = await Post.findById(postId).lean();
+    if (!existingPost || existingPost.isDeleted) return res.status(404).json({ error: 'Post not found.' });
+    const access = await canViewerAccessPost(existingPost, req.userId);
+    if (!access.allowed) {
+      return res.status(403).json({ error: access.reason || 'Cannot share this post.' });
+    }
+    await Post.updateOne({ _id: postId }, { $inc: { sharesCount: 1 } });
+    recordFeedInteraction({ userId: req.userId, targetUserId: existingPost.authorId, contentId: postId, action: 'share' });
     return res.json({ ok: true });
   } catch (err) {
     return next(err);
@@ -809,6 +1117,9 @@ router.post('/posts/:postId/hide', requireAuth, async (req, res, next) => {
           )
         : Promise.resolve()
     ]);
+    if (post) {
+      recordFeedInteraction({ userId: req.userId, targetUserId: post.authorId, contentId: postId, action: 'hide' });
+    }
     return res.json({ ok: true });
   } catch (err) {
     return next(err);
@@ -838,5 +1149,9 @@ router.get('/me/preferences', requireAuth, async (req, res, next) => {
     return next(err);
   }
 });
+
+router.scorePostForViewer = scorePostForViewer;
+router.rankFeedPosts = rankFeedPosts;
+router.FEED_FORMULA = FEED_FORMULA;
 
 module.exports = router;

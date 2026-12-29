@@ -74,10 +74,16 @@ fun FriendProfileScreen(
         isLoading = true
         errorText = null
         onLoadProfile(targetUserId).fold(
-            onSuccess = { data -> profileData = data },
+            onSuccess = { data ->
+                profileData = data
+                if (data.canSeeFriendsList || data.friendshipStatus == "self" || data.user.userId == currentUserId) {
+                    onLoadFriends(targetUserId).onSuccess { list -> friendsList = list }
+                } else {
+                    friendsList = emptyList()
+                }
+            },
             onFailure = { err -> errorText = err.localizedMessage ?: "Unable to load profile" }
         )
-        onLoadFriends(targetUserId).onSuccess { list -> friendsList = list }
         isLoading = false
     }
 
@@ -233,36 +239,48 @@ fun FriendProfileScreen(
                         )
                     }
 
-                    // Friends count + 3 preview friend photos
+                    // Friends count + 3 preview friend photos (or private indicator)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.clickable { selectedTab = 2 }
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clickable { selectedTab = 2 }
                     ) {
-                        if (profile.previewFriends.isNotEmpty()) {
-                            Row(horizontalArrangement = Arrangement.spacedBy((-8).dp)) {
-                                profile.previewFriends.take(3).forEach { pf ->
-                                    Box(
-                                        modifier = Modifier
-                                            .size(28.dp)
-                                            .clip(CircleShape)
-                                            .border(1.5.dp, MaterialTheme.colorScheme.background, CircleShape)
-                                    ) {
-                                        WeAppAvatar(
-                                            name = pf.displayName.ifBlank { pf.username },
-                                            size = 28.dp,
-                                            photoUrl = pf.photoUrl
-                                        )
+                        if (profile.canSeeFriendsList || isSelf) {
+                            if (profile.previewFriends.isNotEmpty()) {
+                                Row(horizontalArrangement = Arrangement.spacedBy((-8).dp)) {
+                                    profile.previewFriends.take(3).forEach { pf ->
+                                        Box(
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .border(1.5.dp, MaterialTheme.colorScheme.background, CircleShape)
+                                        ) {
+                                            WeAppAvatar(
+                                                name = pf.displayName.ifBlank { pf.username },
+                                                size = 28.dp,
+                                                photoUrl = pf.photoUrl
+                                            )
+                                        }
                                     }
                                 }
                             }
+                            Text(
+                                text = formatFriendsCountLabel(profile.friendsCount),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = WePurple
+                            )
+                        } else {
+                            Icon(Icons.Filled.Lock, contentDescription = "Friends list is private", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = "Friends list is private",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
-                        Text(
-                            text = formatFriendsCountLabel(profile.friendsCount),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = WePurple
-                        )
                     }
 
                     // Action Buttons Row
@@ -283,22 +301,29 @@ fun FriendProfileScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            val primaryLabel = when (profile.friendshipStatus) {
-                                "friends" -> "Friends ✓"
-                                "pending_sent" -> "Requested ✓"
-                                "pending_received" -> "Confirm"
+                            val canSendRequest = profile.friendshipStatus == "pending_received" ||
+                                (profile.friendshipStatus == "none" && profile.canFollow)
+                            val primaryLabel = when {
+                                profile.friendshipStatus == "friends" -> "Friends ✓"
+                                profile.friendshipStatus == "pending_sent" -> "Requested ✓"
+                                profile.friendshipStatus == "pending_received" -> "Confirm"
+                                !profile.canFollow -> "Restricted"
                                 else -> "Add Friend"
                             }
                             WeAppButton(
                                 onClick = {
-                                    if (profile.friendshipStatus == "none" || profile.friendshipStatus == "pending_received") {
+                                    if (canSendRequest) {
                                         isActionBusy = true
                                         scope.launch {
                                             onAddFriend(user.userId).onSuccess { nextStatus ->
                                                 profileData = profile.copy(friendshipStatus = nextStatus)
                                                 if (nextStatus == "friends") {
-                                                    onLoadProfile(user.userId).onSuccess { profileData = it }
-                                                    onLoadFriends(user.userId).onSuccess { friendsList = it }
+                                                    onLoadProfile(user.userId).onSuccess { refreshed ->
+                                                        profileData = refreshed
+                                                        if (refreshed.canSeeFriendsList || refreshed.friendshipStatus == "self") {
+                                                            onLoadFriends(user.userId).onSuccess { friendsList = it }
+                                                        }
+                                                    }
                                                 }
                                             }
                                             isActionBusy = false
@@ -306,7 +331,7 @@ fun FriendProfileScreen(
                                     }
                                 },
                                 isLoading = isActionBusy,
-                                enabled = profile.friendshipStatus == "none" || profile.friendshipStatus == "pending_received",
+                                enabled = canSendRequest,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = WePurple,
                                     disabledContainerColor = WePurple.copy(alpha = 0.16f),
@@ -317,9 +342,10 @@ fun FriendProfileScreen(
                                     .testTag("friend_profile_add_btn")
                             ) {
                                 Icon(
-                                    imageVector = when (profile.friendshipStatus) {
-                                        "friends" -> Icons.Filled.Check
-                                        "pending_sent" -> Icons.Filled.HourglassTop
+                                    imageVector = when {
+                                        profile.friendshipStatus == "friends" -> Icons.Filled.Check
+                                        profile.friendshipStatus == "pending_sent" -> Icons.Filled.HourglassTop
+                                        !profile.canFollow -> Icons.Filled.Lock
                                         else -> Icons.Filled.PersonAdd
                                     },
                                     contentDescription = primaryLabel,
@@ -331,14 +357,27 @@ fun FriendProfileScreen(
 
                             WeAppOutlinedButton(
                                 onClick = { onMessageUser(user.userId, displayName) },
-                                border = BorderStroke(1.2.dp, WePurple),
+                                enabled = profile.canMessage,
+                                border = BorderStroke(
+                                    1.2.dp,
+                                    if (profile.canMessage) WePurple else MaterialTheme.colorScheme.outline
+                                ),
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("friend_profile_message_btn")
                             ) {
-                                Icon(Icons.Filled.ChatBubbleOutline, contentDescription = null, tint = WePurple, modifier = Modifier.size(18.dp))
+                                Icon(
+                                    imageVector = if (profile.canMessage) Icons.Filled.ChatBubbleOutline else Icons.Filled.Lock,
+                                    contentDescription = if (profile.canMessage) "Message" else "Messages restricted",
+                                    tint = if (profile.canMessage) WePurple else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
                                 Spacer(Modifier.width(6.dp))
-                                Text("Message", color = WePurple, maxLines = 1)
+                                Text(
+                                    text = if (profile.canMessage) "Message" else "Private",
+                                    color = if (profile.canMessage) WePurple else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
                             }
                         }
 
@@ -556,7 +595,17 @@ fun FriendProfileScreen(
                 }
 
                 else -> {
-                    if (friendsList.isEmpty()) {
+                    if (!profile.canSeeFriendsList && !isSelf) {
+                        item {
+                            Box(Modifier.padding(horizontal = 16.dp)) {
+                                WeAppEmptyState(
+                                    icon = Icons.Filled.Lock,
+                                    title = "Friends list is private",
+                                    subtitle = "Only authorized viewers can see $displayName's friends."
+                                )
+                            }
+                        }
+                    } else if (friendsList.isEmpty()) {
                         item {
                             Box(Modifier.padding(horizontal = 16.dp)) {
                                 WeAppEmptyState(

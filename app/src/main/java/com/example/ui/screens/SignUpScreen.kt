@@ -168,10 +168,11 @@ fun SignUpScreen(
                 } else {
                     val cleanEmail = signUpEmail.trim().lowercase()
                     val rawPassword = signUpPassword
-                    ApiClient.setAuthToken(response.token)
+                    val accessToken = response.resolvedAccessToken()
+                    ApiClient.setTokens(accessToken, response.refreshToken)
                     FirebaseAuthSyncService.syncSignUpWithFirebase(
                         context = context,
-                        backendToken = response.token,
+                        backendToken = accessToken,
                         email = cleanEmail,
                         password = rawPassword,
                         user = user,
@@ -179,7 +180,7 @@ fun SignUpScreen(
                     )
                     signUpPassword = ""
                     signUpConfirmPassword = ""
-                    onRegisterSuccess(response.token, user)
+                    onRegisterSuccess(accessToken, user)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -250,7 +251,7 @@ fun SignUpScreen(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Back to Sign In",
-                        tint = Color(0xFF0F172A)
+                        tint = WeSlate900
                     )
                 }
                 Spacer(Modifier.width(4.dp))
@@ -259,17 +260,17 @@ fun SignUpScreen(
                         text = "Create Account",
                         style = MaterialTheme.typography.headlineSmall.copy(fontSize = 24.sp),
                         fontWeight = FontWeight.ExtraBold,
-                        color = Color(0xFF0F172A)
+                        color = WeSlate900
                     )
                     Text(
                         text = "Join WeApp today",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Color(0xFF475569)
+                        color = WeSlate600
                     )
                 }
             }
 
-            HorizontalDivider(color = Color(0xFFE2E8F0))
+            HorizontalDivider(color = WeSlate200)
 
             Column(
                 modifier = Modifier
@@ -352,9 +353,9 @@ fun SignUpScreen(
                         shape = RoundedCornerShape(14.dp),
                         colors = CardDefaults.outlinedCardColors(
                             containerColor = Color.White,
-                            contentColor = Color(0xFF0F172A)
+                            contentColor = WeSlate900
                         ),
-                        border = BorderStroke(1.dp, Color(0xFFCBD5E1)),
+                        border = BorderStroke(1.dp, WeSlate300),
                         modifier = Modifier
                             .height(56.dp)
                             .testTag("signup_dial_code_picker")
@@ -370,12 +371,12 @@ fun SignUpScreen(
                                 "${signUpDialCountry.flag} ${signUpDialCountry.dialCode}",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFF0F172A)
+                                color = WeSlate900
                             )
                             Icon(
                                 Icons.Filled.ArrowDropDown,
                                 contentDescription = "Country dial code",
-                                tint = Color(0xFF475569)
+                                tint = WeSlate600
                             )
                         }
                     }
@@ -424,7 +425,7 @@ fun SignUpScreen(
                             Icon(
                                 imageVector = if (signUpPasswordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                                 contentDescription = if (signUpPasswordVisible) "Hide password" else "Show password",
-                                tint = Color(0xFF64748B)
+                                tint = WeSlate500
                             )
                         }
                     },
@@ -458,7 +459,7 @@ fun SignUpScreen(
                                         .clip(RoundedCornerShape(999.dp))
                                         .background(
                                             if (signUpStrength.score > step) strengthColor
-                                            else Color(0xFFE2E8F0)
+                                            else WeSlate200
                                         )
                                 )
                             }
@@ -489,7 +490,7 @@ fun SignUpScreen(
                             Icon(
                                 imageVector = if (signUpConfirmPasswordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                                 contentDescription = if (signUpConfirmPasswordVisible) "Hide password" else "Show password",
-                                tint = Color(0xFF64748B)
+                                tint = WeSlate500
                             )
                         }
                     },
@@ -538,7 +539,7 @@ fun SignUpScreen(
                         },
                         colors = CheckboxDefaults.colors(
                             checkedColor = WePurple,
-                            uncheckedColor = Color(0xFF64748B),
+                            uncheckedColor = WeSlate500,
                             checkmarkColor = Color.White
                         ),
                         modifier = Modifier.testTag("signup_terms_checkbox")
@@ -547,7 +548,7 @@ fun SignUpScreen(
                     Text(
                         text = "I agree to Terms & Privacy Policy",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Color(0xFF1E293B),
+                        color = WeSlate800,
                         fontWeight = FontWeight.Medium
                     )
                 }
@@ -557,9 +558,9 @@ fun SignUpScreen(
                     val showSignInHint = activeErr.contains("already exists", ignoreCase = true) ||
                         activeErr.contains("Sign In", ignoreCase = true)
                     Surface(
-                        color = Color(0xFFFEF2F2),
+                        color = WeErrorContainerLight,
                         shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, Color(0xFFFCA5A5)),
+                        border = BorderStroke(1.dp, WeErrorBorderLight),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("auth_error_box")
@@ -575,11 +576,11 @@ fun SignUpScreen(
                                 Icon(
                                     Icons.Filled.ErrorOutline,
                                     contentDescription = "Sign-up error",
-                                    tint = Color(0xFFDC2626)
+                                    tint = WeErrorRed
                                 )
                                 Text(
                                     text = activeErr,
-                                    color = Color(0xFF991B1B),
+                                    color = WeErrorTextDark,
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium
                                 )
@@ -622,14 +623,14 @@ fun SignUpScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    HorizontalDivider(modifier = Modifier.weight(1f), color = Color(0xFFE2E8F0))
+                    HorizontalDivider(modifier = Modifier.weight(1f), color = WeSlate200)
                     Text(
                         text = "OR",
                         style = MaterialTheme.typography.labelMedium,
-                        color = Color(0xFF64748B),
+                        color = WeSlate500,
                         fontWeight = FontWeight.Bold
                     )
-                    HorizontalDivider(modifier = Modifier.weight(1f), color = Color(0xFFE2E8F0))
+                    HorizontalDivider(modifier = Modifier.weight(1f), color = WeSlate200)
                 }
 
                 // Sign Up with Google Button
@@ -652,7 +653,7 @@ fun SignUpScreen(
                     Text(
                         text = "Already have an account?",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Color(0xFF475569)
+                        color = WeSlate600
                     )
                     WeAppTextButton(
                         onClick = onNavigateToSignIn,

@@ -9,6 +9,8 @@ const {
 } = require('../models');
 const { requireAuth } = require('../middleware/auth');
 const { cleanString, rejectSuspiciousPayload } = require('../middleware/sanitize');
+const { areUsersBlocked } = require('../utils/blocks');
+const { canViewerAccessPost } = require('../utils/privacy');
 const { emitBroadcast } = require('../realtime/socketServer');
 
 const router = express.Router();
@@ -61,7 +63,10 @@ router.delete('/:id', requireAuth, async (req, res, next) => {
         const parentPost = await Post.findById(comment.parentId).select('authorId').lean();
         isParentOwner = Boolean(parentPost && parentPost.authorId === req.userId);
       } else if (comment.parentType === 'video' || comment.parentType === 'reel') {
-        const parentReel = await VideoReel.findById(comment.parentId).select('authorId').lean();
+        const reelFilter = /^[0-9a-fA-F]{24}$/.test(String(comment.parentId || ''))
+          ? { _id: comment.parentId }
+          : { clientReelId: String(comment.parentId || '') };
+        const parentReel = await VideoReel.findOne(reelFilter).select('authorId').lean();
         isParentOwner = Boolean(parentReel && parentReel.authorId === req.userId);
       }
       if (!isParentOwner) {
@@ -79,16 +84,19 @@ router.delete('/:id', requireAuth, async (req, res, next) => {
       const updatedPost = await Post.findOneAndUpdate(
         { _id: comment.parentId, commentsCount: { $gt: 0 } },
         { $inc: { commentsCount: -1 } },
-        { new: true }
+        { returnDocument: 'after' }
       )
         .select('commentsCount')
         .lean();
       updatedCount = updatedPost?.commentsCount || 0;
     } else if (comment.parentType === 'video' || comment.parentType === 'reel') {
+      const reelFilter = /^[0-9a-fA-F]{24}$/.test(String(comment.parentId || ''))
+        ? { _id: comment.parentId, commentsCount: { $gt: 0 } }
+        : { clientReelId: String(comment.parentId || ''), commentsCount: { $gt: 0 } };
       const updatedReel = await VideoReel.findOneAndUpdate(
-        { _id: comment.parentId, commentsCount: { $gt: 0 } },
+        reelFilter,
         { $inc: { commentsCount: -1 } },
-        { new: true }
+        { returnDocument: 'after' }
       )
         .select('commentsCount')
         .lean();
@@ -120,6 +128,18 @@ router.post('/:id/react', requireAuth, async (req, res, next) => {
 
     const comment = await Comment.findById(commentId);
     if (!comment || comment.isDeleted) return res.status(404).json({ error: 'Comment not found.' });
+    if (await areUsersBlocked(req.userId, comment.authorId)) {
+      return res.status(403).json({ error: 'Cannot interact with blocked user content.' });
+    }
+    if (comment.parentType === 'post') {
+      const parentPost = await Post.findById(comment.parentId).lean();
+      if (parentPost) {
+        const access = await canViewerAccessPost(parentPost, req.userId);
+        if (!access.allowed) {
+          return res.status(403).json({ error: access.reason || 'Post unavailable.' });
+        }
+      }
+    }
 
     const current = Array.isArray(comment.reactions) ? comment.reactions : [];
     const existing = current.find((r) => r.userId === req.userId);

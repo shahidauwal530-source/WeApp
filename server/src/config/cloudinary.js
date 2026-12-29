@@ -61,8 +61,9 @@ async function destroyCloudinaryMedia(publicIdOrUrl, resourceType = 'image') {
       : String(publicIdOrUrl || '').trim();
     if (!publicId || publicId.includes('..')) return { deleted: false, skipped: true };
     configureCloudinary();
+    const safeResourceType = resourceType === 'video' ? 'video' : resourceType === 'raw' ? 'raw' : 'image';
     const result = await cloudinary.uploader.destroy(publicId, {
-      resource_type: resourceType === 'video' ? 'video' : 'image',
+      resource_type: safeResourceType,
       invalidate: true
     });
     return { deleted: result?.result === 'ok', result: result?.result || 'unknown' };

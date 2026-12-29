@@ -262,7 +262,7 @@ object PhoneVerificationService {
             if (res.token.isBlank() || user == null) {
                 PhoneVerifyOutcome.Failed("Could not complete phone verification.")
             } else {
-                ApiClient.setAuthToken(res.token)
+                ApiClient.setTokens(res.resolvedAccessToken(), res.refreshToken)
                 if (context != null) {
                     FirebaseAuthSyncService.ensureFirebaseUserLinkedWithBackend(
                         context = context,

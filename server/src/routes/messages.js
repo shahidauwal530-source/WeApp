@@ -3,6 +3,7 @@ const { User, ChatThread, ChatMessage, ContentReport, serializeEntity } = requir
 const { requireAuth } = require('../middleware/auth');
 const { cleanString, rejectSuspiciousPayload } = require('../middleware/sanitize');
 const { areUsersBlocked } = require('../utils/blocks');
+const { canMessageUser } = require('../utils/privacy');
 const { emitToChat, emitToUser, isUserOnline } = require('../realtime/socketServer');
 const { notifyUsers } = require('../services/notificationService');
 const {
@@ -192,7 +193,15 @@ router.post('/:id/forward', requireAuth, async (req, res, next) => {
       if (!thread) continue;
       if (!thread.isGroup) {
         const peerId = (thread.participantIds || []).find((p) => p !== req.userId);
-        if (peerId && (await areUsersBlocked(req.userId, peerId))) continue;
+        if (peerId) {
+          const peerUser = await User.findOne({
+            $or: [{ userId: peerId }, { firebaseUid: peerId }],
+            accountStatus: { $ne: 'deleted' }
+          }).lean();
+          if (!peerUser) continue;
+          const msgCheck = await canMessageUser(req.userId, peerUser);
+          if (!msgCheck.allowed) continue;
+        }
       }
       targetThreads.set(thread.chatId, thread);
     }
@@ -202,9 +211,11 @@ router.post('/:id/forward', requireAuth, async (req, res, next) => {
         $or: [{ userId: rawPeerId }, { firebaseUid: rawPeerId }],
         accountStatus: { $ne: 'deleted' }
       }).lean();
-      const peerId = peerUser?.userId || rawPeerId;
+      if (!peerUser) continue;
+      const peerId = peerUser.userId;
       if (!peerId || peerId === req.userId) continue;
-      if (await areUsersBlocked(req.userId, peerId)) continue;
+      const msgCheck = await canMessageUser(req.userId, peerUser);
+      if (!msgCheck.allowed) continue;
 
       const chatId = directChatKey(req.userId, peerId);
       if (targetThreads.has(chatId)) continue;
@@ -273,15 +284,32 @@ router.post('/:id/forward', requireAuth, async (req, res, next) => {
         return !getMemberState(thread, pid).isMuted;
       });
       if (unmutedRecipients.length > 0) {
+        const senderAvatar = req.user.photoUrl || req.user.photoURL || '';
+        const fwdType = sourceMsg.messageType || 'text';
         notifyUsers(
           unmutedRecipients,
           {
             actorId: req.userId,
             actorName: req.user.displayName,
+            avatarUrl: senderAvatar,
             notifType: 'chat_message',
             title: thread.isGroup ? `${req.user.displayName} in ${thread.groupName || 'Group'}` : req.user.displayName,
             body: `Forwarded: ${String(sourceMsg.text || '').slice(0, 90)}`,
-            targetId: thread.chatId
+            targetId: thread.chatId,
+            chatMeta: {
+              chatId: thread.chatId,
+              messageId: String(created._id),
+              senderUid: req.userId,
+              senderName: req.user.displayName,
+              senderPhoto: senderAvatar,
+              messageText: String(sourceMsg.text || ''),
+              messageType: fwdType,
+              imageUrl: fwdType === 'image' ? String(sourceMsg.mediaUrl || '') : '',
+              voiceDuration: fwdType === 'audio' ? Number(sourceMsg.audioDurationSec || 0) : 0,
+              sentAt: now.getTime(),
+              isGroup: Boolean(thread.isGroup),
+              groupName: thread.groupName || ''
+            }
           },
           req.userId
         ).catch(() => {});

@@ -11,10 +11,14 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -27,7 +31,10 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.view.WindowCompat
+import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.FirebaseAuth
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -45,12 +52,17 @@ import com.example.data.remote.WeAppSocketManager
 import com.example.localization.stringsFor
 import android.Manifest
 import android.os.Build
+import com.example.calls.CallPhase
+import com.example.calls.WeAppCallManager
+import com.example.notifications.CallNotificationActionReceiver
 import com.example.notifications.FcmTokenRegistrar
 import com.example.notifications.InAppNotificationBus
 import com.example.notifications.InAppPushBanner
 import com.example.notifications.PushDeepLink
 import com.example.notifications.WeAppFirebaseMessagingService
 import com.example.permissions.WeAppPermissions
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import com.example.security.FirebaseAuthSyncService
 import com.example.security.GoogleAuthService
 import com.example.ui.FindFriendViewModel
@@ -115,6 +127,7 @@ class MainActivity : ComponentActivity() {
         runCatching { enableEdgeToEdge() }
         FcmTokenRegistrar.ensureChannels(applicationContext)
         InAppNotificationBus.emitDeepLink(WeAppFirebaseMessagingService.parseDeepLink(intent))
+        handleIncomingCallIntent(intent)
         setContent {
             WeAppRoot()
         }
@@ -124,6 +137,34 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         InAppNotificationBus.emitDeepLink(WeAppFirebaseMessagingService.parseDeepLink(intent))
+        handleIncomingCallIntent(intent)
+    }
+
+    private fun handleIncomingCallIntent(intent: Intent?) {
+        val callId = intent?.getStringExtra(CallNotificationActionReceiver.EXTRA_CALL_ID)?.trim().orEmpty()
+        if (callId.isBlank()) return
+        val chatId = intent?.getStringExtra(CallNotificationActionReceiver.EXTRA_CALL_CHAT_ID)?.trim().orEmpty()
+        val callerId = intent?.getStringExtra(CallNotificationActionReceiver.EXTRA_CALLER_ID)?.trim().orEmpty()
+        val callerName = intent?.getStringExtra(CallNotificationActionReceiver.EXTRA_CALLER_NAME).orEmpty().ifBlank { "WeApp User" }
+        val callerPhoto = intent?.getStringExtra(CallNotificationActionReceiver.EXTRA_CALLER_PHOTO).orEmpty()
+        val callType = intent?.getStringExtra(CallNotificationActionReceiver.EXTRA_CALL_TYPE).orEmpty().ifBlank { "voice" }
+        val action = intent?.getStringExtra(CallNotificationActionReceiver.EXTRA_CALL_ACTION).orEmpty()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        }
+        WeAppFirebaseMessagingService.cancelCallNotification(applicationContext, callId)
+        WeAppCallManager.onIncomingCallFromPush(
+            context = applicationContext,
+            callId = callId,
+            chatId = chatId,
+            callerId = callerId,
+            callerName = callerName,
+            callerPhotoUrl = callerPhoto,
+            callType = callType,
+            autoAccept = action.equals("accept", ignoreCase = true)
+        )
+        intent?.removeExtra(CallNotificationActionReceiver.EXTRA_CALL_ID)
     }
 }
 
@@ -160,8 +201,14 @@ fun WeAppRoot() {
         }
     }
 
-    LaunchedEffect(localPrefs.authToken) {
-        ApiClient.configure(BuildConfig.WEAPP_API_BASE_URL, localPrefs.authToken)
+    LaunchedEffect(localPrefs.authToken, localPrefs.refreshToken) {
+        if (localPrefs.authToken.isNotBlank() || localPrefs.refreshToken.isNotBlank()) {
+            ApiClient.configure(
+                BuildConfig.WEAPP_API_BASE_URL,
+                localPrefs.authToken,
+                localPrefs.refreshToken
+            )
+        }
         if (localPrefs.authToken.isNotBlank()) {
             FcmTokenRegistrar.registerIfFirebaseAvailable(context, prefsStore, scope)
         }
@@ -180,7 +227,9 @@ fun WeAppRoot() {
                 authToken = token,
                 userId = uid
             )
+            WeAppCallManager.startListening(context)
         } else if (token.isBlank() || uid.isBlank()) {
+            WeAppCallManager.stopListening()
             WeAppSocketManager.disconnect()
         }
     }
@@ -197,57 +246,25 @@ fun WeAppRoot() {
     var signUpPrefillDialCountry by remember { mutableStateOf(GlobalCountries.detectDeviceCountry()) }
     var autoSignInChecked by remember { mutableStateOf(false) }
 
-    LaunchedEffect(loadedPrefs, showSplash) {
-        val prefs = loadedPrefs ?: return@LaunchedEffect
-        ApiClient.configure(BuildConfig.WEAPP_API_BASE_URL, prefs.authToken)
-        if (showSplash || !prefs.onboardingCompleted || activeSession != null || autoSignInChecked) {
-            return@LaunchedEffect
-        }
-        autoSignInChecked = true
-        if (!prefs.rememberSession || prefs.authToken.isBlank()) {
-            return@LaunchedEffect
-        }
-        try {
-            val user = ApiClient.service().getMe().user
-            if (user != null) {
-                prefsStore.saveAccountSnapshot(user)
-                requireLockCheckOnLoad = false
-                sessionUnlocked = !user.passwordLockEnabled
-                activeSession = ActiveSession(userId = user.userId, initialUser = user)
-            } else {
-                OutboxSyncWorker.cancelAll(context)
-                runCatching { LocalCacheStore(context).clearAllOnSignOut() }
-                prefsStore.clearAuthSession()
-                ApiClient.setAuthToken(null)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: HttpException) {
-            if (e.code() == 401 || e.code() == 403 || e.code() == 404) {
-                OutboxSyncWorker.cancelAll(context)
-                runCatching { LocalCacheStore(context).clearAllOnSignOut() }
-                prefsStore.clearAuthSession()
-                ApiClient.setAuthToken(null)
-            } else if (prefs.authUserId.isNotBlank()) {
-                requireLockCheckOnLoad = true
-                sessionUnlocked = true
-                activeSession = ActiveSession(userId = prefs.authUserId, initialUser = null)
-            }
-        } catch (_: Exception) {
-            if (prefs.authUserId.isNotBlank()) {
-                requireLockCheckOnLoad = true
-                sessionUnlocked = true
-                activeSession = ActiveSession(userId = prefs.authUserId, initialUser = null)
-            }
-        }
-    }
+    var isLoggingOut by remember { mutableStateOf(false) }
 
     fun handleSignOut(errorMessage: String? = null, infoMessage: String? = null) {
-        val hadSession = activeSession != null
+        if (isLoggingOut) return
+        isLoggingOut = true
+        val hadSession = activeSession != null ||
+            !ApiClient.getAuthToken().isNullOrBlank() ||
+            !ApiClient.getRefreshToken().isNullOrBlank() ||
+            localPrefs.authToken.isNotBlank() ||
+            localPrefs.refreshToken.isNotBlank()
+        val knownRefreshToken = ApiClient.getRefreshToken()?.takeIf { it.isNotBlank() }
+            ?: localPrefs.refreshToken.trim()
         val knownFcmToken = localPrefs.fcmToken.trim()
         InAppNotificationBus.activeChatId = null
+        WeAppCallManager.stopListening()
         WeAppSocketManager.disconnect()
         OutboxSyncWorker.cancelAll(context)
+        runCatching { NotificationManagerCompat.from(context).cancelAll() }
+        // Clear in-memory route/session immediately so Back button cannot return to Home
         activeSession = null
         requireLockCheckOnLoad = false
         sessionUnlocked = true
@@ -260,24 +277,138 @@ fun WeAppRoot() {
         signUpPrefillDisplayName = ""
         signUpPrefillPhone = ""
         scope.launch {
-            withContext(Dispatchers.IO) {
-                if (hadSession) {
-                    runCatching {
-                        ApiClient.service().logout(
-                            LogoutRequest(
-                                deviceKey = ApiClient.currentDeviceKey(),
-                                allDevices = false,
-                                fcmToken = knownFcmToken
+            try {
+                withContext(Dispatchers.IO) {
+                    if (hadSession) {
+                        runCatching {
+                            ApiClient.service().logout(
+                                LogoutRequest(
+                                    deviceKey = ApiClient.currentDeviceKey(),
+                                    allDevices = false,
+                                    fcmToken = knownFcmToken,
+                                    refreshToken = knownRefreshToken
+                                )
                             )
-                        )
+                        }
+                        FcmTokenRegistrar.unregisterCurrentToken(context, prefsStore, knownFcmToken)
                     }
-                    FcmTokenRegistrar.unregisterCurrentToken(context, prefsStore, knownFcmToken)
+                    runCatching { LocalCacheStore(context).clearAllOnSignOut() }
                 }
-                runCatching { LocalCacheStore(context).clearAllOnSignOut() }
+                ApiClient.clearTokens()
+                prefsStore.clearAuthSession()
+                GoogleAuthService.clearGoogleCredentialState(context)
+            } finally {
+                isLoggingOut = false
             }
-            ApiClient.setAuthToken(null)
-            prefsStore.clearAuthSession()
-            GoogleAuthService.clearGoogleCredentialState(context)
+        }
+    }
+
+    val latestActiveSession by rememberUpdatedState(activeSession)
+    DisposableEffect(prefsStore, context) {
+        ApiClient.onTokensRotated = { newAccess, newRefresh ->
+            scope.launch(Dispatchers.IO) {
+                runCatching { prefsStore.updateTokens(newAccess, newRefresh) }
+            }
+        }
+        ApiClient.onSessionExpired = {
+            scope.launch(Dispatchers.Main.immediate) {
+                if (latestActiveSession != null && !isLoggingOut) {
+                    handleSignOut(errorMessage = "Session expired. Please sign in again.")
+                }
+            }
+        }
+        onDispose {
+            ApiClient.onTokensRotated = null
+            ApiClient.onSessionExpired = null
+        }
+    }
+
+    // Check saved session immediately as soon as DataStore loads (while Splash is visible)
+    // so authenticated users jump straight to Home with zero Sign In flash.
+    LaunchedEffect(loadedPrefs) {
+        val prefs = loadedPrefs ?: return@LaunchedEffect
+        if (autoSignInChecked || activeSession != null) {
+            return@LaunchedEffect
+        }
+        ApiClient.configure(BuildConfig.WEAPP_API_BASE_URL, prefs.authToken, prefs.refreshToken)
+        if (!prefs.onboardingCompleted) {
+            return@LaunchedEffect
+        }
+
+        val hasStoredTokens = prefs.authToken.isNotBlank() || prefs.refreshToken.isNotBlank()
+        val resolvedUserId = prefs.authUserId.ifBlank {
+            prefs.savedAccounts.firstOrNull()?.userId.orEmpty()
+        }
+        val fbSignedIn = runCatching {
+            if (FirebaseApp.getApps(context.applicationContext).isNotEmpty()) {
+                FirebaseAuth.getInstance().currentUser != null
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+
+        autoSignInChecked = true
+        if (!hasStoredTokens || resolvedUserId.isBlank()) {
+            // Only keep Sign In when there is no saved session
+            return@LaunchedEffect
+        }
+
+        // Restore cached profile immediately during Splash so Home opens directly without Sign In flash
+        val cachedSnapshot = prefs.savedAccounts.firstOrNull { it.userId == resolvedUserId }?.toPrivateUser()
+        requireLockCheckOnLoad = cachedSnapshot == null
+        sessionUnlocked = !(cachedSnapshot?.passwordLockEnabled ?: false)
+        activeSession = ActiveSession(userId = resolvedUserId, initialUser = cachedSnapshot)
+
+        // Validate / silently refresh tokens in background (never kick out on offline / 5xx)
+        scope.launch {
+            if (prefs.authToken.isBlank() && prefs.refreshToken.isNotBlank()) {
+                when (val refreshRes = ApiClient.refreshSessionNow(prefs.refreshToken)) {
+                    is ApiClient.RefreshResult.Unauthorized -> {
+                        if (!isLoggingOut) {
+                            handleSignOut(errorMessage = "Session expired. Please sign in again.")
+                        }
+                        return@launch
+                    }
+                    is ApiClient.RefreshResult.Success -> {
+                        refreshRes.user?.let { freshUser ->
+                            prefsStore.saveAccountSnapshot(freshUser)
+                            requireLockCheckOnLoad = false
+                            sessionUnlocked = !freshUser.passwordLockEnabled
+                            activeSession = ActiveSession(userId = freshUser.userId, initialUser = freshUser)
+                        }
+                    }
+                    ApiClient.RefreshResult.TransientError -> {
+                        // Offline or server waking up — stay on Home with cached session
+                        return@launch
+                    }
+                }
+            }
+
+            try {
+                val user = withContext(Dispatchers.IO) {
+                    ApiClient.service().getMe().user
+                }
+                if (user != null) {
+                    prefsStore.saveAccountSnapshot(user)
+                    requireLockCheckOnLoad = false
+                    sessionUnlocked = !user.passwordLockEnabled
+                    activeSession = ActiveSession(userId = user.userId, initialUser = user)
+                } else if (!fbSignedIn) {
+                    handleSignOut()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: HttpException) {
+                // Note: ApiClient's OkHttp Authenticator already tried refreshing on 401 before throwing.
+                if (e.code() == 401 || e.code() == 403 || e.code() == 404) {
+                    if (!isLoggingOut) {
+                        handleSignOut(errorMessage = "Session expired. Please sign in again.")
+                    }
+                }
+                // Any 5xx error leaves the user signed in on Home
+            } catch (_: Exception) {
+                // Offline / timeout / cold start — keep user signed in on Home
+            }
         }
     }
 
@@ -354,10 +485,11 @@ fun WeAppRoot() {
                                     scope.launch { prefsStore.setRememberSession(rememberMe, hint) }
                                 },
                                 onLoginSuccess = { token, user, rememberMe, hint ->
-                                    ApiClient.configure(BuildConfig.WEAPP_API_BASE_URL, token)
+                                    val activeRefresh = ApiClient.getRefreshToken()
+                                    ApiClient.configure(BuildConfig.WEAPP_API_BASE_URL, token, activeRefresh)
                                     scope.launch {
                                         prefsStore.setRememberSession(rememberMe, hint)
-                                        prefsStore.saveAuthSession(token, user.userId)
+                                        prefsStore.saveAuthSession(token, user.userId, activeRefresh)
                                         prefsStore.saveAccountSnapshot(user)
                                     }
                                     signInErrorMessage = null
@@ -394,12 +526,13 @@ fun WeAppRoot() {
                                         )
                                         authRoute = AuthRoute.VERIFY_ACCOUNT
                                     } else {
+                                        val activeRefresh = ApiClient.getRefreshToken()
                                         scope.launch {
                                             prefsStore.setRememberSession(
                                                 true,
                                                 user.email.ifBlank { user.phone.ifBlank { user.username } }
                                             )
-                                            prefsStore.saveAuthSession(token, user.userId)
+                                            prefsStore.saveAuthSession(token, user.userId, activeRefresh)
                                             prefsStore.saveAccountSnapshot(user)
                                         }
                                         requireLockCheckOnLoad = false
@@ -426,13 +559,14 @@ fun WeAppRoot() {
                                             val activeToken = ApiClient.getAuthToken()
                                                 ?.takeIf { it.isNotBlank() }
                                                 ?: pending.token
-                                            ApiClient.configure(BuildConfig.WEAPP_API_BASE_URL, activeToken)
+                                            val activeRefresh = ApiClient.getRefreshToken()
+                                            ApiClient.configure(BuildConfig.WEAPP_API_BASE_URL, activeToken, activeRefresh)
                                             scope.launch {
                                                 prefsStore.setRememberSession(
                                                     true,
                                                     verifiedUser.email.ifBlank { verifiedUser.phone }
                                                 )
-                                                prefsStore.saveAuthSession(activeToken, verifiedUser.userId)
+                                                prefsStore.saveAuthSession(activeToken, verifiedUser.userId, activeRefresh)
                                                 prefsStore.saveAccountSnapshot(verifiedUser)
                                             }
                                             pendingVerifySession = null
@@ -450,13 +584,14 @@ fun WeAppRoot() {
                                                 ?.takeIf { it.isNotBlank() }
                                                 ?: pending.token
                                             val currentUser = pending.user
-                                            ApiClient.configure(BuildConfig.WEAPP_API_BASE_URL, activeToken)
+                                            val activeRefresh = ApiClient.getRefreshToken()
+                                            ApiClient.configure(BuildConfig.WEAPP_API_BASE_URL, activeToken, activeRefresh)
                                             scope.launch {
                                                 prefsStore.setRememberSession(
                                                     true,
                                                     currentUser.email.ifBlank { currentUser.phone.ifBlank { currentUser.username } }
                                                 )
-                                                prefsStore.saveAuthSession(activeToken, currentUser.userId)
+                                                prefsStore.saveAuthSession(activeToken, currentUser.userId, activeRefresh)
                                                 prefsStore.saveAccountSnapshot(currentUser)
                                             }
                                             pendingVerifySession = null
@@ -496,7 +631,7 @@ fun WeAppRoot() {
                                                     }
                                                 } finally {
                                                     if (ApiClient.getAuthToken() == tokenToDelete) {
-                                                        ApiClient.setAuthToken(null)
+                                                        ApiClient.clearTokens()
                                                     }
                                                     signUpPrefillEmailOrUser = pending.user.email
                                                     signUpPrefillDisplayName = pending.user.displayName
@@ -570,8 +705,9 @@ private fun AuthenticatedWeApp(
                         userId = userId,
                         initialUser = initialUser,
                         onAuthTokenRotated = { newToken ->
+                            val activeRefresh = ApiClient.getRefreshToken()
                             repositoryScope.launch {
-                                prefsStore.saveAuthSession(newToken, userId)
+                                prefsStore.saveAuthSession(newToken, userId, activeRefresh)
                             }
                         },
                         appContext = context.applicationContext
@@ -831,10 +967,16 @@ private fun MainWeAppScaffold(
     val density = androidx.compose.ui.platform.LocalDensity.current
     val isImeVisible = androidx.compose.foundation.layout.WindowInsets.ime.getBottom(density) > 0
 
-    // Keep activeChatId synced so neither FCM nor Socket.IO shows a banner for the open chat
+    // Keep activeChatId synced and clear any saved tray notifications for the open chat
     DisposableEffect(activeChatId, currentTab, secondaryRoute) {
-        InAppNotificationBus.activeChatId =
+        val visibleChatId =
             if (secondaryRoute == SecondaryRoute.NONE && currentTab == MainTab.CHAT) activeChatId else null
+        InAppNotificationBus.activeChatId = visibleChatId
+        if (!visibleChatId.isNullOrBlank()) {
+            scope.launch(Dispatchers.IO) {
+                WeAppFirebaseMessagingService.clearChatNotifications(context, visibleChatId)
+            }
+        }
         onDispose {
             InAppNotificationBus.activeChatId = null
         }
@@ -846,6 +988,26 @@ private fun MainWeAppScaffold(
     ) { _ ->
         FcmTokenRegistrar.registerIfFirebaseAvailable(context, prefsStore, scope)
     }
+
+    var pendingCallAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val callPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val action = pendingCallAction
+        pendingCallAction = null
+        val micGranted = grants[Manifest.permission.RECORD_AUDIO]
+            ?: (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+        val camDenied = grants[Manifest.permission.CAMERA] == false
+        if (!micGranted) {
+            viewModel.showMessage("Microphone permission is required to make calls")
+        } else if (camDenied) {
+            viewModel.showMessage("Camera permission denied — continuing without video")
+            action?.invoke()
+        } else {
+            action?.invoke()
+        }
+    }
+
     LaunchedEffect(profile.userId) {
         if (profile.userId.isNotBlank()) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -865,6 +1027,9 @@ private fun MainWeAppScaffold(
                 secondaryRoute = SecondaryRoute.NONE
                 currentTab = MainTab.CHAT
                 viewModel.openChat(link.resolvedId)
+                scope.launch(Dispatchers.IO) {
+                    WeAppFirebaseMessagingService.clearChatNotifications(context, link.resolvedId)
+                }
             }
             "post", "like_post", "comment_post", "following_post" -> {
                 secondaryRoute = SecondaryRoute.NONE
@@ -907,10 +1072,31 @@ private fun MainWeAppScaffold(
         }
     }
 
+    val showBottomBar = secondaryRoute == SecondaryRoute.NONE &&
+        currentTab in setOf(
+            MainTab.HOME,
+            MainTab.VIDEO,
+            MainTab.GAME,
+            MainTab.CHAT,
+            MainTab.PROFILE
+        ) &&
+        !(currentTab == MainTab.CHAT && activeChatId != null) &&
+        !isImeVisible
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
-            if (secondaryRoute == SecondaryRoute.NONE && !isImeVisible) {
+            AnimatedVisibility(
+                visible = showBottomBar,
+                enter = slideInVertically(
+                    initialOffsetY = { it },
+                    animationSpec = tween(durationMillis = 220)
+                ) + fadeIn(animationSpec = tween(durationMillis = 180)),
+                exit = slideOutVertically(
+                    targetOffsetY = { it },
+                    animationSpec = tween(durationMillis = 180)
+                ) + fadeOut(animationSpec = tween(durationMillis = 140))
+            ) {
                 WeAppBottomBar(
                     currentTab = currentTab,
                     strings = strings,
@@ -922,10 +1108,12 @@ private fun MainWeAppScaffold(
             }
         }
     ) { innerPadding ->
+        val bottomInset = innerPadding.calculateBottomPadding()
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(bottom = innerPadding.calculateBottomPadding())
+                .padding(bottom = bottomInset)
+                .consumeWindowInsets(PaddingValues(bottom = bottomInset))
         ) {
             when (secondaryRoute) {
                 SecondaryRoute.WALLET -> WalletScreen(
@@ -1133,10 +1321,11 @@ private fun MainWeAppScaffold(
                     currentUser = profile,
                     strings = strings,
                     loadingActions = loadingActions,
-                    onSavePrivacy = { pPosts, pFollow, pMessage, pFriends, pTag, pContact, pBirthday, sEmail, sPhone, sUsername ->
+                    onSavePrivacy = { pPosts, pFollow, pMessage, pFriends, pTag, pContact, pBirthday, sEmail, sPhone, sUsername, pReels, pStatus, pLastSeen, pLeaderboard, pProfileInfo ->
                         viewModel.updatePrivacySettings(
                             pPosts, pFollow, pMessage, pFriends, pTag, pContact, pBirthday,
                             sEmail, sPhone, sUsername,
+                            pReels, pStatus, pLastSeen, pLeaderboard, pProfileInfo,
                             onDone = { secondaryRoute = SecondaryRoute.SETTINGS }
                         )
                     },
@@ -1532,6 +1721,9 @@ private fun MainWeAppScaffold(
                             onWatchVideoReward = { videoId, watchSeconds ->
                                 viewModel.claimWatchVideoReward(videoId, watchSeconds)
                             },
+                            onRecordReelInteraction = { reelId, action, watchSeconds, finished, rewatch, notInterested ->
+                                viewModel.recordReelInteraction(reelId, action, watchSeconds, finished, rewatch, notInterested)
+                            },
                             onShowMessage = { viewModel.showMessage(it) }
                         )
                         MainTab.GAME -> GameArenaScreen(
@@ -1542,13 +1734,17 @@ private fun MainWeAppScaffold(
                             strings = strings,
                             loadingActions = loadingActions,
                             onSelectGame = { viewModel.selectGame(it) },
-                            onCreateChallenge = { game, mode, note, stake ->
-                                viewModel.createGameChallenge(game, mode, note, stake)
+                            onCreateChallenge = { game, mode, note, stake, opponentId ->
+                                viewModel.createGameChallenge(game, mode, note, stake, opponentId)
                             },
                             onAcceptChallenge = { chId ->
                                 viewModel.acceptChallenge(chId)
                             },
-                            onCompleteChallenge = { viewModel.completeChallenge(it) }
+                            onCompleteChallenge = { viewModel.completeChallenge(it) },
+                            onSendTeamInvite = { targetUserId, gameName, onResult ->
+                                viewModel.sendTeamInvite(targetUserId, gameName, onResult)
+                            },
+                            onOpenUserProfile = { uid -> openUserProfile(uid) }
                         )
                         MainTab.CHAT -> ChatScreen(
                             currentUser = profile,
@@ -1618,6 +1814,38 @@ private fun MainWeAppScaffold(
                             onOpenUserProfile = { uid -> openUserProfile(uid) },
                             onSendCallSignal = { targetUserId, chatId, callType, action ->
                                 WeAppSocketManager.sendCallSignal(targetUserId, chatId, callType, action)
+                            },
+                            onStartCall = { targetUserId, chatId, peerName, peerPhotoUrl, callType ->
+                                val needed = if (callType.equals("video", ignoreCase = true)) {
+                                    arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
+                                } else {
+                                    arrayOf(Manifest.permission.RECORD_AUDIO)
+                                }
+                                val missing = needed.filter {
+                                    ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+                                }
+                                if (missing.isEmpty()) {
+                                    WeAppCallManager.startOutgoingCall(
+                                        context = context,
+                                        chatId = chatId,
+                                        peerUserId = targetUserId,
+                                        peerName = peerName,
+                                        peerPhotoUrl = peerPhotoUrl,
+                                        callType = callType
+                                    )
+                                } else {
+                                    pendingCallAction = {
+                                        WeAppCallManager.startOutgoingCall(
+                                            context = context,
+                                            chatId = chatId,
+                                            peerUserId = targetUserId,
+                                            peerName = peerName,
+                                            peerPhotoUrl = peerPhotoUrl,
+                                            callType = callType
+                                        )
+                                    }
+                                    callPermissionLauncher.launch(missing.toTypedArray())
+                                }
                             },
                             onToggleMuteChat = { chatId, muted -> viewModel.toggleMuteChat(chatId, muted) },
                             onToggleArchiveChat = { chatId, archived -> viewModel.toggleArchiveChat(chatId, archived) },
@@ -1692,6 +1920,49 @@ private fun MainWeAppScaffold(
                 onDismiss = { activeInAppBanner = null },
                 modifier = Modifier.align(Alignment.TopCenter)
             )
+
+            val callState by WeAppCallManager.state.collectAsStateWithLifecycle()
+            val localVideoTrack by WeAppCallManager.localVideoTrack.collectAsStateWithLifecycle()
+            val remoteVideoTrack by WeAppCallManager.remoteVideoTrack.collectAsStateWithLifecycle()
+            if (callState.phase != CallPhase.IDLE) {
+                WeAppCallScreen(
+                    state = callState,
+                    localVideoTrack = localVideoTrack,
+                    remoteVideoTrack = remoteVideoTrack,
+                    eglBaseContext = WeAppCallManager.eglBaseContext,
+                    onAccept = {
+                        val needed = if (callState.isVideoCall) {
+                            arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
+                        } else {
+                            arrayOf(Manifest.permission.RECORD_AUDIO)
+                        }
+                        val missing = needed.filter {
+                            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+                        }
+                        if (missing.isEmpty()) {
+                            WeAppCallManager.acceptIncomingCall(context)
+                        } else {
+                            pendingCallAction = { WeAppCallManager.acceptIncomingCall(context) }
+                            callPermissionLauncher.launch(missing.toTypedArray())
+                        }
+                    },
+                    onReject = { WeAppCallManager.rejectIncomingCall() },
+                    onEnd = { WeAppCallManager.endCall() },
+                    onToggleMute = { WeAppCallManager.toggleMute() },
+                    onToggleSpeaker = { WeAppCallManager.toggleSpeaker() },
+                    onToggleCamera = {
+                        if (callState.cameraOff &&
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            pendingCallAction = { WeAppCallManager.toggleCamera() }
+                            callPermissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
+                        } else {
+                            WeAppCallManager.toggleCamera()
+                        }
+                    },
+                    onSwitchCamera = { WeAppCallManager.switchCamera() }
+                )
+            }
         }
     }
 }

@@ -43,6 +43,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
+import com.example.ui.components.WeAppFullScreenOverlay
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material3.*
@@ -243,6 +244,7 @@ fun ChatScreen(
     onReportUser: (targetUserId: String, reason: String, details: String) -> Unit = { _, _, _ -> },
     onOpenUserProfile: (String) -> Unit = {},
     onSendCallSignal: (targetUserId: String, chatId: String, callType: String, action: String) -> Unit = { _, _, _, _ -> },
+    onStartCall: (targetUserId: String, chatId: String, peerName: String, peerPhotoUrl: String, callType: String) -> Unit = { _, _, _, _, _ -> },
     onToggleMuteChat: (chatId: String, muted: Boolean) -> Unit = { _, _ -> },
     onToggleArchiveChat: (chatId: String, archived: Boolean) -> Unit = { _, _ -> },
     onClearChatHistory: (chatId: String) -> Unit = {},
@@ -326,6 +328,7 @@ fun ChatScreen(
             onReportUser = onReportUser,
             onOpenUserProfile = onOpenUserProfile,
             onSendCallSignal = onSendCallSignal,
+            onStartCall = onStartCall,
             onToggleMute = { muted -> onToggleMuteChat(activeThread.id, muted) },
             onClearChat = { onClearChatHistory(activeThread.id) },
             onShowMessage = onShowMessage
@@ -541,7 +544,7 @@ fun ChatScreen(
                                                 fontFamily = PoppinsFamily,
                                                 fontSize = 16.sp,
                                                 fontWeight = FontWeight.Bold,
-                                                color = if (isDarkList) Color.White else Color(0xFF1A1525),
+                                                color = if (isDarkList) Color.White else ChatTextPrimaryLight,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f, fill = false)
@@ -550,7 +553,7 @@ fun ChatScreen(
                                                 Icon(
                                                     imageVector = Icons.Filled.NotificationsOff,
                                                     contentDescription = "Muted",
-                                                    tint = Color(0xFF9CA3AF),
+                                                    tint = WeGray400,
                                                     modifier = Modifier.size(15.dp)
                                                 )
                                             }
@@ -603,8 +606,8 @@ fun ChatScreen(
                                             color = when {
                                                 isOtherTyping -> ChatGradientStart
                                                 hasUnread && isDarkList -> Color.White
-                                                hasUnread -> Color(0xFF111827)
-                                                else -> Color(0xFF6B7280)
+                                                hasUnread -> WeGray900
+                                                else -> WeGray500
                                             },
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -622,7 +625,7 @@ fun ChatScreen(
                                                 fontFamily = PoppinsFamily,
                                                 fontSize = 12.sp,
                                                 fontWeight = if (hasUnread) FontWeight.SemiBold else FontWeight.Normal,
-                                                color = if (hasUnread) ChatUnreadGreen else Color(0xFF9CA3AF),
+                                                color = if (hasUnread) ChatUnreadGreen else WeGray400,
                                                 maxLines = 1
                                             )
                                         }
@@ -737,159 +740,33 @@ fun ChatScreen(
     }
 
     if (showNewChatDialog) {
-        val creators = ((publicUsersState as? UiState.Success)?.data ?: emptyList())
-            .filter { it.userId != currentUser.userId && it.userId !in blockedIds }
-
-        AlertDialog(
-            onDismissRequest = { showNewChatDialog = false },
-            title = { Text(strings.newChat) },
-            text = {
-                if (creators.isEmpty()) {
-                    Text("No other registered WeApp users found yet.")
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.heightIn(max = 280.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(creators, key = { it.userId }) { user ->
-                            val startingChat = "start_chat_${user.userId}" in loadingActions
-                            val (rowLoading, handleRowClick) = rememberButtonTapLoader(
-                                isLoading = startingChat,
-                                autoTapLoading = true,
-                                onClick = {
-                                    showNewChatDialog = false
-                                    onStartChatWith(user.userId, user.displayName.ifBlank { user.username })
-                                }
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable(enabled = !rowLoading, onClick = handleRowClick)
-                                    .padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                WeAppAvatar(
-                                    name = user.displayName.ifBlank { user.username },
-                                    size = 38.dp,
-                                    photoUrl = user.photoUrl
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(user.displayName.ifBlank { user.username }, style = MaterialTheme.typography.titleMedium)
-                                    Text("@${user.username} • ${user.city}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                if (rowLoading) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        color = WePurple,
-                                        strokeWidth = 2.dp
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+        NewChatFullScreen(
+            currentUserId = currentUser.userId,
+            publicUsersState = publicUsersState,
+            blockedIds = blockedIds,
+            loadingActions = loadingActions,
+            onBack = { showNewChatDialog = false },
+            onOpenNewGroup = {
+                showNewChatDialog = false
+                showNewGroupDialog = true
             },
-            confirmButton = {
-                WeAppTextButton(onClick = { showNewChatDialog = false }) { Text("Close") }
+            onSelectUser = { userId, displayName ->
+                showNewChatDialog = false
+                onStartChatWith(userId, displayName)
             }
         )
     }
 
     if (showNewGroupDialog) {
-        val creators = ((publicUsersState as? UiState.Success)?.data ?: emptyList())
-            .filter { it.userId != currentUser.userId && it.userId !in blockedIds }
-        var groupName by remember { mutableStateOf("") }
-        var selectedIds by remember { mutableStateOf(setOf<String>()) }
-        val creatingGroup = MainViewModel.ACTION_CREATE_GROUP_CHAT in loadingActions
-
-        AlertDialog(
-            onDismissRequest = { showNewGroupDialog = false },
-            title = { Text("Create Group Chat") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = groupName,
-                        onValueChange = { groupName = it.take(60) },
-                        label = { Text("Group Name") },
-                        placeholder = { Text("e.g., Lagos Creators") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("group_name_input")
-                    )
-                    Text(
-                        text = "Select Members (${selectedIds.size})",
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                    if (creators.isEmpty()) {
-                        Text("No other registered WeApp users found yet.")
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier.heightIn(max = 220.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            items(creators, key = { it.userId }) { user ->
-                                val isChecked = user.userId in selectedIds
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            selectedIds = if (isChecked) selectedIds - user.userId
-                                            else selectedIds + user.userId
-                                        }
-                                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Checkbox(
-                                        checked = isChecked,
-                                        onCheckedChange = { checked ->
-                                            selectedIds = if (checked) selectedIds + user.userId
-                                            else selectedIds - user.userId
-                                        }
-                                    )
-                                    WeAppAvatar(
-                                        name = user.displayName.ifBlank { user.username },
-                                        size = 34.dp,
-                                        photoUrl = user.photoUrl
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = user.displayName.ifBlank { user.username },
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "@${user.username}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                WeAppGradientButton(
-                    text = "Create Group",
-                    enabled = groupName.trim().isNotEmpty() && selectedIds.isNotEmpty(),
-                    isLoading = creatingGroup,
-                    testTag = "create_group_confirm_button",
-                    onClick = {
-                        onCreateGroupChat(groupName.trim(), selectedIds.toList())
-                        showNewGroupDialog = false
-                    }
-                )
-            },
-            dismissButton = {
-                WeAppTextButton(onClick = { showNewGroupDialog = false }) { Text("Cancel") }
+        CreateGroupFullScreen(
+            currentUserId = currentUser.userId,
+            publicUsersState = publicUsersState,
+            blockedIds = blockedIds,
+            isCreating = MainViewModel.ACTION_CREATE_GROUP_CHAT in loadingActions,
+            onBack = { showNewGroupDialog = false },
+            onCreateGroup = { groupName, memberIds ->
+                onCreateGroupChat(groupName, memberIds)
+                showNewGroupDialog = false
             }
         )
     }
@@ -936,6 +813,7 @@ private fun ChatDetailView(
     onReportUser: (targetUserId: String, reason: String, details: String) -> Unit,
     onOpenUserProfile: (String) -> Unit,
     onSendCallSignal: (targetUserId: String, chatId: String, callType: String, action: String) -> Unit,
+    onStartCall: (targetUserId: String, chatId: String, peerName: String, peerPhotoUrl: String, callType: String) -> Unit,
     onToggleMute: (Boolean) -> Unit,
     onClearChat: () -> Unit,
     onShowMessage: (String) -> Unit
@@ -990,7 +868,6 @@ private fun ChatDetailView(
     var showMoreMenu by remember { mutableStateOf(false) }
     var showProfileOptions by remember { mutableStateOf(false) }
     var showReportPeerDialog by remember { mutableStateOf(false) }
-    var activeCallType by remember { mutableStateOf<String?>(null) } // "voice" | "video"
     var previewImageUrl by remember { mutableStateOf<String?>(null) }
     var isUploadingMedia by remember { mutableStateOf(false) }
     var micDragCancelPx by remember { mutableFloatStateOf(0f) }
@@ -1002,6 +879,7 @@ private fun ChatDetailView(
     var recordedWaveform by remember { mutableStateOf<List<Int>>(emptyList()) }
     var voiceRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var voiceOutputFile by remember { mutableStateOf<File?>(null) }
+    var voiceRecordStartMs by remember { mutableLongStateOf(0L) }
 
     // Audio playback state
     var playingAudioId by remember { mutableStateOf<String?>(null) }
@@ -1052,6 +930,7 @@ private fun ChatDetailView(
             rec.start()
             voiceRecorder = rec
             voiceOutputFile = outFile
+            voiceRecordStartMs = System.currentTimeMillis()
             true
         }.getOrElse { err ->
             onShowMessage(err.localizedMessage ?: "Microphone unavailable")
@@ -1066,17 +945,28 @@ private fun ChatDetailView(
     fun finishVoiceRecording(sendNote: Boolean) {
         val rec = voiceRecorder
         val file = voiceOutputFile
-        val duration = recordedSeconds.coerceAtLeast(1)
+        val elapsedSec = if (voiceRecordStartMs > 0L) {
+            ((System.currentTimeMillis() - voiceRecordStartMs) / 1000L).toInt()
+        } else {
+            recordedSeconds
+        }
+        val duration = maxOf(elapsedSec, recordedSeconds).coerceAtLeast(1)
         val wave = recordedWaveform.ifEmpty { listOf(28, 52, 74, 42, 68, 90, 56, 38, 62, 48) }
         voiceRecorder = null
         voiceOutputFile = null
+        voiceRecordStartMs = 0L
         isRecordingVoice = false
 
-        runCatching { rec?.stop() }
+        val stopOk = runCatching { rec?.stop(); true }.getOrDefault(false)
         runCatching { rec?.release() }
 
         if (!sendNote || file == null || !file.exists()) {
             file?.delete()
+            return
+        }
+        if (!stopOk || file.length() < 256L) {
+            file.delete()
+            onShowMessage("Hold longer to record a voice message")
             return
         }
 
@@ -1087,7 +977,8 @@ private fun ChatDetailView(
                 audioUri = Uri.fromFile(file),
                 fileNameHint = "voice_${duration}s.m4a",
                 cloudName = BuildConfig.CLOUDINARY_CLOUD_NAME,
-                uploadPreset = BuildConfig.CLOUDINARY_UPLOAD_PRESET
+                uploadPreset = BuildConfig.CLOUDINARY_UPLOAD_PRESET,
+                durationSec = duration
             )
             file.delete()
             isUploadingMedia = false
@@ -1265,6 +1156,7 @@ private fun ChatDetailView(
         modifier = Modifier
             .fillMaxSize()
             .background(chatFeedBackground)
+            .navigationBarsPadding()
             .imePadding()
     ) {
         // Full-width purple gradient header bar
@@ -1343,9 +1235,10 @@ private fun ChatDetailView(
                 ) {
                     IconButton(
                         onClick = {
-                            activeCallType = "video"
-                            if (peerUserId.isNotBlank()) {
-                                onSendCallSignal(peerUserId, thread.id, "video", "start")
+                            if (thread.isGroup || peerUserId.isBlank()) {
+                                onShowMessage("Group calling is not available yet")
+                            } else {
+                                onStartCall(peerUserId, thread.id, chatTitle, peerPhotoUrl, "video")
                             }
                         },
                         modifier = Modifier
@@ -1357,9 +1250,10 @@ private fun ChatDetailView(
 
                     IconButton(
                         onClick = {
-                            activeCallType = "voice"
-                            if (peerUserId.isNotBlank()) {
-                                onSendCallSignal(peerUserId, thread.id, "voice", "start")
+                            if (thread.isGroup || peerUserId.isBlank()) {
+                                onShowMessage("Group calling is not available yet")
+                            } else {
+                                onStartCall(peerUserId, thread.id, chatTitle, peerPhotoUrl, "voice")
                             }
                         },
                         modifier = Modifier
@@ -1535,7 +1429,7 @@ private fun ChatDetailView(
                             textStyle = LocalTextStyle.current.copy(
                                 fontFamily = PoppinsFamily,
                                 fontSize = 14.sp,
-                                color = if (isDark) Color.White else Color(0xFF1A1525)
+                                color = if (isDark) Color.White else ChatTextPrimaryLight
                             ),
                             cursorBrush = SolidColor(ChatGradientStart),
                             modifier = Modifier
@@ -1667,7 +1561,7 @@ private fun ChatDetailView(
                         fontFamily = PoppinsFamily,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
-                        color = if (isDark) Color.White else Color(0xFF1A1525)
+                        color = if (isDark) Color.White else ChatTextPrimaryLight
                     )
                     if (searchQuery.isBlank() && !showStarredOnly) {
                         Box(
@@ -1785,7 +1679,7 @@ private fun ChatDetailView(
                                                 text = msg.text,
                                                 fontFamily = PoppinsFamily,
                                                 fontSize = 12.sp,
-                                                color = if (isDark) Color.White.copy(alpha = 0.8f) else Color(0xFF5A5270),
+                                                color = if (isDark) Color.White.copy(alpha = 0.8f) else ChatTextSecondaryLight,
                                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
                                             )
                                         }
@@ -1821,7 +1715,7 @@ private fun ChatDetailView(
                                             msg.deletedForEveryone -> MaterialTheme.colorScheme.onSurfaceVariant
                                             isMine -> Color.White
                                             isDark -> Color.White
-                                            else -> Color(0xFF1A1525)
+                                            else -> ChatTextPrimaryLight
                                         }
                                         val bubbleShape = RoundedCornerShape(
                                             topStart = 20.dp,
@@ -2055,6 +1949,86 @@ private fun ChatDetailView(
                                                             }
                                                         }
                                                     }
+                                                } else if (!msg.deletedForEveryone && msg.messageType == "call") {
+                                                    val meta = msg.callMeta
+                                                    val isVideoLog = meta?.callType.equals("video", ignoreCase = true) ||
+                                                        msg.text.contains("video", ignoreCase = true)
+                                                    val callStatus = meta?.status.orEmpty().lowercase()
+                                                    val isMissedOrRejected = callStatus in setOf("missed", "rejected", "busy", "cancelled") ||
+                                                        msg.text.contains("missed", ignoreCase = true) ||
+                                                        msg.text.contains("declined", ignoreCase = true) ||
+                                                        msg.text.contains("rejected", ignoreCase = true) ||
+                                                        msg.text.contains("busy", ignoreCase = true)
+                                                    val callAccent = if (isMissedOrRejected) {
+                                                        if (isMine) Color(0xFFFFB4AB) else WeRose
+                                                    } else {
+                                                        if (isMine) Color.White else WeEmerald
+                                                    }
+                                                    val durSec = meta?.durationSec ?: msg.audioDurationSec
+                                                    val callLabel = msg.text.ifBlank {
+                                                        val kind = if (isVideoLog) "Video call" else "Voice call"
+                                                        when {
+                                                            callStatus == "missed" -> "Missed ${kind.lowercase()}"
+                                                            callStatus == "rejected" -> "$kind declined"
+                                                            callStatus == "busy" -> "$kind • Busy"
+                                                            durSec > 0 -> "$kind • ${String.format(Locale.US, "%02d:%02d", durSec / 60, durSec % 60)}"
+                                                            else -> kind
+                                                        }
+                                                    }
+                                                    Surface(
+                                                        shape = RoundedCornerShape(14.dp),
+                                                        color = if (isMine) Color.Black.copy(alpha = 0.20f) else callAccent.copy(alpha = 0.12f),
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clickable(enabled = !thread.isGroup && peerUserId.isNotBlank()) {
+                                                                onStartCall(
+                                                                    peerUserId,
+                                                                    thread.id,
+                                                                    chatTitle,
+                                                                    peerPhotoUrl,
+                                                                    if (isVideoLog) "video" else "voice"
+                                                                )
+                                                            }
+                                                            .testTag("chat_call_log_${msg.id}")
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                        ) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .size(36.dp)
+                                                                    .clip(CircleShape)
+                                                                    .background(callAccent.copy(alpha = if (isMine) 0.24f else 0.16f)),
+                                                                contentAlignment = Alignment.Center
+                                                            ) {
+                                                                Icon(
+                                                                    imageVector = if (isVideoLog) Icons.Filled.Videocam else Icons.Filled.Call,
+                                                                    contentDescription = callLabel,
+                                                                    tint = callAccent,
+                                                                    modifier = Modifier.size(18.dp)
+                                                                )
+                                                            }
+                                                            Column(modifier = Modifier.weight(1f)) {
+                                                                Text(
+                                                                    text = callLabel,
+                                                                    fontFamily = PoppinsFamily,
+                                                                    fontSize = 14.sp,
+                                                                    fontWeight = FontWeight.SemiBold,
+                                                                    color = textColor,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                                Text(
+                                                                    text = "Tap to call back",
+                                                                    fontFamily = PoppinsFamily,
+                                                                    fontSize = 11.sp,
+                                                                    color = textColor.copy(alpha = 0.72f)
+                                                                )
+                                                            }
+                                                        }
+                                                    }
                                                 } else if (!msg.deletedForEveryone && msg.messageType == "document" && msg.mediaUrl.isNotBlank()) {
                                                     Surface(
                                                         shape = RoundedCornerShape(14.dp),
@@ -2281,7 +2255,7 @@ private fun ChatDetailView(
                                                             "failed" -> Icon(
                                                                 imageVector = Icons.Filled.ErrorOutline,
                                                                 contentDescription = "Failed to send",
-                                                                tint = Color(0xFFFF6B6B),
+                                                                tint = WeErrorSoft,
                                                                 modifier = Modifier.size(15.dp)
                                                             )
                                                             else -> {
@@ -2326,7 +2300,7 @@ private fun ChatDetailView(
                                                             Icon(
                                                                 imageVector = Icons.Filled.DeleteOutline,
                                                                 contentDescription = "Delete failed message",
-                                                                tint = Color(0xFFFF8A8A),
+                                                                tint = WeErrorSoftLight,
                                                                 modifier = Modifier.size(20.dp)
                                                             )
                                                         }
@@ -2501,7 +2475,7 @@ private fun ChatDetailView(
                                 text = if (isVoiceCancelledBySlide) "Release to cancel" else "< Slide left to cancel",
                                 fontFamily = PoppinsFamily,
                                 fontSize = 12.sp,
-                                color = if (isVoiceCancelledBySlide) WeRose else Color(0xFF7B738E)
+                                color = if (isVoiceCancelledBySlide) WeRose else ChatVoiceCancelMuted
                             )
                         }
                     }
@@ -2528,7 +2502,7 @@ private fun ChatDetailView(
                                 Icon(
                                     imageVector = Icons.Outlined.EmojiEmotions,
                                     contentDescription = "Emoji",
-                                    tint = if (showEmojiBar) ChatGradientStart else Color(0xFF8C859C)
+                                    tint = if (showEmojiBar) ChatGradientStart else ChatMutedIcon
                                 )
                             }
 
@@ -2544,7 +2518,7 @@ private fun ChatDetailView(
                                         text = "Message...",
                                         fontFamily = PoppinsFamily,
                                         fontSize = 15.sp,
-                                        color = Color(0xFF9891A8)
+                                        color = ChatHintMuted
                                     )
                                 }
                                 BasicTextField(
@@ -2558,7 +2532,7 @@ private fun ChatDetailView(
                                     textStyle = LocalTextStyle.current.copy(
                                         fontFamily = PoppinsFamily,
                                         fontSize = 15.sp,
-                                        color = if (isDark) Color.White else Color(0xFF1A1525)
+                                        color = if (isDark) Color.White else ChatTextPrimaryLight
                                     ),
                                     cursorBrush = SolidColor(ChatGradientStart),
                                     maxLines = 5,
@@ -2578,7 +2552,7 @@ private fun ChatDetailView(
                                 Icon(
                                     imageVector = Icons.Filled.AttachFile,
                                     contentDescription = "Attach media or document",
-                                    tint = Color(0xFF8C859C)
+                                    tint = ChatMutedIcon
                                 )
                             }
 
@@ -2605,7 +2579,7 @@ private fun ChatDetailView(
                                 Icon(
                                     imageVector = Icons.Filled.PhotoCamera,
                                     contentDescription = "Take photo",
-                                    tint = Color(0xFF8C859C)
+                                    tint = ChatMutedIcon
                                 )
                             }
                         }
@@ -2738,20 +2712,7 @@ private fun ChatDetailView(
         }
     }
 
-    // Active Call Overlay (Voice / Video)
-    activeCallType?.let { callType ->
-        InCallOverlayDialog(
-            peerName = chatTitle,
-            peerPhotoUrl = peerPhotoUrl,
-            callType = callType,
-            onEndCall = {
-                if (peerUserId.isNotBlank()) {
-                    onSendCallSignal(peerUserId, thread.id, callType, "end")
-                }
-                activeCallType = null
-            }
-        )
-    }
+    // Real WebRTC calls are hosted globally in MainActivity via WeAppCallScreen.
 
     // Full-screen photo preview inside app
     previewImageUrl?.let { imgUrl ->
@@ -3004,56 +2965,73 @@ private fun ChatDetailView(
             .filter { it.isNotBlank() }
             .joinToString(", ")
         var placeText by remember { mutableStateOf(defaultPlace) }
-        AlertDialog(
-            onDismissRequest = { showLocationDialog = false },
-            title = { Text("Share Location", fontFamily = PoppinsFamily, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Enter a place, city, or landmark to send in this chat.",
-                        fontFamily = PoppinsFamily,
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedTextField(
-                        value = placeText,
-                        onValueChange = { placeText = it.take(120) },
-                        label = { Text("Place / Address") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("chat_location_input")
+        WeAppFullScreenOverlay(
+            title = "Share Location",
+            subtitle = "Send a place in this chat",
+            onDismiss = { showLocationDialog = false },
+            backTestTag = "chat_location_back_button",
+            bottomBar = {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    WeAppOutlinedButton(
+                        onClick = { showLocationDialog = false },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    ) { Text(strings.cancel) }
+                    WeAppGradientButton(
+                        text = "Send Location",
+                        enabled = placeText.trim().isNotEmpty(),
+                        testTag = "chat_send_location_button",
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        onClick = {
+                            val r = replyingToMessage
+                            onSend(
+                                "Location: ${placeText.trim()}",
+                                "location",
+                                "",
+                                placeText.trim(),
+                                "",
+                                0,
+                                emptyList(),
+                                r?.id.orEmpty(),
+                                r?.senderName.orEmpty(),
+                                r?.text.orEmpty()
+                            )
+                            replyingToMessage = null
+                            showLocationDialog = false
+                        }
                     )
                 }
-            },
-            confirmButton = {
-                WeAppGradientButton(
-                    text = "Send Location",
-                    enabled = placeText.trim().isNotEmpty(),
-                    testTag = "chat_send_location_button",
-                    onClick = {
-                        val r = replyingToMessage
-                        onSend(
-                            "Location: ${placeText.trim()}",
-                            "location",
-                            "",
-                            placeText.trim(),
-                            "",
-                            0,
-                            emptyList(),
-                            r?.id.orEmpty(),
-                            r?.senderName.orEmpty(),
-                            r?.text.orEmpty()
-                        )
-                        replyingToMessage = null
-                        showLocationDialog = false
-                    }
-                )
-            },
-            dismissButton = {
-                WeAppTextButton(onClick = { showLocationDialog = false }) { Text(strings.cancel) }
             }
-        )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Enter a place, city, or landmark to send in this chat.",
+                    fontFamily = PoppinsFamily,
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = placeText,
+                    onValueChange = { placeText = it.take(120) },
+                    label = { Text("Place / Address") },
+                    leadingIcon = { Icon(Icons.Filled.LocationOn, contentDescription = null, tint = WePink) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("chat_location_input")
+                )
+            }
+        }
     }
 
     if (showContactPickerDialog) {
@@ -3067,87 +3045,95 @@ private fun ChatDetailView(
                         u.username.contains(q, ignoreCase = true))
             }
         }
-        AlertDialog(
-            onDismissRequest = { showContactPickerDialog = false },
-            title = { Text("Share Contact", fontFamily = PoppinsFamily, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = contactQuery,
-                        onValueChange = { contactQuery = it },
-                        placeholder = { Text("Search users...") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("chat_contact_search_input")
+        WeAppFullScreenOverlay(
+            title = "Share Contact",
+            subtitle = "Choose a contact to send",
+            onDismiss = { showContactPickerDialog = false },
+            backTestTag = "chat_contact_back_button"
+        ) {
+            OutlinedTextField(
+                value = contactQuery,
+                onValueChange = { contactQuery = it },
+                placeholder = { Text("Search name or username...") },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = WePurple) },
+                singleLine = true,
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .testTag("chat_contact_search_input")
+            )
+            if (candidates.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "No matching contacts found.",
+                        fontFamily = PoppinsFamily,
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (candidates.isEmpty()) {
-                        Text(
-                            text = "No matching contacts found.",
-                            fontFamily = PoppinsFamily,
-                            fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier.heightIn(max = 260.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            items(candidates, key = { "contact_${it.userId}" }) { user ->
-                                val label = user.displayName.ifBlank { user.username }
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable {
-                                            val r = replyingToMessage
-                                            val handle = if (user.username.isNotBlank()) " (@${user.username})" else ""
-                                            onSend(
-                                                "Contact: $label$handle",
-                                                "contact",
-                                                "",
-                                                label,
-                                                "",
-                                                0,
-                                                emptyList(),
-                                                r?.id.orEmpty(),
-                                                r?.senderName.orEmpty(),
-                                                r?.text.orEmpty()
-                                            )
-                                            replyingToMessage = null
-                                            showContactPickerDialog = false
-                                        }
-                                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    ChatGradientAvatar(name = label, size = 38.dp, photoUrl = user.photoUrl)
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = label,
-                                            fontFamily = PoppinsFamily,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "@${user.username}",
-                                            fontFamily = PoppinsFamily,
-                                            fontSize = 12.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(candidates, key = { "contact_${it.userId}" }) { user ->
+                        val label = user.displayName.ifBlank { user.username }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    val r = replyingToMessage
+                                    val handle = if (user.username.isNotBlank()) " (@${user.username})" else ""
+                                    onSend(
+                                        "Contact: $label$handle",
+                                        "contact",
+                                        "",
+                                        label,
+                                        "",
+                                        0,
+                                        emptyList(),
+                                        r?.id.orEmpty(),
+                                        r?.senderName.orEmpty(),
+                                        r?.text.orEmpty()
+                                    )
+                                    replyingToMessage = null
+                                    showContactPickerDialog = false
                                 }
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            ChatGradientAvatar(name = label, size = 44.dp, photoUrl = user.photoUrl)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = label,
+                                    fontFamily = PoppinsFamily,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "@${user.username}",
+                                    fontFamily = PoppinsFamily,
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }
                 }
-            },
-            confirmButton = {
-                WeAppTextButton(onClick = { showContactPickerDialog = false }) { Text("Close") }
             }
-        )
+        }
     }
 
     if (showStarredScreen) {
@@ -3349,147 +3335,5 @@ private fun ChatAttachOption(
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium
         )
-    }
-}
-
-@Composable
-private fun InCallOverlayDialog(
-    peerName: String,
-    peerPhotoUrl: String,
-    callType: String,
-    onEndCall: () -> Unit
-) {
-    var micMuted by remember { mutableStateOf(false) }
-    var speakerOn by remember { mutableStateOf(callType == "video") }
-    var cameraOff by remember { mutableStateOf(false) }
-    var secondsElapsed by remember { mutableIntStateOf(0) }
-
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(1000L)
-            secondsElapsed += 1
-        }
-    }
-
-    Dialog(
-        onDismissRequest = onEndCall,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
-    ) {
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = Color(0xFF140D26)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(top = 36.dp)
-                ) {
-                    Text(
-                        text = if (callType == "video") "WeApp Video Call" else "WeApp Voice Call",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = WePurpleLight
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    WeAppAvatar(
-                        name = peerName,
-                        size = 112.dp,
-                        highlightBorder = true,
-                        photoUrl = peerPhotoUrl
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = peerName,
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                    Text(
-                        text = if (secondsElapsed < 3) {
-                            "Ringing..."
-                        } else {
-                            String.format(Locale.US, "Connected • %02d:%02d", secondsElapsed / 60, secondsElapsed % 60)
-                        },
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = Color.White.copy(alpha = 0.78f)
-                    )
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 28.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    CallControlCircle(
-                        icon = if (micMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
-                        label = if (micMuted) "Unmute" else "Mute",
-                        active = micMuted,
-                        onClick = { micMuted = !micMuted }
-                    )
-                    if (callType == "video") {
-                        CallControlCircle(
-                            icon = if (cameraOff) Icons.Filled.VideocamOff else Icons.Filled.Videocam,
-                            label = if (cameraOff) "Cam Off" else "Camera",
-                            active = cameraOff,
-                            onClick = { cameraOff = !cameraOff }
-                        )
-                    } else {
-                        CallControlCircle(
-                            icon = if (speakerOn) Icons.Filled.VolumeUp else Icons.Filled.PhoneInTalk,
-                            label = if (speakerOn) "Speaker" else "Earpiece",
-                            active = speakerOn,
-                            onClick = { speakerOn = !speakerOn }
-                        )
-                    }
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(
-                            modifier = Modifier
-                                .size(60.dp)
-                                .clip(CircleShape)
-                                .background(WeRose)
-                                .clickable(onClick = onEndCall),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Filled.CallEnd, contentDescription = "End Call", tint = Color.White, modifier = Modifier.size(28.dp))
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Text("End", color = Color.White, style = MaterialTheme.typography.labelSmall)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CallControlCircle(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    active: Boolean,
-    onClick: () -> Unit
-) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(
-            modifier = Modifier
-                .size(56.dp)
-                .clip(CircleShape)
-                .background(if (active) WePurple else Color.White.copy(alpha = 0.16f))
-                .clickable(onClick = onClick),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(icon, contentDescription = label, tint = Color.White)
-        }
-        Spacer(Modifier.height(6.dp))
-        Text(label, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall)
     }
 }

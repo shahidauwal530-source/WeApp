@@ -83,6 +83,21 @@ const RevokedTokenSchema = new Schema(
   { timestamps: true }
 );
 
+const RefreshTokenSchema = new Schema(
+  {
+    tokenHash: { type: String, required: true, unique: true, index: true },
+    jti: { type: String, required: true, unique: true, index: true },
+    userId: { type: String, required: true, index: true },
+    tokenVersion: { type: Number, default: 0 },
+    deviceKey: { type: String, default: '' },
+    expiresAt: { type: Date, required: true, index: { expireAfterSeconds: 0 } },
+    revokedAt: { type: Date, default: null },
+    replacedByJti: { type: String, default: '' }
+  },
+  { timestamps: true }
+);
+RefreshTokenSchema.index({ userId: 1, revokedAt: 1 });
+
 const SecurityAuditLogSchema = new Schema(
   {
     userId: { type: String, default: 'anonymous', index: true },
@@ -104,6 +119,7 @@ module.exports = {
   VerificationCode:
     mongoose.models.VerificationCode || mongoose.model('VerificationCode', VerificationCodeSchema),
   RevokedToken: mongoose.models.RevokedToken || mongoose.model('RevokedToken', RevokedTokenSchema),
+  RefreshToken: mongoose.models.RefreshToken || mongoose.model('RefreshToken', RefreshTokenSchema),
   SecurityAuditLog:
     mongoose.models.SecurityAuditLog || mongoose.model('SecurityAuditLog', SecurityAuditLogSchema)
 };

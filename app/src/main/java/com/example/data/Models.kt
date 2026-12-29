@@ -53,9 +53,14 @@ data class PrivateUser(
     val passwordUpdatedAt: Long? = null,
     val accountStatus: String = "active",
     val privacyPosts: String = "Everyone",
+    val privacyReels: String = "Everyone",
+    val privacyStatus: String = "Everyone",
     val privacyFollow: String = "Everyone",
     val privacyMessage: String = "Everyone",
     val privacyFriends: String = "Everyone",
+    val privacyLastSeen: String = "Everyone",
+    val privacyLeaderboard: String = "Everyone",
+    val privacyProfileInfo: String = "Everyone",
     val privacyTag: String = "Everyone",
     val privacyContact: String = "Only Me",
     val privacyBirthday: String = "Friends",
@@ -106,7 +111,9 @@ data class PublicUser(
     val postsCount: Long = 0L,
     val privacyMessage: String = "Everyone",
     val privacyFollow: String = "Everyone",
+    val privacyFriends: String = "Everyone",
     val searchableByUsername: Boolean = true,
+    val isOnline: Boolean = false,
     val accountStatus: String = "active",
     val visibility: String = "public",
     val createdAt: Long? = null,
@@ -221,6 +228,9 @@ data class FriendProfileData(
     val friendshipStatus: String = "none", // self | friends | pending_sent | pending_received | none
     val pendingRequestId: String = "",
     val canSeeFriendsOnlyPosts: Boolean = false,
+    val canSeeFriendsList: Boolean = true,
+    val canMessage: Boolean = true,
+    val canFollow: Boolean = true,
     val hiddenFriendsOnlyCount: Int = 0,
     val posts: List<Post> = emptyList(),
     val photos: List<String> = emptyList()
@@ -332,6 +342,14 @@ data class ChatThread(
 )
 
 @Keep
+data class CallMeta(
+    val callId: String = "",
+    val callType: String = "voice", // voice | video
+    val status: String = "missed", // completed | missed | rejected | busy | cancelled
+    val durationSec: Int = 0
+)
+
+@Keep
 data class ChatMessage(
     val id: String = "",
     val chatId: String = "",
@@ -339,12 +357,13 @@ data class ChatMessage(
     val senderId: String = "",
     val senderName: String = "",
     val text: String = "",
-    val messageType: String = "text", // text | audio | image | video | document
+    val messageType: String = "text", // text | audio | image | video | document | call
     val mediaUrl: String = "",
     val fileName: String = "",
     val mimeType: String = "",
     val audioDurationSec: Int = 0,
     val waveform: List<Int> = emptyList(),
+    val callMeta: CallMeta? = null,
     val replyToMessageId: String = "",
     val replyToSenderName: String = "",
     val replyToText: String = "",

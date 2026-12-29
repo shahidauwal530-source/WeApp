@@ -991,58 +991,77 @@ fun EditTextItemDialog(
 ) {
     var value by remember(initialText) { mutableStateOf(initialText) }
     val trimmed = value.trim()
-    AlertDialog(
-        onDismissRequest = onDismiss,
+    WeAppFullScreenOverlay(
+        title = title,
+        onDismiss = onDismiss,
         containerColor = pinkMenuContainerColor(),
-        icon = {
-            Icon(Icons.Outlined.Edit, contentDescription = null, tint = WePink)
-        },
-        title = {
-            Text(
-                text = title,
-                color = WePink,
-                fontWeight = FontWeight.Bold
-            )
-        },
-        text = {
+        topBarColor = pinkMenuContainerColor(),
+        titleColor = WePink,
+        backIconTint = WePink,
+        backTestTag = "${testTagPrefix}_back_button",
+        bottomBar = {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                ) {
+                    Text("Cancel", color = WePink, fontWeight = FontWeight.SemiBold)
+                }
+                Button(
+                    onClick = { onSave(trimmed) },
+                    enabled = !isLoading && (allowEmpty || trimmed.isNotEmpty()),
+                    colors = ButtonDefaults.buttonColors(containerColor = WePink),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("${testTagPrefix}_save_button")
+                ) {
+                    if (isLoading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            color = Color.White,
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Text("Save Changes", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             OutlinedTextField(
                 value = value,
                 onValueChange = { value = it.take(maxChars) },
                 placeholder = { Text(placeholder) },
-                minLines = 2,
-                maxLines = 6,
+                minLines = 5,
+                maxLines = 14,
                 shape = RoundedCornerShape(16.dp),
+                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = WePink),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("${testTagPrefix}_input")
             )
-        },
-        confirmButton = {
-            Button(
-                onClick = { onSave(trimmed) },
-                enabled = !isLoading && (allowEmpty || trimmed.isNotEmpty()),
-                colors = ButtonDefaults.buttonColors(containerColor = WePink),
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("${testTagPrefix}_save_button")
-            ) {
-                if (isLoading) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        color = Color.White,
-                        strokeWidth = 2.dp
-                    )
-                } else {
-                    Text("Save Changes", color = Color.White)
-                }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Cancel", color = WePink)
-            }
+            Text(
+                text = "${value.length} / $maxChars",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.align(Alignment.End)
+            )
         }
-    )
+    }
 }
 
 @Composable
@@ -1079,48 +1098,57 @@ fun MessageInfoDialog(
     val deliveredStr = if (deliveredAt > 0L) formatter.format(Date(deliveredAt)) else sentStr
     val readStr = if (readAt > 0L) formatter.format(Date(readAt)) else s.notAvailableYet
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
+    WeAppFullScreenOverlay(
+        title = s.messageInfo,
+        onDismiss = onDismiss,
         containerColor = pinkMenuContainerColor(),
-        icon = { Icon(Icons.Outlined.Info, contentDescription = null, tint = WePurple) },
-        title = {
-            Text(
-                text = s.messageInfo,
-                color = WePurple,
-                fontWeight = FontWeight.Bold
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = WePurple.copy(alpha = 0.08f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = if (message.deletedForEveryone) s.deletedMessageText else message.text.take(120),
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(10.dp),
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                MessageInfoRow(label = s.sentTimeLabel, value = sentStr, icon = Icons.Filled.Done)
-                MessageInfoRow(label = s.deliveredTimeLabel, value = deliveredStr, icon = Icons.Filled.DoneAll)
-                MessageInfoRow(
-                    label = s.readTimeLabel,
-                    value = readStr,
-                    icon = Icons.Filled.DoneAll,
-                    highlight = readAt > 0L
+        topBarColor = pinkMenuContainerColor(),
+        titleColor = WePurple,
+        backIconTint = WePurple,
+        backTestTag = "message_info_back_button"
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = WePurple.copy(alpha = 0.1f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = if (message.deletedForEveryone) s.deletedMessageText else message.text,
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.padding(16.dp)
                 )
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("OK", color = WePurple, fontWeight = FontWeight.Bold)
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    MessageInfoRow(label = s.sentTimeLabel, value = sentStr, icon = Icons.Filled.Done)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+                    MessageInfoRow(label = s.deliveredTimeLabel, value = deliveredStr, icon = Icons.Filled.DoneAll)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+                    MessageInfoRow(
+                        label = s.readTimeLabel,
+                        value = readStr,
+                        icon = Icons.Filled.DoneAll,
+                        highlight = readAt > 0L
+                    )
+                }
             }
         }
-    )
+    }
 }
 
 @Composable

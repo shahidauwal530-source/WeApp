@@ -45,6 +45,7 @@ import com.example.ui.components.EmailVerificationCard
 import com.example.ui.components.WeAppAvatar
 import com.example.ui.components.WeAppButton
 import com.example.ui.components.WeAppEmptyState
+import com.example.ui.components.WeAppFullScreenOverlay
 import com.example.ui.components.WeAppGradientButton
 import com.example.ui.components.WeAppIconButton
 import com.example.ui.components.WeAppOutlinedButton
@@ -335,16 +336,26 @@ fun PrivacySettingsScreen(
         privacyBirthday: String,
         searchableByEmail: Boolean,
         searchableByPhone: Boolean,
-        searchableByUsername: Boolean
+        searchableByUsername: Boolean,
+        privacyReels: String,
+        privacyStatus: String,
+        privacyLastSeen: String,
+        privacyLeaderboard: String,
+        privacyProfileInfo: String
     ) -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
 
     var pPosts by remember(currentUser.userId) { mutableStateOf(currentUser.privacyPosts) }
+    var pReels by remember(currentUser.userId) { mutableStateOf(currentUser.privacyReels) }
+    var pStatus by remember(currentUser.userId) { mutableStateOf(currentUser.privacyStatus) }
     var pFollow by remember(currentUser.userId) { mutableStateOf(currentUser.privacyFollow) }
     var pMessage by remember(currentUser.userId) { mutableStateOf(currentUser.privacyMessage) }
     var pFriends by remember(currentUser.userId) { mutableStateOf(currentUser.privacyFriends) }
+    var pLastSeen by remember(currentUser.userId) { mutableStateOf(currentUser.privacyLastSeen) }
+    var pLeaderboard by remember(currentUser.userId) { mutableStateOf(currentUser.privacyLeaderboard) }
+    var pProfileInfo by remember(currentUser.userId) { mutableStateOf(currentUser.privacyProfileInfo) }
     var pTag by remember(currentUser.userId) { mutableStateOf(currentUser.privacyTag) }
     var pContact by remember(currentUser.userId) { mutableStateOf(currentUser.privacyContact) }
     var pBirthday by remember(currentUser.userId) { mutableStateOf(currentUser.privacyBirthday) }
@@ -368,9 +379,14 @@ fun PrivacySettingsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             PrivacyChoiceCard("Who can see my posts?", listOf("Everyone", "Friends", "Friends of Friends", "Only Me"), pPosts) { pPosts = it }
+            PrivacyChoiceCard("Who can see my reels?", listOf("Everyone", "Friends", "Friends of Friends"), pReels) { pReels = it }
+            PrivacyChoiceCard("Who can see my status?", listOf("Everyone", "Friends", "Friends of Friends"), pStatus) { pStatus = it }
             PrivacyChoiceCard("Who can send friend request / follow me?", listOf("Everyone", "Friends of Friends"), pFollow) { pFollow = it }
             PrivacyChoiceCard("Who can message me?", listOf("Everyone", "Friends", "No One"), pMessage) { pMessage = it }
             PrivacyChoiceCard("Who can see my friends list?", listOf("Everyone", "Friends", "Only Me"), pFriends) { pFriends = it }
+            PrivacyChoiceCard("Who can see last seen / online?", listOf("Everyone", "Friends", "Nobody"), pLastSeen) { pLastSeen = it }
+            PrivacyChoiceCard("Who can see me on leaderboard / challenge me?", listOf("Everyone", "Friends", "Nobody"), pLeaderboard) { pLeaderboard = it }
+            PrivacyChoiceCard("Who can see profile bio / city?", listOf("Everyone", "Friends"), pProfileInfo) { pProfileInfo = it }
             PrivacyChoiceCard("Who can tag me in posts?", listOf("Everyone", "Friends", "No One"), pTag) { pTag = it }
             PrivacyChoiceCard("Who can see my phone number / email?", listOf("Only Me", "Friends"), pContact) { pContact = it }
             PrivacyChoiceCard("Who can see my birthday?", listOf("Everyone", "Friends", "Only Me"), pBirthday) { pBirthday = it }
@@ -396,7 +412,11 @@ fun PrivacySettingsScreen(
                 modifier = Modifier.fillMaxWidth(),
                 testTag = "save_privacy_button",
                 onClick = {
-                    onSavePrivacy(pPosts, pFollow, pMessage, pFriends, pTag, pContact, pBirthday, sEmail, sPhone, sUsername)
+                    onSavePrivacy(
+                        pPosts, pFollow, pMessage, pFriends, pTag, pContact, pBirthday,
+                        sEmail, sPhone, sUsername,
+                        pReels, pStatus, pLastSeen, pLeaderboard, pProfileInfo
+                    )
                 }
             )
             Spacer(Modifier.height(16.dp))
@@ -499,37 +519,75 @@ fun BlockedUsersScreen(
     }
 
     if (showAddDialog) {
-        val users = ((publicUsersState as? UiState.Success)?.data ?: emptyList())
-            .filter { it.userId != currentUser.userId }
-        AlertDialog(
-            onDismissRequest = { showAddDialog = false },
-            title = { Text("Add to $activeTab list") },
-            text = {
-                if (users.isEmpty()) {
-                    Text("No other registered users available.")
-                } else {
-                    LazyColumn(modifier = Modifier.heightIn(max = 280.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(users, key = { it.userId }) { u ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        onSetSafety(u.userId, u.displayName.ifBlank { u.username }, activeTab)
-                                        showAddDialog = false
-                                    }
-                                    .padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                WeAppAvatar(name = u.displayName.ifBlank { u.username }, size = 36.dp)
-                                Text("${u.displayName} (${u.countryFlag} ${u.city})")
+        var query by remember { mutableStateOf("") }
+        val users = remember(publicUsersState, currentUser.userId, query) {
+            val q = query.trim().lowercase()
+            ((publicUsersState as? UiState.Success)?.data ?: emptyList())
+                .filter { it.userId != currentUser.userId }
+                .filter {
+                    q.isEmpty() ||
+                        it.displayName.lowercase().contains(q) ||
+                        it.username.lowercase().contains(q) ||
+                        it.city.lowercase().contains(q)
+                }
+        }
+        WeAppFullScreenOverlay(
+            title = "Add to $activeTab list",
+            subtitle = "Select a person on WeApp",
+            onDismiss = { showAddDialog = false },
+            backTestTag = "safety_add_back_button"
+        ) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Search name or username...") },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = WePurple) },
+                singleLine = true,
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            )
+            if (users.isEmpty()) {
+                WeAppEmptyState(
+                    icon = Icons.Outlined.People,
+                    title = "No users found",
+                    subtitle = "No matching WeApp users available."
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(users, key = { it.userId }) { u ->
+                        val label = u.displayName.ifBlank { u.username }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .clickable {
+                                    onSetSafety(u.userId, label, activeTab)
+                                    showAddDialog = false
+                                }
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            WeAppAvatar(name = label, size = 44.dp, photoUrl = u.photoUrl)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text(
+                                    "@${u.username} • ${u.countryFlag} ${u.city}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }
                 }
-            },
-            confirmButton = { WeAppTextButton(onClick = { showAddDialog = false }) { Text("Close") } }
-        )
+            }
+        }
     }
 }
 
@@ -598,8 +656,8 @@ fun NotificationSettingsScreen(
             if (!systemNotifsEnabled) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = Color(0xFF7B2FF7).copy(alpha = 0.12f),
-                    border = BorderStroke(1.dp, Color(0xFF7B2FF7).copy(alpha = 0.35f)),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("notifications_disabled_banner")
@@ -614,7 +672,7 @@ fun NotificationSettingsScreen(
                         Icon(
                             imageVector = Icons.Filled.NotificationsOff,
                             contentDescription = "Notifications disabled",
-                            tint = Color(0xFF7B2FF7)
+                            tint = MaterialTheme.colorScheme.primary
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -646,7 +704,7 @@ fun NotificationSettingsScreen(
                             },
                             modifier = Modifier.testTag("enable_notifications_banner_button")
                         ) {
-                            Text("Enable", color = Color(0xFF7B2FF7), fontWeight = FontWeight.Bold)
+                            Text("Enable", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -1199,6 +1257,7 @@ private fun SettingsToggleRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PrivacyChoiceCard(
     title: String,
@@ -1213,12 +1272,15 @@ private fun PrivacyChoiceCard(
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(options) { opt ->
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                options.forEach { opt ->
                     FilterChip(
                         selected = selected == opt,
                         onClick = { onSelect(opt) },
-                        label = { Text(opt) }
+                        label = { Text(opt, maxLines = 1, softWrap = false) }
                     )
                 }
             }

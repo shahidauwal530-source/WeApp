@@ -42,9 +42,7 @@ import com.example.media.ReelFilter
 import com.example.media.ReelFilterOverlayCanvas
 import com.example.media.ReelMusicCatalog
 import com.example.media.ReelMusicTrack
-import com.example.ui.theme.WeCyan
-import com.example.ui.theme.WePurple
-import com.example.ui.theme.WeRose
+import com.example.ui.theme.*
 
 @Composable
 fun ReelVideoPlayerBox(
@@ -70,7 +68,7 @@ fun ReelVideoPlayerBox(
             "neon_cyan" -> listOf(Color(0xFF0A192F), Color(0xFF0E7490), Color(0xFF2563EB))
             "sunset_fire" -> listOf(Color(0xFF2D0A1B), Color(0xFF9F1239), Color(0xFF7C3AED))
             "emerald_pulse" -> listOf(Color(0xFF052E16), Color(0xFF047857), Color(0xFF2563EB))
-            else -> listOf(Color(0xFF140B2D), Color(0xFF5B21B6), Color(0xFF1D4ED8))
+            else -> listOf(WeMediaSurfaceCard, WePurpleDark, WeBlue)
         }
         Box(
             modifier = modifier
@@ -420,7 +418,7 @@ fun ReelMusicPickerSheet(
             previewPlayer.release()
             onDismiss()
         },
-        containerColor = Color(0xFF141320),
+        containerColor = WeMediaSurfaceCard,
         contentColor = Color.White
     ) {
         Column(
@@ -463,7 +461,7 @@ fun ReelMusicPickerSheet(
                     val isSelected = track.id == selectedTrack.id
                     val isPreviewing = previewingId == track.id && track.rawResId != null
                     Surface(
-                        color = if (isSelected) WePurple.copy(alpha = 0.28f) else Color(0xFF1F1D30),
+                        color = if (isSelected) WePurple.copy(alpha = 0.28f) else WeMediaSurfaceAlt,
                         shape = RoundedCornerShape(14.dp),
                         border = if (isSelected) BorderStroke(1.5.dp, WeCyan) else null,
                         modifier = Modifier
@@ -486,7 +484,7 @@ fun ReelMusicPickerSheet(
                                 modifier = Modifier
                                     .size(48.dp)
                                     .clip(CircleShape)
-                                    .background(if (track.rawResId == null) Color(0xFF334155) else WePurple)
+                                    .background(if (track.rawResId == null) WeSlate700 else WePurple)
                                     .clickable(enabled = track.rawResId != null) {
                                         if (isPreviewing) {
                                             previewingId = null
@@ -559,7 +557,7 @@ fun DuetStitchOptionSheet(
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = Color(0xFF141320),
+        containerColor = WeMediaSurfaceCard,
         contentColor = Color.White
     ) {
         Column(
@@ -577,7 +575,7 @@ fun DuetStitchOptionSheet(
             )
 
             Surface(
-                color = Color(0xFF1F1D30),
+                color = WeMediaSurfaceAlt,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -618,7 +616,7 @@ fun DuetStitchOptionSheet(
             }
 
             Surface(
-                color = Color(0xFF1F1D30),
+                color = WeMediaSurfaceAlt,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()

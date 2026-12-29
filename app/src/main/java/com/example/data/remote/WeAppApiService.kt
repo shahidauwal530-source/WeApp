@@ -34,6 +34,9 @@ interface WeAppApiService {
     @POST("api/auth/login/verify-2fa")
     suspend fun verifyTwoFactor(@Body body: VerifyTwoFactorRequest): AuthResponse
 
+    @POST("api/auth/refresh")
+    suspend fun refreshAuthToken(@Body body: RefreshTokenRequest): AuthResponse
+
     @POST("api/auth/logout")
     suspend fun logout(@Body body: LogoutRequest): OkResponse
 
@@ -307,6 +310,18 @@ interface WeAppApiService {
         @Body body: ReportItemRequest
     ): OkResponse
 
+    @GET("api/reels/for-you")
+    suspend fun getReelsForYou(
+        @Query("limit") limit: Int = 10,
+        @Query("excludeIds") excludeIds: String? = null
+    ): VideosResponse
+
+    @POST("api/reels/{id}/interaction")
+    suspend fun recordReelInteraction(
+        @Path("id") reelId: String,
+        @Body body: ReelInteractionRequest
+    ): ReelInteractionResponse
+
     @GET("api/reels/saved")
     suspend fun getSavedReels(): VideosResponse
 
@@ -368,6 +383,30 @@ interface WeAppApiService {
 
     @POST("api/games/challenges/{challengeId}/complete")
     suspend fun completeChallenge(@Path("challengeId") challengeId: String): OkResponse
+
+    @POST("api/games/invite")
+    suspend fun sendTeamInvite(@Body body: TeamInviteRequest): OkResponse
+
+    @GET("api/games/leaderboard")
+    suspend fun getLeaderboard(
+        @Query("scope") scope: String = "friends",
+        @Query("period") period: String = "week",
+        @Query("game") game: String = "ALL"
+    ): LeaderboardResponse
+
+    @GET("api/games/matchmaking")
+    suspend fun findMatchmakingOpponents(
+        @Query("gameName") gameName: String = "ALL",
+        @Query("waitSeconds") waitSeconds: Int = 0
+    ): MatchmakingResponse
+
+    @GET("api/games/find-team")
+    suspend fun findTeamCandidates(
+        @Query("gameName") gameName: String = "ALL"
+    ): FindTeamResponse
+
+    @GET("api/games/live-matches")
+    suspend fun getLiveMatches(): LiveMatchesResponse
 
     // --- Chats ---
 
@@ -599,7 +638,27 @@ interface WeAppApiService {
     @HTTP(method = "DELETE", path = "api/safety/push-token", hasBody = true)
     suspend fun removePushToken(@Body body: RegisterPushTokenRequest): OkResponse
 
+    // --- Calls & WebRTC ---
+
+    @GET("api/calls/ice-servers")
+    suspend fun getCallIceServers(): IceServersResponse
+
+    @POST("api/calls/invite")
+    suspend fun sendCallInviteHttp(@Body body: CallInviteRequest): CallInviteResponse
+
+    @POST("api/calls/reject")
+    suspend fun rejectCallHttp(@Body body: CallRejectRequest): OkResponse
+
+    @POST("api/calls/log")
+    suspend fun saveCallLogHttp(@Body body: CallLogRequest): ChatMessageResponse
+
     // --- Media Upload ---
+
+    @POST("api/upload/signature")
+    suspend fun requestUploadSignature(@Body body: UploadSignatureRequest): UploadSignatureResponse
+
+    @POST("api/upload/complete")
+    suspend fun completeSignedUpload(@Body body: UploadCompleteRequest): UploadCompleteResponse
 
     @POST("api/upload")
     suspend fun uploadMedia(@Body body: UploadMediaRequest): UploadMediaResponse
