@@ -476,5 +476,6 @@ class LocalCacheStore(context: Context) {
             OutboxMediaStore.deleteLocalFiles(it.localMediaPath, it.localThumbPath)
         }
         outboxDao.clearAll()
+        db.unreadNotificationDao().deleteAll()
     }
 }

@@ -278,8 +278,8 @@ object FirebaseAuthSyncService {
             }
             val syncedUser = syncResponse.user
                 ?: return DirectFirebaseAuthOutcome.Failure("Could not sync your Firebase account with WeApp server.")
-            val sessionToken = syncResponse.token.ifBlank { idToken }
-            ApiClient.setAuthToken(sessionToken)
+            val sessionToken = syncResponse.resolvedAccessToken().ifBlank { idToken }
+            ApiClient.setTokens(sessionToken, syncResponse.refreshToken)
             FindFriendRepository(context.applicationContext)
                 .syncCurrentUserDirectoryProfile(fbUser.uid, syncedUser)
 

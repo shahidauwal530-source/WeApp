@@ -49,9 +49,16 @@ class ChatNotificationActionReceiver : BroadcastReceiver() {
     private suspend fun handleInlineReply(context: Context, chatId: String, replyText: String) {
         val prefs = UserPreferencesDataStore(context).prefsFlow.first()
         val token = prefs.authToken.trim()
-        if (token.isEmpty()) return
+        val refresh = prefs.refreshToken.trim()
+        if (token.isEmpty() && refresh.isEmpty()) return
 
-        ApiClient.configure(prefs.apiBaseUrl, token)
+        val store = UserPreferencesDataStore(context)
+        ApiClient.onTokensRotated = { newAccess, newRefresh ->
+            kotlinx.coroutines.runBlocking {
+                runCatching { store.updateTokens(newAccess, newRefresh) }
+            }
+        }
+        ApiClient.configure(prefs.apiBaseUrl, token, refresh)
         val response = runCatching {
             ApiClient.service().sendChatMessage(
                 chatId = chatId,
@@ -75,8 +82,15 @@ class ChatNotificationActionReceiver : BroadcastReceiver() {
     private suspend fun handleMarkAsRead(context: Context, chatId: String) {
         val prefs = UserPreferencesDataStore(context).prefsFlow.first()
         val token = prefs.authToken.trim()
-        if (token.isNotEmpty()) {
-            ApiClient.configure(prefs.apiBaseUrl, token)
+        val refresh = prefs.refreshToken.trim()
+        if (token.isNotEmpty() || refresh.isNotEmpty()) {
+            val store = UserPreferencesDataStore(context)
+            ApiClient.onTokensRotated = { newAccess, newRefresh ->
+                kotlinx.coroutines.runBlocking {
+                    runCatching { store.updateTokens(newAccess, newRefresh) }
+                }
+            }
+            ApiClient.configure(prefs.apiBaseUrl, token, refresh)
             runCatching { ApiClient.service().markConversationRead(chatId) }
         }
         WeAppFirebaseMessagingService.clearChatNotifications(context, chatId)

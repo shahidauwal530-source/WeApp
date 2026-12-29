@@ -34,6 +34,9 @@ interface WeAppApiService {
     @POST("api/auth/login/verify-2fa")
     suspend fun verifyTwoFactor(@Body body: VerifyTwoFactorRequest): AuthResponse
 
+    @POST("api/auth/refresh")
+    suspend fun refreshAuthToken(@Body body: RefreshTokenRequest): AuthResponse
+
     @POST("api/auth/logout")
     suspend fun logout(@Body body: LogoutRequest): OkResponse
 

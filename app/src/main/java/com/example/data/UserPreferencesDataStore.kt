@@ -284,6 +284,7 @@ data class LocalAppPrefs(
     val rememberSession: Boolean = true,
     val lastSignedInHint: String = "",
     val authToken: String = "",
+    val refreshToken: String = "",
     val authUserId: String = "",
     val apiBaseUrl: String = BuildConfig.WEAPP_API_BASE_URL,
     val themeMode: String = "light",
@@ -308,6 +309,7 @@ class UserPreferencesDataStore(context: Context) {
         val REMEMBER_SESSION = booleanPreferencesKey("remember_session")
         val LAST_SIGN_IN_HINT = stringPreferencesKey("last_sign_in_hint")
         val AUTH_TOKEN = stringPreferencesKey("auth_token")
+        val REFRESH_TOKEN = stringPreferencesKey("refresh_token")
         val AUTH_USER_ID = stringPreferencesKey("auth_user_id")
         val API_BASE_URL = stringPreferencesKey("api_base_url")
         val THEME_MODE = stringPreferencesKey("theme_mode")
@@ -336,6 +338,7 @@ class UserPreferencesDataStore(context: Context) {
                 rememberSession = prefs[Keys.REMEMBER_SESSION] ?: true,
                 lastSignedInHint = prefs[Keys.LAST_SIGN_IN_HINT] ?: "",
                 authToken = prefs[Keys.AUTH_TOKEN] ?: "",
+                refreshToken = prefs[Keys.REFRESH_TOKEN] ?: "",
                 authUserId = prefs[Keys.AUTH_USER_ID] ?: "",
                 apiBaseUrl = normalizeApiBaseUrl(prefs[Keys.API_BASE_URL] ?: BuildConfig.WEAPP_API_BASE_URL),
                 themeMode = prefs[Keys.THEME_MODE] ?: "light",
@@ -352,16 +355,35 @@ class UserPreferencesDataStore(context: Context) {
             )
         }
 
-    suspend fun saveAuthSession(token: String, userId: String) {
+    suspend fun saveAuthSession(token: String, userId: String, refreshToken: String? = null) {
         dataStore.edit { prefs ->
             prefs[Keys.AUTH_TOKEN] = token.trim()
             prefs[Keys.AUTH_USER_ID] = userId.trim()
+            if (refreshToken != null) {
+                val cleanRefresh = refreshToken.trim()
+                if (cleanRefresh.isNotEmpty()) {
+                    prefs[Keys.REFRESH_TOKEN] = cleanRefresh
+                } else {
+                    prefs.remove(Keys.REFRESH_TOKEN)
+                }
+            }
+        }
+    }
+
+    suspend fun updateTokens(accessToken: String, refreshToken: String) {
+        dataStore.edit { prefs ->
+            prefs[Keys.AUTH_TOKEN] = accessToken.trim()
+            val cleanRefresh = refreshToken.trim()
+            if (cleanRefresh.isNotEmpty()) {
+                prefs[Keys.REFRESH_TOKEN] = cleanRefresh
+            }
         }
     }
 
     suspend fun clearAuthSession() {
         dataStore.edit { prefs ->
             prefs.remove(Keys.AUTH_TOKEN)
+            prefs.remove(Keys.REFRESH_TOKEN)
             prefs.remove(Keys.AUTH_USER_ID)
         }
     }

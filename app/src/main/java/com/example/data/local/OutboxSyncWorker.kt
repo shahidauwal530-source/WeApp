@@ -42,10 +42,10 @@ class OutboxSyncWorker(
         // Hydrate ApiClient if worker woke after process death
         val prefs = prefsStore.prefsFlow.first()
         if (ApiClient.getAuthToken().isNullOrBlank()) {
-            if (prefs.authToken.isBlank()) {
+            if (prefs.authToken.isBlank() && prefs.refreshToken.isBlank()) {
                 return Result.success()
             }
-            ApiClient.configure(prefs.apiBaseUrl, prefs.authToken)
+            ApiClient.configure(prefs.apiBaseUrl, prefs.authToken, prefs.refreshToken)
         }
 
         val cloudName = prefs.cloudinaryCloudName.ifBlank { BuildConfig.CLOUDINARY_CLOUD_NAME }

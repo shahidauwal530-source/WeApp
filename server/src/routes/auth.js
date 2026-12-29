@@ -6,15 +6,21 @@ const {
   User,
   LoginSession,
   VerificationCode,
+  RefreshToken,
   toPrivateUser
 } = require('../models');
 const {
   requireAuth,
   verifyFirebaseToken,
-  signAuthToken,
+  hashToken,
+  issueTokenPair,
   signChallengeToken,
   verifyChallengeToken,
-  revokeJwtToken
+  verifyRefreshTokenFull,
+  authenticateTokenString,
+  revokeJwtToken,
+  revokeRefreshToken,
+  revokeAllUserRefreshTokens
 } = require('../middleware/auth');
 const { verifyFirebaseIdTokenStrict } = require('../config/firebase');
 const { sendEmailOtpMessage } = require('../services/emailService');
@@ -56,6 +62,14 @@ const otpLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'Too many OTP requests. Please wait a few minutes before retrying.' }
+});
+
+const refreshLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many session refresh requests. Please try again shortly.' }
 });
 
 function isValidStrongPassword(password) {
@@ -264,11 +278,15 @@ router.post('/register', authLimiter, async (req, res, next) => {
       rankPoints: 0
     });
 
-    await upsertLoginSession(userId, req, created);
-    const token = signAuthToken(userId, created.tokenVersion || 0);
+    const deviceKey = await upsertLoginSession(userId, req, created);
+    const pair = await issueTokenPair(userId, created.tokenVersion || 0, deviceKey);
 
     return res.status(201).json({
-      token,
+      token: pair.token,
+      accessToken: pair.accessToken,
+      refreshToken: pair.refreshToken,
+      expiresIn: pair.expiresIn,
+      refreshExpiresIn: pair.refreshExpiresIn,
       user: toPrivateUser(created.toObject()),
       isNewUser: true,
       userId
@@ -398,7 +416,7 @@ router.post('/login', authLimiter, async (req, res, next) => {
       });
     }
 
-    await upsertLoginSession(user.userId, req, user);
+    const deviceKey = await upsertLoginSession(user.userId, req, user);
     if (user.loginAlertsEnabled !== false) {
       notifyUser({
         receiverId: user.userId,
@@ -410,9 +428,13 @@ router.post('/login', authLimiter, async (req, res, next) => {
       }).catch(() => {});
     }
 
-    const token = signAuthToken(user.userId, user.tokenVersion || 0);
+    const pair = await issueTokenPair(user.userId, user.tokenVersion || 0, deviceKey);
     return res.json({
-      token,
+      token: pair.token,
+      accessToken: pair.accessToken,
+      refreshToken: pair.refreshToken,
+      expiresIn: pair.expiresIn,
+      refreshExpiresIn: pair.refreshExpiresIn,
       user: toPrivateUser(user.toObject()),
       isNewUser: false,
       userId: user.userId
@@ -456,10 +478,14 @@ router.post('/login/verify-2fa', authLimiter, async (req, res, next) => {
     if (!user || user.accountStatus === 'deleted') {
       return res.status(404).json({ error: 'Account not found.' });
     }
-    await upsertLoginSession(user.userId, req, user);
-    const token = signAuthToken(user.userId, user.tokenVersion || 0);
+    const deviceKey = await upsertLoginSession(user.userId, req, user);
+    const pair = await issueTokenPair(user.userId, user.tokenVersion || 0, deviceKey);
     return res.json({
-      token,
+      token: pair.token,
+      accessToken: pair.accessToken,
+      refreshToken: pair.refreshToken,
+      expiresIn: pair.expiresIn,
+      refreshExpiresIn: pair.refreshExpiresIn,
       user: toPrivateUser(user.toObject()),
       isNewUser: false,
       userId: user.userId
@@ -581,11 +607,15 @@ router.post('/google', authLimiter, async (req, res, next) => {
       await user.save();
     }
 
-    await upsertLoginSession(user.userId, req, user);
-    const token = signAuthToken(user.userId, user.tokenVersion || 0);
+    const deviceKey = await upsertLoginSession(user.userId, req, user);
+    const pair = await issueTokenPair(user.userId, user.tokenVersion || 0, deviceKey);
 
     return res.json({
-      token,
+      token: pair.token,
+      accessToken: pair.accessToken,
+      refreshToken: pair.refreshToken,
+      expiresIn: pair.expiresIn,
+      refreshExpiresIn: pair.refreshExpiresIn,
       user: toPrivateUser(user.toObject()),
       isNewUser,
       userId: user.userId
@@ -732,10 +762,14 @@ router.post('/verify-phone-otp', authLimiter, async (req, res, next) => {
       await user.save();
     }
 
-    await upsertLoginSession(user.userId, req, user);
-    const token = signAuthToken(user.userId, user.tokenVersion || 0);
+    const deviceKey = await upsertLoginSession(user.userId, req, user);
+    const pair = await issueTokenPair(user.userId, user.tokenVersion || 0, deviceKey);
     return res.json({
-      token,
+      token: pair.token,
+      accessToken: pair.accessToken,
+      refreshToken: pair.refreshToken,
+      expiresIn: pair.expiresIn,
+      refreshExpiresIn: pair.refreshExpiresIn,
       user: toPrivateUser(user.toObject()),
       isNewUser,
       userId: user.userId
@@ -819,10 +853,14 @@ router.post('/sync-user', verifyFirebaseToken, async (req, res, next) => {
       await user.save();
     }
 
-    await upsertLoginSession(user.userId, req, user);
-    const token = signAuthToken(user.userId, user.tokenVersion || 0);
+    const deviceKey = await upsertLoginSession(user.userId, req, user);
+    const pair = await issueTokenPair(user.userId, user.tokenVersion || 0, deviceKey);
     return res.json({
-      token,
+      token: pair.token,
+      accessToken: pair.accessToken,
+      refreshToken: pair.refreshToken,
+      expiresIn: pair.expiresIn,
+      refreshExpiresIn: pair.refreshExpiresIn,
       user: toPrivateUser(user.toObject()),
       isNewUser,
       userId: user.userId
@@ -832,29 +870,125 @@ router.post('/sync-user', verifyFirebaseToken, async (req, res, next) => {
   }
 });
 
-router.post('/logout', requireAuth, async (req, res, next) => {
+router.post('/refresh', refreshLimiter, async (req, res, next) => {
   try {
-    const allDevices = Boolean(req.body?.allDevices);
-    const deviceKey = cleanString(req.body?.deviceKey || req.clientDeviceKey, 80);
-    const fcmToken = cleanString(req.body?.fcmToken, 512, '');
-
-    if (req.authTokenPayload) {
-      await revokeJwtToken(req.authTokenPayload);
+    const rawRefreshToken = cleanString(req.body?.refreshToken, 4096);
+    if (!rawRefreshToken) {
+      return res.status(401).json({ error: 'Refresh token is required.' });
     }
 
-    if (allDevices) {
-      await User.updateOne(
-        { userId: req.userId },
-        { $inc: { tokenVersion: 1 }, $set: { fcmToken: '', fcmTokens: [] } }
-      );
-      await LoginSession.updateMany({ userId: req.userId }, { $set: { activeFlag: false } });
-    } else {
-      if (fcmToken) {
-        await User.updateOne({ userId: req.userId }, { $pull: { fcmTokens: fcmToken } });
-        await User.updateOne({ userId: req.userId, fcmToken }, { $set: { fcmToken: '' } });
+    let decoded;
+    try {
+      decoded = verifyRefreshTokenFull(rawRefreshToken);
+    } catch (_) {
+      return res.status(401).json({ error: 'Session expired. Please sign in again.' });
+    }
+
+    const tokenHash = hashToken(rawRefreshToken);
+    const stored = await RefreshToken.findOne({ tokenHash }).lean();
+    if (!stored || !stored.expiresAt || new Date(stored.expiresAt).getTime() <= Date.now()) {
+      return res.status(401).json({ error: 'Session expired. Please sign in again.' });
+    }
+
+    if (stored.revokedAt) {
+      await revokeAllUserRefreshTokens(stored.userId);
+      await logSecurityEvent({
+        userId: stored.userId,
+        action: 'REFRESH_TOKEN_REUSE',
+        severity: 'critical',
+        req,
+        details: { jti: stored.jti }
+      });
+      return res.status(401).json({ error: 'Session was revoked for security. Please sign in again.' });
+    }
+
+    const user = await User.findOne({
+      $or: [{ userId: decoded.sub }, { firebaseUid: decoded.sub }]
+    }).lean();
+    if (!user || user.accountStatus === 'deleted') {
+      await RefreshToken.updateOne({ _id: stored._id }, { $set: { revokedAt: new Date() } });
+      return res.status(401).json({ error: 'Account no longer active. Please sign in again.' });
+    }
+
+    if (Number(decoded.tv || 0) !== Number(user.tokenVersion || 0)) {
+      await RefreshToken.updateOne({ _id: stored._id }, { $set: { revokedAt: new Date() } });
+      return res.status(401).json({ error: 'Session invalidated. Please sign in again.' });
+    }
+
+    const deviceKey = cleanString(req.body?.deviceKey || getDeviceKey(req) || stored.deviceKey, 80);
+    const nextPair = await issueTokenPair(user.userId, user.tokenVersion || 0, deviceKey);
+    const rotated = await RefreshToken.findOneAndUpdate(
+      { _id: stored._id, revokedAt: null },
+      { $set: { revokedAt: new Date(), replacedByJti: nextPair.refreshJti } },
+      { new: true }
+    );
+
+    if (!rotated) {
+      await RefreshToken.deleteOne({ jti: nextPair.refreshJti }).catch(() => {});
+      return res.status(401).json({ error: 'Session already refreshed. Please retry.' });
+    }
+
+    return res.json({
+      token: nextPair.token,
+      accessToken: nextPair.accessToken,
+      refreshToken: nextPair.refreshToken,
+      expiresIn: nextPair.expiresIn,
+      refreshExpiresIn: nextPair.refreshExpiresIn,
+      user: toPrivateUser(user),
+      userId: user.userId
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/logout', async (req, res, next) => {
+  try {
+    const allDevices = Boolean(req.body?.allDevices);
+    const deviceKey = cleanString(req.body?.deviceKey || getDeviceKey(req), 80);
+    const fcmToken = cleanString(req.body?.fcmToken, 512, '');
+    const rawRefreshToken = cleanString(req.body?.refreshToken, 4096);
+
+    const authHeader = (req.headers && req.headers.authorization) || '';
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+
+    let userId = '';
+    if (bearerToken) {
+      const authResult = await authenticateTokenString(bearerToken);
+      if (authResult.ok) {
+        userId = authResult.userId;
+        if (authResult.authTokenPayload) {
+          await revokeJwtToken(authResult.authTokenPayload);
+        }
       }
-      if (deviceKey) {
-        await LoginSession.updateMany({ userId: req.userId, deviceKey }, { $set: { activeFlag: false } });
+    }
+
+    if (rawRefreshToken) {
+      try {
+        const decodedRefresh = verifyRefreshTokenFull(rawRefreshToken);
+        if (!userId) userId = decodedRefresh.sub;
+      } catch (_) {
+        // Proceed with hash revocation even if JWT expired
+      }
+      await revokeRefreshToken(rawRefreshToken);
+    }
+
+    if (userId) {
+      if (allDevices) {
+        await User.updateOne(
+          { userId },
+          { $inc: { tokenVersion: 1 }, $set: { fcmToken: '', fcmTokens: [] } }
+        );
+        await revokeAllUserRefreshTokens(userId);
+        await LoginSession.updateMany({ userId }, { $set: { activeFlag: false } });
+      } else {
+        if (fcmToken) {
+          await User.updateOne({ userId }, { $pull: { fcmTokens: fcmToken } });
+          await User.updateOne({ userId, fcmToken }, { $set: { fcmToken: '' } });
+        }
+        if (deviceKey) {
+          await LoginSession.updateMany({ userId, deviceKey }, { $set: { activeFlag: false } });
+        }
       }
     }
 
@@ -916,8 +1050,14 @@ router.put('/password', requireAuth, async (req, res, next) => {
     user.tokenVersion = Number(user.tokenVersion || 0) + 1;
     await user.save();
 
-    const newToken = signAuthToken(user.userId, user.tokenVersion);
-    return res.json({ ok: true, token: newToken });
+    await revokeAllUserRefreshTokens(user.userId);
+    const pair = await issueTokenPair(user.userId, user.tokenVersion, getDeviceKey(req));
+    return res.json({
+      ok: true,
+      token: pair.token,
+      accessToken: pair.accessToken,
+      refreshToken: pair.refreshToken
+    });
   } catch (err) {
     return next(err);
   }
@@ -1077,6 +1217,7 @@ router.post('/forgot-password/reset', authLimiter, async (req, res, next) => {
       { new: true }
     );
     if (!user) return res.status(404).json({ error: 'Account not found.' });
+    await revokeAllUserRefreshTokens(user.userId);
     await LoginSession.updateMany({ userId: user.userId }, { $set: { activeFlag: false } });
 
     return res.json({ ok: true });

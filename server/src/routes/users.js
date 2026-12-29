@@ -18,7 +18,12 @@ const {
   toPublicUser,
   serializeEntity
 } = require('../models');
-const { requireAuth, verifyChallengeToken, signAuthToken } = require('../middleware/auth');
+const {
+  requireAuth,
+  verifyChallengeToken,
+  issueTokenPair,
+  revokeAllUserRefreshTokens
+} = require('../middleware/auth');
 const { cleanString, cleanBoolean, sanitizeHttpsMediaUrl, rejectSuspiciousPayload } = require('../middleware/sanitize');
 const { getBlockedUserIdsFor, areUsersBlocked } = require('../utils/blocks');
 const {
@@ -435,8 +440,14 @@ router.delete('/me/sessions/others', requireAuth, async (req, res, next) => {
       { $inc: { tokenVersion: 1 } },
       { new: true }
     ).lean();
-    const token = signAuthToken(req.userId, updated?.tokenVersion || 0);
-    return res.json({ ok: true, token });
+    await revokeAllUserRefreshTokens(req.userId);
+    const pair = await issueTokenPair(req.userId, updated?.tokenVersion || 0, currentDeviceKey);
+    return res.json({
+      ok: true,
+      token: pair.token,
+      accessToken: pair.accessToken,
+      refreshToken: pair.refreshToken
+    });
   } catch (err) {
     return next(err);
   }
@@ -448,6 +459,7 @@ router.post('/me/deactivate', requireAuth, async (req, res, next) => {
       { userId: req.userId },
       { $set: { accountStatus: 'deactivated' }, $inc: { tokenVersion: 1 } }
     );
+    await revokeAllUserRefreshTokens(req.userId);
     await LoginSession.updateMany({ userId: req.userId }, { $set: { activeFlag: false } });
     return res.json({ ok: true });
   } catch (err) {
@@ -482,6 +494,7 @@ router.delete('/me', requireAuth, async (req, res, next) => {
       VideoReel.deleteMany({ authorId: req.userId }),
       Comment.deleteMany({ authorId: req.userId }),
       LoginSession.deleteMany({ userId: req.userId }),
+      revokeAllUserRefreshTokens(req.userId),
       SafetyListEntry.deleteMany({ $or: [{ userId: req.userId }, { targetUserId: req.userId }] }),
       UserFollow.deleteMany({ $or: [{ userId: req.userId }, { targetUserId: req.userId }] })
     ]);

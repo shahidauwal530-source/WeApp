@@ -168,10 +168,11 @@ fun SignUpScreen(
                 } else {
                     val cleanEmail = signUpEmail.trim().lowercase()
                     val rawPassword = signUpPassword
-                    ApiClient.setAuthToken(response.token)
+                    val accessToken = response.resolvedAccessToken()
+                    ApiClient.setTokens(accessToken, response.refreshToken)
                     FirebaseAuthSyncService.syncSignUpWithFirebase(
                         context = context,
-                        backendToken = response.token,
+                        backendToken = accessToken,
                         email = cleanEmail,
                         password = rawPassword,
                         user = user,
@@ -179,7 +180,7 @@ fun SignUpScreen(
                     )
                     signUpPassword = ""
                     signUpConfirmPassword = ""
-                    onRegisterSuccess(response.token, user)
+                    onRegisterSuccess(accessToken, user)
                 }
             } catch (e: CancellationException) {
                 throw e

@@ -1626,9 +1626,10 @@ class WeAppRepository(
                 confirmPassword = confirmPassword
             )
         )
-        if (res.token.isNotBlank()) {
-            ApiClient.setAuthToken(res.token)
-            onAuthTokenRotated(res.token)
+        val nextToken = res.resolvedAccessToken()
+        if (nextToken.isNotBlank()) {
+            ApiClient.setTokens(nextToken, res.refreshToken.ifBlank { null })
+            onAuthTokenRotated(nextToken)
         }
         FirebaseAuthSyncService.updateCurrentFirebasePasswordIfInitialized(newPassword)
         runCatching {
@@ -1677,9 +1678,10 @@ class WeAppRepository(
 
     suspend fun revokeOtherSessions(): Result<Unit> = runApiMutation {
         val res = api().revokeOtherSessions(ApiClient.currentDeviceKey())
-        if (res.token.isNotBlank()) {
-            ApiClient.setAuthToken(res.token)
-            onAuthTokenRotated(res.token)
+        val nextToken = res.resolvedAccessToken()
+        if (nextToken.isNotBlank()) {
+            ApiClient.setTokens(nextToken, res.refreshToken.ifBlank { null })
+            onAuthTokenRotated(nextToken)
         }
         _sessions.value = api().getSessions().sessions
     }

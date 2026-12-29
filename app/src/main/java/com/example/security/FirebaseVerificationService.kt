@@ -282,7 +282,7 @@ object FirebaseVerificationService {
             if (phoneRes.token.isBlank() || serverUser == null) {
                 FirebaseVerifyCodeResult.Error("Could not confirm phone verification with server.")
             } else {
-                ApiClient.setAuthToken(phoneRes.token)
+                ApiClient.setTokens(phoneRes.resolvedAccessToken(), phoneRes.refreshToken)
                 FirebaseAuthSyncService.ensureFirebaseUserLinkedWithBackend(
                     context = context,
                     backendToken = phoneRes.token,

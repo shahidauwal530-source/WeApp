@@ -224,10 +224,11 @@ fun SignInScreen(
                         errorMessage = "Unable to start login session. Please try again."
                     }
                     else -> {
-                        ApiClient.setAuthToken(response.token)
+                        val accessToken = response.resolvedAccessToken()
+                        ApiClient.setTokens(accessToken, response.refreshToken)
                         FirebaseAuthSyncService.syncSignInWithFirebase(
                             context = context,
-                            backendToken = response.token,
+                            backendToken = accessToken,
                             password = rawPassword,
                             user = user,
                             customToken = response.firebaseCustomToken
@@ -235,7 +236,7 @@ fun SignInScreen(
                         val savedHint = activeIdentifier.ifBlank { user.email.ifBlank { user.phone } }
                         signInPassword = ""
                         onRememberSessionChanged(rememberSession, savedHint)
-                        onLoginSuccess(response.token, user, rememberSession, savedHint)
+                        onLoginSuccess(accessToken, user, rememberSession, savedHint)
                     }
                 }
             } catch (e: CancellationException) {
@@ -902,15 +903,16 @@ private fun TwoFactorLoginDialog(
                     isError = true
                     statusMessage = "Could not complete 2FA verification."
                 } else {
-                    ApiClient.setAuthToken(res.token)
+                    val accessToken = res.resolvedAccessToken()
+                    ApiClient.setTokens(accessToken, res.refreshToken)
                     FirebaseAuthSyncService.syncSignInWithFirebase(
                         context = context,
-                        backendToken = res.token,
+                        backendToken = accessToken,
                         password = passwordForFirebaseSync,
                         user = user,
                         customToken = res.firebaseCustomToken
                     )
-                    onVerified(res.token, user)
+                    onVerified(accessToken, user)
                 }
             } catch (e: CancellationException) {
                 throw e

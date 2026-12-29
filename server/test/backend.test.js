@@ -1295,5 +1295,218 @@ test('FCM notification service builds real chat/social data maps and sends data-
   }
 });
 
+test('90-day refresh tokens are SHA-256 hashed, rotate atomically, revoke on reuse, and revoke on logout', async () => {
+  const tokenDocs = [];
+  let seq = 1;
+  const mockRefreshTokenModel = {
+    async create(doc) {
+      const saved = { _id: `rt_${seq++}`, revokedAt: null, replacedByJti: '', ...doc };
+      tokenDocs.push(saved);
+      return saved;
+    },
+    findOne(query) {
+      const match = tokenDocs.find((d) =>
+        query.tokenHash ? d.tokenHash === query.tokenHash : d.jti === query.jti
+      ) || null;
+      return { lean: async () => (match ? { ...match } : null) };
+    },
+    async findOneAndUpdate(filter, update) {
+      const match = tokenDocs.find((d) => d._id === filter._id && (filter.revokedAt === null ? d.revokedAt === null : true));
+      if (!match) return null;
+      Object.assign(match, update.$set || {});
+      return { ...match };
+    },
+    async updateOne(filter, update) {
+      const match = tokenDocs.find((d) =>
+        (filter.tokenHash ? d.tokenHash === filter.tokenHash : true) &&
+        (filter._id ? d._id === filter._id : true) &&
+        (filter.revokedAt === null ? d.revokedAt === null : true)
+      );
+      if (match) Object.assign(match, update.$set || {});
+      return { modifiedCount: match ? 1 : 0 };
+    },
+    async updateMany(filter, update) {
+      let count = 0;
+      for (const d of tokenDocs) {
+        if (d.userId === filter.userId && (filter.revokedAt === null ? d.revokedAt === null : true)) {
+          Object.assign(d, update.$set || {});
+          count += 1;
+        }
+      }
+      return { modifiedCount: count };
+    },
+    async deleteOne(filter) {
+      const idx = tokenDocs.findIndex((d) => d.jti === filter.jti);
+      if (idx >= 0) tokenDocs.splice(idx, 1);
+      return { deletedCount: idx >= 0 ? 1 : 0 };
+    }
+  };
+
+  const mockUser = {
+    userId: 'u_persist_1',
+    tokenVersion: 2,
+    accountStatus: 'active',
+    username: 'persistuser',
+    displayName: 'Persist User'
+  };
+
+  const originalLoad = Module._load;
+  Module._load = function mockAuthLoad(request, parent, isMain) {
+    if (request === 'jsonwebtoken') {
+      const cryptoMod = require('crypto');
+      const b64u = (str) => Buffer.from(str).toString('base64url');
+      return {
+        sign(payload, secret, opts = {}) {
+          const header = b64u(JSON.stringify({ alg: opts.algorithm || 'HS256', typ: 'JWT' }));
+          const expOffset = opts.expiresIn === '90d' ? 90 * 24 * 3600 : 7 * 24 * 3600;
+          const body = b64u(JSON.stringify({ ...payload, exp: Math.floor(Date.now() / 1000) + expOffset }));
+          const sig = cryptoMod.createHmac('sha256', secret).update(`${header}.${body}`).digest('base64url');
+          return `${header}.${body}.${sig}`;
+        },
+        verify(token, secret, opts = {}) {
+          const parts = String(token || '').split('.');
+          if (parts.length !== 3) throw new Error('Malformed token');
+          const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+          if (opts.algorithms && !opts.algorithms.includes(header.alg)) throw new Error('Bad alg');
+          const expected = cryptoMod.createHmac('sha256', secret).update(`${parts[0]}.${parts[1]}`).digest('base64url');
+          if (parts[2] !== expected) throw new Error('Invalid signature');
+          const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+          if (payload.exp && payload.exp <= Math.floor(Date.now() / 1000)) throw new Error('Expired');
+          return payload;
+        }
+      };
+    }
+    if (request === 'express') {
+      return {
+        Router() {
+          const stack = [];
+          const router = {
+            stack,
+            get(routePath, ...handlers) { stack.push({ route: { path: routePath, method: 'get', stack: handlers.map((handle) => ({ handle })) } }); },
+            post(routePath, ...handlers) { stack.push({ route: { path: routePath, method: 'post', stack: handlers.map((handle) => ({ handle })) } }); },
+            put(routePath, ...handlers) { stack.push({ route: { path: routePath, method: 'put', stack: handlers.map((handle) => ({ handle })) } }); }
+          };
+          return router;
+        }
+      };
+    }
+    if (request === 'express-rate-limit') {
+      return () => (_req, _res, next) => next();
+    }
+    if (request === 'bcryptjs') {
+      return { hash: async (v) => `h_${v}`, compare: async () => true };
+    }
+    if (request === '../middleware/sanitize') {
+      return {
+        cleanString: (v, max = 500, def = '') => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : def),
+        sanitizeHttpsMediaUrl: (v) => v || '',
+        rejectSuspiciousPayload: async () => false
+      };
+    }
+    if (request === '../models') {
+      return {
+        User: {
+          findOne: () => ({ lean: async () => ({ ...mockUser }) }),
+          updateOne: async () => ({})
+        },
+        RevokedToken: {
+          findOneAndUpdate: async () => ({}),
+          exists: async () => false
+        },
+        RefreshToken: mockRefreshTokenModel,
+        LoginSession: {
+          updateMany: async () => ({})
+        },
+        VerificationCode: {},
+        toPrivateUser: (u) => ({ userId: u.userId, username: u.username, displayName: u.displayName })
+      };
+    }
+    if (request === '../utils/securityAudit') {
+      return {
+        getClientIp: () => '127.0.0.1',
+        getDeviceKey: () => 'dev_test',
+        logSecurityEvent: async () => {}
+      };
+    }
+    if (request === '../config/firebase') {
+      return { verifyFirebaseIdTokenStrict: async () => { throw new Error('unused'); } };
+    }
+    if (request === '../services/emailService') {
+      return { sendEmailOtpMessage: async () => ({ sent: false }) };
+    }
+    if (request === '../services/notificationService') {
+      return { notifyUser: async () => {} };
+    }
+    return originalLoad.call(this, request, parent, isMain);
+  };
+
+  try {
+    const mwPath = path.join(serverRoot, 'src/middleware/auth.js');
+    const routePath = path.join(serverRoot, 'src/routes/auth.js');
+    delete require.cache[mwPath];
+    delete require.cache[routePath];
+    const authMw = require(mwPath);
+    const authRouter = require(routePath);
+
+    // 1. Issue pair -> 90-day refresh token, SHA-256 hash stored (never raw token)
+    const pair1 = await authMw.issueTokenPair(mockUser.userId, mockUser.tokenVersion, 'dev_test');
+    assert.equal(pair1.refreshExpiresIn, 90 * 24 * 3600);
+    assert.equal(tokenDocs.length, 1);
+    assert.equal(tokenDocs[0].tokenHash, authMw.hashToken(pair1.refreshToken));
+    assert.notEqual(tokenDocs[0].tokenHash, pair1.refreshToken);
+    const decodedRefresh = authMw.verifyRefreshTokenFull(pair1.refreshToken);
+    assert.equal(decodedRefresh.purpose, 'refresh');
+    assert.equal(decodedRefresh.sub, mockUser.userId);
+    assert.equal(decodedRefresh.tv, mockUser.tokenVersion);
+
+    // Access token cannot be passed as refresh token
+    assert.throws(() => authMw.verifyRefreshTokenFull(pair1.accessToken));
+
+    // Locate handlers directly on router stack
+    const findHandler = (routePathStr) => {
+      const layer = authRouter.stack.find((l) => l.route && l.route.path === routePathStr);
+      assert.ok(layer, `Route ${routePathStr} must exist`);
+      return layer.route.stack[layer.route.stack.length - 1].handle;
+    };
+    const callHandler = async (handler, body, headers = {}) => {
+      let statusCode = 200;
+      let payload = null;
+      const res = {
+        status(code) { statusCode = code; return res; },
+        json(data) { payload = data; return res; }
+      };
+      await handler({ body, headers, ip: '127.0.0.1' }, res, (err) => { if (err) throw err; });
+      return { statusCode, payload };
+    };
+
+    const refreshHandler = findHandler('/refresh');
+    const logoutHandler = findHandler('/logout');
+
+    // 2. Rotate refresh token -> new pair issued, old revoked with replacedByJti
+    const rot = await callHandler(refreshHandler, { refreshToken: pair1.refreshToken, deviceKey: 'dev_test' });
+    assert.equal(rot.statusCode, 200);
+    assert.ok(rot.payload.accessToken);
+    assert.ok(rot.payload.refreshToken);
+    assert.notEqual(rot.payload.refreshToken, pair1.refreshToken);
+    assert.ok(tokenDocs[0].revokedAt instanceof Date);
+    assert.ok(tokenDocs[0].replacedByJti);
+
+    // 3. Reusing old revoked refresh token -> 401 AND revokes all remaining tokens for user
+    const reuse = await callHandler(refreshHandler, { refreshToken: pair1.refreshToken });
+    assert.equal(reuse.statusCode, 401);
+    assert.ok(tokenDocs.every((d) => d.revokedAt instanceof Date));
+
+    // 4. Logout revokes active refresh token even without Authorization header
+    const pair3 = await authMw.issueTokenPair(mockUser.userId, mockUser.tokenVersion, 'dev_test');
+    const out = await callHandler(logoutHandler, { refreshToken: pair3.refreshToken, deviceKey: 'dev_test' });
+    assert.equal(out.statusCode, 200);
+    assert.equal(out.payload.ok, true);
+    const saved3 = tokenDocs.find((d) => d.tokenHash === authMw.hashToken(pair3.refreshToken));
+    assert.ok(saved3.revokedAt instanceof Date);
+  } finally {
+    Module._load = originalLoad;
+  }
+});
+
 
 

@@ -44,6 +44,10 @@ data class CheckUsernameResponse(val available: Boolean = false)
 @Keep
 data class AuthResponse(
     val token: String = "",
+    val accessToken: String = "",
+    val refreshToken: String = "",
+    val expiresIn: Long = 0L,
+    val refreshExpiresIn: Long = 0L,
     val firebaseCustomToken: String = "",
     val user: PrivateUser? = null,
     val isNewUser: Boolean = false,
@@ -51,7 +55,9 @@ data class AuthResponse(
     val challengeToken: String = "",
     val twoFactorEmailMasked: String = "",
     val userId: String = ""
-)
+) {
+    fun resolvedAccessToken(): String = accessToken.ifBlank { token }
+}
 
 @Keep
 data class SendPhoneOtpResponse(
@@ -76,8 +82,12 @@ data class CreateVideoResponse(
 @Keep
 data class TokenActionResponse(
     val ok: Boolean = false,
-    val token: String = ""
-)
+    val token: String = "",
+    val accessToken: String = "",
+    val refreshToken: String = ""
+) {
+    fun resolvedAccessToken(): String = accessToken.ifBlank { token }
+}
 
 @Keep
 data class VerifyPasswordResponse(val valid: Boolean = false)
@@ -454,7 +464,14 @@ data class VerifyTwoFactorRequest(
 data class LogoutRequest(
     val deviceKey: String,
     val allDevices: Boolean = false,
-    val fcmToken: String = ""
+    val fcmToken: String = "",
+    val refreshToken: String = ""
+)
+
+@Keep
+data class RefreshTokenRequest(
+    val refreshToken: String,
+    val deviceKey: String = ""
 )
 
 @Keep

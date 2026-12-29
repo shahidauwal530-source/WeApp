@@ -31,7 +31,10 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.view.WindowCompat
+import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.FirebaseAuth
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -164,8 +167,14 @@ fun WeAppRoot() {
         }
     }
 
-    LaunchedEffect(localPrefs.authToken) {
-        ApiClient.configure(BuildConfig.WEAPP_API_BASE_URL, localPrefs.authToken)
+    LaunchedEffect(localPrefs.authToken, localPrefs.refreshToken) {
+        if (localPrefs.authToken.isNotBlank() || localPrefs.refreshToken.isNotBlank()) {
+            ApiClient.configure(
+                BuildConfig.WEAPP_API_BASE_URL,
+                localPrefs.authToken,
+                localPrefs.refreshToken
+            )
+        }
         if (localPrefs.authToken.isNotBlank()) {
             FcmTokenRegistrar.registerIfFirebaseAvailable(context, prefsStore, scope)
         }
@@ -201,57 +210,24 @@ fun WeAppRoot() {
     var signUpPrefillDialCountry by remember { mutableStateOf(GlobalCountries.detectDeviceCountry()) }
     var autoSignInChecked by remember { mutableStateOf(false) }
 
-    LaunchedEffect(loadedPrefs, showSplash) {
-        val prefs = loadedPrefs ?: return@LaunchedEffect
-        ApiClient.configure(BuildConfig.WEAPP_API_BASE_URL, prefs.authToken)
-        if (showSplash || !prefs.onboardingCompleted || activeSession != null || autoSignInChecked) {
-            return@LaunchedEffect
-        }
-        autoSignInChecked = true
-        if (!prefs.rememberSession || prefs.authToken.isBlank()) {
-            return@LaunchedEffect
-        }
-        try {
-            val user = ApiClient.service().getMe().user
-            if (user != null) {
-                prefsStore.saveAccountSnapshot(user)
-                requireLockCheckOnLoad = false
-                sessionUnlocked = !user.passwordLockEnabled
-                activeSession = ActiveSession(userId = user.userId, initialUser = user)
-            } else {
-                OutboxSyncWorker.cancelAll(context)
-                runCatching { LocalCacheStore(context).clearAllOnSignOut() }
-                prefsStore.clearAuthSession()
-                ApiClient.setAuthToken(null)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: HttpException) {
-            if (e.code() == 401 || e.code() == 403 || e.code() == 404) {
-                OutboxSyncWorker.cancelAll(context)
-                runCatching { LocalCacheStore(context).clearAllOnSignOut() }
-                prefsStore.clearAuthSession()
-                ApiClient.setAuthToken(null)
-            } else if (prefs.authUserId.isNotBlank()) {
-                requireLockCheckOnLoad = true
-                sessionUnlocked = true
-                activeSession = ActiveSession(userId = prefs.authUserId, initialUser = null)
-            }
-        } catch (_: Exception) {
-            if (prefs.authUserId.isNotBlank()) {
-                requireLockCheckOnLoad = true
-                sessionUnlocked = true
-                activeSession = ActiveSession(userId = prefs.authUserId, initialUser = null)
-            }
-        }
-    }
+    var isLoggingOut by remember { mutableStateOf(false) }
 
     fun handleSignOut(errorMessage: String? = null, infoMessage: String? = null) {
-        val hadSession = activeSession != null
+        if (isLoggingOut) return
+        isLoggingOut = true
+        val hadSession = activeSession != null ||
+            !ApiClient.getAuthToken().isNullOrBlank() ||
+            !ApiClient.getRefreshToken().isNullOrBlank() ||
+            localPrefs.authToken.isNotBlank() ||
+            localPrefs.refreshToken.isNotBlank()
+        val knownRefreshToken = ApiClient.getRefreshToken()?.takeIf { it.isNotBlank() }
+            ?: localPrefs.refreshToken.trim()
         val knownFcmToken = localPrefs.fcmToken.trim()
         InAppNotificationBus.activeChatId = null
         WeAppSocketManager.disconnect()
         OutboxSyncWorker.cancelAll(context)
+        runCatching { NotificationManagerCompat.from(context).cancelAll() }
+        // Clear in-memory route/session immediately so Back button cannot return to Home
         activeSession = null
         requireLockCheckOnLoad = false
         sessionUnlocked = true
@@ -264,24 +240,138 @@ fun WeAppRoot() {
         signUpPrefillDisplayName = ""
         signUpPrefillPhone = ""
         scope.launch {
-            withContext(Dispatchers.IO) {
-                if (hadSession) {
-                    runCatching {
-                        ApiClient.service().logout(
-                            LogoutRequest(
-                                deviceKey = ApiClient.currentDeviceKey(),
-                                allDevices = false,
-                                fcmToken = knownFcmToken
+            try {
+                withContext(Dispatchers.IO) {
+                    if (hadSession) {
+                        runCatching {
+                            ApiClient.service().logout(
+                                LogoutRequest(
+                                    deviceKey = ApiClient.currentDeviceKey(),
+                                    allDevices = false,
+                                    fcmToken = knownFcmToken,
+                                    refreshToken = knownRefreshToken
+                                )
                             )
-                        )
+                        }
+                        FcmTokenRegistrar.unregisterCurrentToken(context, prefsStore, knownFcmToken)
                     }
-                    FcmTokenRegistrar.unregisterCurrentToken(context, prefsStore, knownFcmToken)
+                    runCatching { LocalCacheStore(context).clearAllOnSignOut() }
                 }
-                runCatching { LocalCacheStore(context).clearAllOnSignOut() }
+                ApiClient.clearTokens()
+                prefsStore.clearAuthSession()
+                GoogleAuthService.clearGoogleCredentialState(context)
+            } finally {
+                isLoggingOut = false
             }
-            ApiClient.setAuthToken(null)
-            prefsStore.clearAuthSession()
-            GoogleAuthService.clearGoogleCredentialState(context)
+        }
+    }
+
+    val latestActiveSession by rememberUpdatedState(activeSession)
+    DisposableEffect(prefsStore, context) {
+        ApiClient.onTokensRotated = { newAccess, newRefresh ->
+            scope.launch(Dispatchers.IO) {
+                runCatching { prefsStore.updateTokens(newAccess, newRefresh) }
+            }
+        }
+        ApiClient.onSessionExpired = {
+            scope.launch(Dispatchers.Main.immediate) {
+                if (latestActiveSession != null && !isLoggingOut) {
+                    handleSignOut(errorMessage = "Session expired. Please sign in again.")
+                }
+            }
+        }
+        onDispose {
+            ApiClient.onTokensRotated = null
+            ApiClient.onSessionExpired = null
+        }
+    }
+
+    // Check saved session immediately as soon as DataStore loads (while Splash is visible)
+    // so authenticated users jump straight to Home with zero Sign In flash.
+    LaunchedEffect(loadedPrefs) {
+        val prefs = loadedPrefs ?: return@LaunchedEffect
+        if (autoSignInChecked || activeSession != null) {
+            return@LaunchedEffect
+        }
+        ApiClient.configure(BuildConfig.WEAPP_API_BASE_URL, prefs.authToken, prefs.refreshToken)
+        if (!prefs.onboardingCompleted) {
+            return@LaunchedEffect
+        }
+
+        val hasStoredTokens = prefs.authToken.isNotBlank() || prefs.refreshToken.isNotBlank()
+        val resolvedUserId = prefs.authUserId.ifBlank {
+            prefs.savedAccounts.firstOrNull()?.userId.orEmpty()
+        }
+        val fbSignedIn = runCatching {
+            if (FirebaseApp.getApps(context.applicationContext).isNotEmpty()) {
+                FirebaseAuth.getInstance().currentUser != null
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+
+        autoSignInChecked = true
+        if (!hasStoredTokens || resolvedUserId.isBlank()) {
+            // Only keep Sign In when there is no saved session
+            return@LaunchedEffect
+        }
+
+        // Restore cached profile immediately during Splash so Home opens directly without Sign In flash
+        val cachedSnapshot = prefs.savedAccounts.firstOrNull { it.userId == resolvedUserId }?.toPrivateUser()
+        requireLockCheckOnLoad = cachedSnapshot == null
+        sessionUnlocked = !(cachedSnapshot?.passwordLockEnabled ?: false)
+        activeSession = ActiveSession(userId = resolvedUserId, initialUser = cachedSnapshot)
+
+        // Validate / silently refresh tokens in background (never kick out on offline / 5xx)
+        scope.launch {
+            if (prefs.authToken.isBlank() && prefs.refreshToken.isNotBlank()) {
+                when (val refreshRes = ApiClient.refreshSessionNow(prefs.refreshToken)) {
+                    is ApiClient.RefreshResult.Unauthorized -> {
+                        if (!isLoggingOut) {
+                            handleSignOut(errorMessage = "Session expired. Please sign in again.")
+                        }
+                        return@launch
+                    }
+                    is ApiClient.RefreshResult.Success -> {
+                        refreshRes.user?.let { freshUser ->
+                            prefsStore.saveAccountSnapshot(freshUser)
+                            requireLockCheckOnLoad = false
+                            sessionUnlocked = !freshUser.passwordLockEnabled
+                            activeSession = ActiveSession(userId = freshUser.userId, initialUser = freshUser)
+                        }
+                    }
+                    ApiClient.RefreshResult.TransientError -> {
+                        // Offline or server waking up — stay on Home with cached session
+                        return@launch
+                    }
+                }
+            }
+
+            try {
+                val user = withContext(Dispatchers.IO) {
+                    ApiClient.service().getMe().user
+                }
+                if (user != null) {
+                    prefsStore.saveAccountSnapshot(user)
+                    requireLockCheckOnLoad = false
+                    sessionUnlocked = !user.passwordLockEnabled
+                    activeSession = ActiveSession(userId = user.userId, initialUser = user)
+                } else if (!fbSignedIn) {
+                    handleSignOut()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: HttpException) {
+                // Note: ApiClient's OkHttp Authenticator already tried refreshing on 401 before throwing.
+                if (e.code() == 401 || e.code() == 403 || e.code() == 404) {
+                    if (!isLoggingOut) {
+                        handleSignOut(errorMessage = "Session expired. Please sign in again.")
+                    }
+                }
+                // Any 5xx error leaves the user signed in on Home
+            } catch (_: Exception) {
+                // Offline / timeout / cold start — keep user signed in on Home
+            }
         }
     }
 
@@ -358,10 +448,11 @@ fun WeAppRoot() {
                                     scope.launch { prefsStore.setRememberSession(rememberMe, hint) }
                                 },
                                 onLoginSuccess = { token, user, rememberMe, hint ->
-                                    ApiClient.configure(BuildConfig.WEAPP_API_BASE_URL, token)
+                                    val activeRefresh = ApiClient.getRefreshToken()
+                                    ApiClient.configure(BuildConfig.WEAPP_API_BASE_URL, token, activeRefresh)
                                     scope.launch {
                                         prefsStore.setRememberSession(rememberMe, hint)
-                                        prefsStore.saveAuthSession(token, user.userId)
+                                        prefsStore.saveAuthSession(token, user.userId, activeRefresh)
                                         prefsStore.saveAccountSnapshot(user)
                                     }
                                     signInErrorMessage = null
@@ -398,12 +489,13 @@ fun WeAppRoot() {
                                         )
                                         authRoute = AuthRoute.VERIFY_ACCOUNT
                                     } else {
+                                        val activeRefresh = ApiClient.getRefreshToken()
                                         scope.launch {
                                             prefsStore.setRememberSession(
                                                 true,
                                                 user.email.ifBlank { user.phone.ifBlank { user.username } }
                                             )
-                                            prefsStore.saveAuthSession(token, user.userId)
+                                            prefsStore.saveAuthSession(token, user.userId, activeRefresh)
                                             prefsStore.saveAccountSnapshot(user)
                                         }
                                         requireLockCheckOnLoad = false
@@ -430,13 +522,14 @@ fun WeAppRoot() {
                                             val activeToken = ApiClient.getAuthToken()
                                                 ?.takeIf { it.isNotBlank() }
                                                 ?: pending.token
-                                            ApiClient.configure(BuildConfig.WEAPP_API_BASE_URL, activeToken)
+                                            val activeRefresh = ApiClient.getRefreshToken()
+                                            ApiClient.configure(BuildConfig.WEAPP_API_BASE_URL, activeToken, activeRefresh)
                                             scope.launch {
                                                 prefsStore.setRememberSession(
                                                     true,
                                                     verifiedUser.email.ifBlank { verifiedUser.phone }
                                                 )
-                                                prefsStore.saveAuthSession(activeToken, verifiedUser.userId)
+                                                prefsStore.saveAuthSession(activeToken, verifiedUser.userId, activeRefresh)
                                                 prefsStore.saveAccountSnapshot(verifiedUser)
                                             }
                                             pendingVerifySession = null
@@ -454,13 +547,14 @@ fun WeAppRoot() {
                                                 ?.takeIf { it.isNotBlank() }
                                                 ?: pending.token
                                             val currentUser = pending.user
-                                            ApiClient.configure(BuildConfig.WEAPP_API_BASE_URL, activeToken)
+                                            val activeRefresh = ApiClient.getRefreshToken()
+                                            ApiClient.configure(BuildConfig.WEAPP_API_BASE_URL, activeToken, activeRefresh)
                                             scope.launch {
                                                 prefsStore.setRememberSession(
                                                     true,
                                                     currentUser.email.ifBlank { currentUser.phone.ifBlank { currentUser.username } }
                                                 )
-                                                prefsStore.saveAuthSession(activeToken, currentUser.userId)
+                                                prefsStore.saveAuthSession(activeToken, currentUser.userId, activeRefresh)
                                                 prefsStore.saveAccountSnapshot(currentUser)
                                             }
                                             pendingVerifySession = null
@@ -500,7 +594,7 @@ fun WeAppRoot() {
                                                     }
                                                 } finally {
                                                     if (ApiClient.getAuthToken() == tokenToDelete) {
-                                                        ApiClient.setAuthToken(null)
+                                                        ApiClient.clearTokens()
                                                     }
                                                     signUpPrefillEmailOrUser = pending.user.email
                                                     signUpPrefillDisplayName = pending.user.displayName
@@ -574,8 +668,9 @@ private fun AuthenticatedWeApp(
                         userId = userId,
                         initialUser = initialUser,
                         onAuthTokenRotated = { newToken ->
+                            val activeRefresh = ApiClient.getRefreshToken()
                             repositoryScope.launch {
-                                prefsStore.saveAuthSession(newToken, userId)
+                                prefsStore.saveAuthSession(newToken, userId, activeRefresh)
                             }
                         },
                         appContext = context.applicationContext
