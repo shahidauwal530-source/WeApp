@@ -513,45 +513,17 @@ fun AddStatusComposerModal(
     )
 
     fun handleMediaUri(uri: Uri, isVideoHint: Boolean) {
-        isUploading = true
-        uploadProgress = 0.08f
+        val mime = context.contentResolver.getType(uri).orEmpty().lowercase()
+        val isVideo = isVideoHint || mime.startsWith("video/")
         errorMsg = null
-        scope.launch {
-            val mime = context.contentResolver.getType(uri).orEmpty().lowercase()
-            val isVideo = isVideoHint || mime.startsWith("video/")
-            val res = if (isVideo) {
-                CloudinaryUploader.uploadVideoWithBackendFallback(
-                    context = context,
-                    videoUri = uri,
-                    cloudName = BuildConfig.CLOUDINARY_CLOUD_NAME,
-                    uploadPreset = BuildConfig.CLOUDINARY_UPLOAD_PRESET,
-                    onProgress = { uploadProgress = it }
-                )
-            } else {
-                CloudinaryUploader.uploadImageWithBackendFallback(
-                    context = context,
-                    imageUri = uri,
-                    cloudName = BuildConfig.CLOUDINARY_CLOUD_NAME,
-                    uploadPreset = BuildConfig.CLOUDINARY_UPLOAD_PRESET
-                )
-            }
-            res.fold(
-                onSuccess = { url ->
-                    onPublishStatus(
-                        if (isVideo) "video" else "image",
-                        url,
-                        "",
-                        "#7C3AED"
-                    ) {
-                        isUploading = false
-                        onDismiss()
-                    }
-                },
-                onFailure = { err ->
-                    isUploading = false
-                    errorMsg = err.localizedMessage ?: "Unable to upload status media."
-                }
-            )
+        isUploading = false
+        onPublishStatus(
+            if (isVideo) "video" else "image",
+            uri.toString(),
+            "",
+            "#7C3AED"
+        ) {
+            onDismiss()
         }
     }
 

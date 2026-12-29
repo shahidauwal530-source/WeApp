@@ -108,7 +108,11 @@ test('legacy backend files are wiped and all clean v2 backend files exist', () =
     'src/routes/live.js',
     'src/routes/wallet.js',
     'src/routes/safety.js',
-    'src/routes/uploads.js'
+    'src/routes/uploads.js',
+    'src/routes/messages.js',
+    'src/routes/posts.js',
+    'src/routes/reels.js',
+    'src/routes/comments.js'
   ];
 
   for (const rel of expectedFiles) {
@@ -436,4 +440,247 @@ test('Hausa+English bad-word filter, post privacy normalization, and MP3 audio v
   });
   assert.equal(mp3Res.ok, true);
   assert.equal(mp3Res.resourceType, 'video');
+});
+
+test('document upload validation (PDF/TXT) and Copy/Delete/Edit/Forward/React/Save/Pin/Hide/Report/Block backend routes are wired', () => {
+  const { cloudinarySvc } = loadBackendSecurityModules();
+
+  const validPdf = Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF');
+  const pdfRes = cloudinarySvc.validateMediaUploadBuffer({
+    fileName: 'document.pdf',
+    mimeType: 'application/pdf',
+    buffer: validPdf
+  });
+  assert.equal(pdfRes.ok, true);
+  assert.equal(pdfRes.resourceType, 'raw');
+
+  const validTxt = Buffer.from('Hello WeApp document\nLine 2');
+  const txtRes = cloudinarySvc.validateMediaUploadBuffer({
+    fileName: 'notes.txt',
+    mimeType: 'text/plain',
+    buffer: validTxt
+  });
+  assert.equal(txtRes.ok, true);
+  assert.equal(txtRes.resourceType, 'raw');
+
+  const indexSrc = fs.readFileSync(path.join(serverRoot, 'src/index.js'), 'utf8');
+  assert.match(indexSrc, /app\.use\('\/api\/messages', messageRoutes\)/);
+  assert.match(indexSrc, /app\.use\('\/api\/posts', postRoutes\)/);
+  assert.match(indexSrc, /app\.use\('\/api\/reels', reelRoutes\)/);
+  assert.match(indexSrc, /app\.use\('\/api\/comments', commentRoutes\)/);
+
+  const messagesSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/messages.js'), 'utf8');
+  assert.match(messagesSrc, /15 \* 60 \* 1000/);
+  assert.match(messagesSrc, /An goge wannan sakon/);
+  assert.match(messagesSrc, /emitToChat\(msg\.chatId, msg\.participantIds, 'message:edited'/);
+  assert.match(messagesSrc, /emitToChat\(msg\.chatId, msg\.participantIds, 'message:deleted'/);
+  assert.match(messagesSrc, /emitToChat\(msg\.chatId, msg\.participantIds, 'message:reaction'/);
+  assert.match(messagesSrc, /emitToChat\(msg\.chatId, msg\.participantIds, 'message:pinned'/);
+  assert.match(messagesSrc, /router\.post\('\/:id\/forward'/);
+  assert.match(messagesSrc, /router\.post\('\/:id\/report'/);
+
+  const postsSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/posts.js'), 'utf8');
+  assert.match(postsSrc, /AminciSignal/);
+  assert.match(postsSrc, /router\.patch\('\/:id'/);
+  assert.match(postsSrc, /router\.delete\('\/:id'/);
+  assert.match(postsSrc, /router\.post\('\/:id\/save'/);
+  assert.match(postsSrc, /router\.post\('\/:id\/hide'/);
+  assert.match(postsSrc, /router\.post\('\/:id\/report'/);
+
+  const reelsSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/reels.js'), 'utf8');
+  assert.match(reelsSrc, /allowDownload === false/);
+  assert.match(reelsSrc, /AminciSignal/);
+  assert.match(reelsSrc, /router\.get\('\/saved'/);
+  assert.match(reelsSrc, /router\.get\('\/:id\/download'/);
+
+  const commentsSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/comments.js'), 'utf8');
+  assert.match(commentsSrc, /router\.patch\('\/:id'/);
+  assert.match(commentsSrc, /router\.delete\('\/:id'/);
+  assert.match(commentsSrc, /router\.post\('\/:id\/react'/);
+  assert.match(commentsSrc, /router\.post\('\/:id\/report'/);
+
+  const usersSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/users.js'), 'utf8');
+  assert.match(usersSrc, /router\.post\('\/:id\/block'/);
+});
+
+test('chat unread counts, embedded memberStates, /api/conversations alias, and presence Socket.IO events are wired', () => {
+  const indexSrc = fs.readFileSync(path.join(serverRoot, 'src/index.js'), 'utf8');
+  assert.match(indexSrc, /app\.use\('\/api\/conversations', chatRoutes\)/);
+
+  const chatModelSrc = fs.readFileSync(path.join(serverRoot, 'src/models/Chat.js'), 'utf8');
+  assert.match(chatModelSrc, /memberStates:/);
+  assert.match(chatModelSrc, /lastReadAt:/);
+  assert.match(chatModelSrc, /isMuted:/);
+  assert.match(chatModelSrc, /isArchived:/);
+  assert.match(chatModelSrc, /clearedAt:/);
+  assert.match(chatModelSrc, /'system'/);
+  assert.match(chatModelSrc, /'location'/);
+  assert.match(chatModelSrc, /'contact'/);
+
+  const userModelSrc = fs.readFileSync(path.join(serverRoot, 'src/models/User.js'), 'utf8');
+  assert.match(userModelSrc, /lastSeenAt:/);
+
+  const socketSrc = fs.readFileSync(path.join(serverRoot, 'src/realtime/socketServer.js'), 'utf8');
+  assert.match(socketSrc, /user:presence/);
+  assert.match(socketSrc, /isUserOnline/);
+
+  const chatsSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/chats.js'), 'utf8');
+  assert.match(chatsSrc, /router\.patch\('\/:chatId\/read'/);
+  assert.match(chatsSrc, /router\.patch\('\/:chatId\/mute'/);
+  assert.match(chatsSrc, /router\.patch\('\/:chatId\/archive'/);
+  assert.match(chatsSrc, /router\.post\('\/:chatId\/clear'/);
+  assert.match(chatsSrc, /totalUnreadCount/);
+  assert.match(chatsSrc, /conversation:read/);
+  assert.match(chatsSrc, /messages:read/);
+
+  const originalLoad = Module._load;
+  Module._load = function patchedLoad(request, parent, isMain) {
+    if (request === 'socket.io') return { Server: function FakeIO() {} };
+    if (request === '../realtime/socketServer') {
+      return { emitToUser() {}, isUserOnline: () => false };
+    }
+    if (request === 'mongoose') {
+      function FakeSchema() {}
+      FakeSchema.Types = { Mixed: Object };
+      FakeSchema.prototype.index = function index() {};
+      FakeSchema.prototype.pre = function pre() {};
+      return { Schema: FakeSchema, models: {}, model: () => ({}) };
+    }
+    return originalLoad.call(this, request, parent, isMain);
+  };
+  let unreadUtil;
+  try {
+    const srcRoot = path.join(serverRoot, 'src');
+    for (const key of Object.keys(require.cache)) {
+      if (key.startsWith(srcRoot)) delete require.cache[key];
+    }
+    unreadUtil = require(path.join(srcRoot, 'utils/chatUnread.js'));
+  } finally {
+    Module._load = originalLoad;
+  }
+
+  const t0 = new Date('2026-12-20T10:00:00Z');
+  const t1 = new Date('2026-12-20T10:05:00Z');
+  const thread = {
+    participantIds: ['u_a', 'u_b'],
+    memberStates: [{ userId: 'u_a', lastReadAt: t0, clearedAt: t1, isMuted: false, isArchived: false }]
+  };
+  const memberState = unreadUtil.getMemberState(thread, 'u_a');
+  assert.equal(unreadUtil.getEffectiveAfterDate(memberState).getTime(), t1.getTime());
+});
+
+test('lazy Home/Video loading metadata, /api/feed/new-counts, /api/feed/last-seen, and video pagination are wired', () => {
+  const userModelSrc = fs.readFileSync(path.join(serverRoot, 'src/models/User.js'), 'utf8');
+  assert.match(userModelSrc, /lastSeenHomeAt:\s*\{\s*type:\s*Date,\s*default:\s*null\s*\}/);
+  assert.match(userModelSrc, /lastSeenVideoAt:\s*\{\s*type:\s*Date,\s*default:\s*null\s*\}/);
+  assert.match(userModelSrc, /lastSeenHomeAt:\s*toMillis\(doc\.lastSeenHomeAt\)/);
+  assert.match(userModelSrc, /lastSeenVideoAt:\s*toMillis\(doc\.lastSeenVideoAt\)/);
+
+  const feedSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/feed.js'), 'utf8');
+  assert.match(feedSrc, /router\.get\('\/new-counts'/);
+  assert.match(feedSrc, /router\.patch\('\/last-seen'/);
+  assert.match(feedSrc, /Post\.countDocuments\(/);
+  assert.match(feedSrc, /VideoReel\.countDocuments\(/);
+  assert.match(feedSrc, /res\.json\(\{\s*newPosts,\s*newReels\s*\}\)/);
+  assert.match(feedSrc, /feed:new_post/);
+
+  const videosSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/videos.js'), 'utf8');
+  assert.match(videosSrc, /const page = cleanInt\(req\.query\.page/);
+  assert.match(videosSrc, /const limit = cleanInt\(req\.query\.limit/);
+  assert.match(videosSrc, /hasMore/);
+  assert.match(videosSrc, /lastSeenVideoAt/);
+  assert.match(videosSrc, /feed:new_reel/);
+
+  const socketSrc = fs.readFileSync(path.join(serverRoot, 'src/realtime/socketServer.js'), 'utf8');
+  assert.match(socketSrc, /emitBroadcast/);
+});
+
+test('FCM multi-device tokens, logout cleanup, active-chat suppression, channels, #7B2FF7 accent, and follower opt-in work cleanly', () => {
+  const userModelSrc = fs.readFileSync(path.join(serverRoot, 'src/models/User.js'), 'utf8');
+  assert.match(userModelSrc, /fcmTokens:\s*\{\s*type:\s*\[String\],\s*default:\s*\[\]\s*\}/);
+  assert.match(userModelSrc, /notifFollowingPosts:\s*\{\s*type:\s*Boolean,\s*default:\s*false\s*\}/);
+
+  const safetySrc = fs.readFileSync(path.join(serverRoot, 'src/routes/safety.js'), 'utf8');
+  assert.match(safetySrc, /router\.put\('\/push-token'/);
+  assert.match(safetySrc, /router\.post\('\/push-token'/);
+  assert.match(safetySrc, /router\.delete\('\/push-token'/);
+  assert.match(safetySrc, /\$addToSet:\s*\{\s*fcmTokens:\s*fcmToken\s*\}/);
+
+  const authSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/auth.js'), 'utf8');
+  assert.match(authSrc, /\$pull:\s*\{\s*fcmTokens:\s*fcmToken\s*\}/);
+
+  const socketSrc = fs.readFileSync(path.join(serverRoot, 'src/realtime/socketServer.js'), 'utf8');
+  assert.match(socketSrc, /isUserViewingChat/);
+
+  const usersSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/users.js'), 'utf8');
+  assert.match(usersSrc, /notifFollowingPosts/);
+
+  const chatsSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/chats.js'), 'utf8');
+  assert.match(chatsSrc, /skipIfViewingChat:\s*true/);
+  assert.match(chatsSrc, /isChatMuted/);
+
+  const feedSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/feed.js'), 'utf8');
+  assert.match(feedSrc, /notifyFollowersOfNewContent/);
+
+  const videosSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/videos.js'), 'utf8');
+  assert.match(videosSrc, /notifyFollowersOfNewContent/);
+
+  // Unit-test notificationService helpers directly with mocked Mongoose/Firebase
+  const originalLoad = Module._load;
+  Module._load = function mockedLoad(request, parent, isMain) {
+    if (request === '../config/firebase') return { admin: null, hasServiceAccount: false };
+    if (request === '../models') {
+      return { User: {}, UserFollow: {}, UserNotification: {}, serializeEntity: (x) => x };
+    }
+    if (request === '../utils/blocks') return { areUsersBlocked: async () => false };
+    if (request === '../realtime/socketServer') {
+      return { emitToUser() {}, isUserViewingChat: () => false };
+    }
+    return originalLoad.call(this, request, parent, isMain);
+  };
+  let notifSvc;
+  try {
+    const svcPath = path.join(serverRoot, 'src/services/notificationService.js');
+    delete require.cache[svcPath];
+    notifSvc = require(svcPath);
+  } finally {
+    Module._load = originalLoad;
+  }
+
+  assert.equal(notifSvc.ANDROID_ACCENT_COLOR, '#7B2FF7');
+  assert.equal(notifSvc.resolveChannelId('chat_message'), 'weapp_messages');
+  assert.equal(notifSvc.resolveChannelId('follow'), 'weapp_follows');
+  assert.equal(notifSvc.resolveChannelId('like'), 'weapp_likes_comments');
+  assert.equal(notifSvc.resolveChannelId('reel_comment'), 'weapp_likes_comments');
+
+  assert.equal(notifSvc.resolvePayloadType('chat_message'), 'chat');
+  assert.equal(notifSvc.resolvePayloadType('like'), 'post');
+  assert.equal(notifSvc.resolvePayloadType('reel_comment'), 'reel');
+  assert.equal(notifSvc.resolvePayloadType('follow'), 'profile');
+
+  assert.equal(notifSvc.isInvalidFcmTokenError({ code: 'messaging/registration-token-not-registered' }), true);
+  assert.equal(notifSvc.isInvalidFcmTokenError({ code: 'messaging/invalid-registration-token' }), true);
+  assert.equal(notifSvc.isInvalidFcmTokenError({ code: 'messaging/server-unavailable' }), false);
+
+  assert.equal(notifSvc.shouldDeliverCategory({ notifFollowingPosts: false }, 'following_post'), false);
+  assert.equal(notifSvc.shouldDeliverCategory({ notifFollowingPosts: true }, 'following_post'), true);
+  assert.equal(notifSvc.shouldDeliverCategory({ notifFollowingPosts: true }, 'following_reel'), true);
+
+  const chatData = notifSvc.buildFcmDataMap({
+    payloadType: 'chat',
+    notifType: 'chat_message',
+    targetId: 'chat_42',
+    notificationId: 'n_1',
+    title: 'Amina',
+    body: 'Hello!',
+    avatarUrl: 'https://example.com/a.jpg',
+    badge: 5,
+    isMuted: false,
+    channelId: 'weapp_messages'
+  });
+  assert.equal(chatData.type, 'chat');
+  assert.equal(chatData.conversationId, 'chat_42');
+  assert.equal(chatData.badge, '5');
+  assert.equal(chatData.channelId, 'weapp_messages');
+  assert.equal(chatData.muted, 'false');
 });

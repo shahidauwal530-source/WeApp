@@ -17,6 +17,11 @@ function serializeEntity(doc, extraMapper) {
   base.id = id;
   if (doc.createdAt !== undefined) base.createdAt = toMillis(doc.createdAt);
   if (doc.updatedAt !== undefined) base.updatedAt = toMillis(doc.updatedAt);
+  if (doc.editedAt) base.editedAt = toMillis(doc.editedAt);
+  if (doc.deletedAt) base.deletedAt = toMillis(doc.deletedAt);
+  if (doc.pinnedAt) base.pinnedAt = toMillis(doc.pinnedAt);
+  if (doc.deliveredAt) base.deliveredAt = toMillis(doc.deliveredAt);
+  if (doc.readAt) base.readAt = toMillis(doc.readAt);
   if (extraMapper) extraMapper(base, doc);
   return base;
 }

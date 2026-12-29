@@ -21,6 +21,8 @@ const StatusSchema = new Schema(
     authorPhotoUrl: { type: String, default: '' },
     mediaType: { type: String, enum: ['image', 'video', 'text'], default: 'text' },
     mediaUrl: { type: String, default: '' },
+    thumbnailUrl: { type: String, default: '' },
+    clientStatusId: { type: String, default: undefined },
     text: { type: String, default: '', maxlength: 500 },
     backgroundColor: { type: String, default: '#7C3AED' },
     viewers: { type: [Schema.Types.Mixed], default: [] },
@@ -33,6 +35,10 @@ const StatusSchema = new Schema(
   { timestamps: true }
 );
 StatusSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+StatusSchema.index(
+  { authorId: 1, clientStatusId: 1 },
+  { unique: true, partialFilterExpression: { clientStatusId: { $type: 'string', $gt: '' } } }
+);
 
 const PostSchema = new Schema(
   {
@@ -48,6 +54,8 @@ const PostSchema = new Schema(
     content: { type: String, default: '', maxlength: 5000 },
     images: { type: [String], default: [] },
     mediaUrl: { type: String, default: '' },
+    thumbnailUrl: { type: String, default: '' },
+    clientPostId: { type: String, default: undefined },
     mediaType: { type: String, enum: ['none', 'image', 'video'], default: 'none' },
     category: { type: String, default: 'Social' },
     postPrivacy: { type: String, default: 'Public' },
@@ -59,9 +67,19 @@ const PostSchema = new Schema(
     reportedBy: { type: [String], default: [] },
     likesCount: { type: Number, default: 0, min: 0 },
     commentsCount: { type: Number, default: 0, min: 0 },
-    sharesCount: { type: Number, default: 0, min: 0 }
+    sharesCount: { type: Number, default: 0, min: 0 },
+    savedBy: { type: [String], default: [] },
+    hiddenBy: { type: [String], default: [] },
+    isEdited: { type: Boolean, default: false },
+    editedAt: { type: Date, default: null },
+    isDeleted: { type: Boolean, default: false, index: true },
+    deletedAt: { type: Date, default: null }
   },
   { timestamps: true }
+);
+PostSchema.index(
+  { authorId: 1, clientPostId: 1 },
+  { unique: true, partialFilterExpression: { clientPostId: { $type: 'string', $gt: '' } } }
 );
 
 const VideoReelSchema = new Schema(
@@ -79,6 +97,7 @@ const VideoReelSchema = new Schema(
     durationLabel: { type: String, default: '0:30' },
     videoUrl: { type: String, default: null },
     thumbnailUrl: { type: String, default: '' },
+    clientReelId: { type: String, default: undefined },
     musicId: { type: String, default: '' },
     musicName: { type: String, default: '' },
     filterType: { type: String, default: 'normal' },
@@ -88,12 +107,27 @@ const VideoReelSchema = new Schema(
     sourceAuthorName: { type: String, default: '' },
     accentTheme: { type: String, default: 'purple_blue' },
     visibility: { type: String, default: 'public', index: true },
+    moderationStatus: { type: String, enum: ['active', 'hidden_moderation', 'hidden_reports'], default: 'active', index: true },
+    moderationReason: { type: String, default: '' },
+    reportCount: { type: Number, default: 0, min: 0 },
+    reportedBy: { type: [String], default: [] },
+    allowDownload: { type: Boolean, default: true },
+    savedBy: { type: [String], default: [] },
+    hiddenBy: { type: [String], default: [] },
+    isEdited: { type: Boolean, default: false },
+    editedAt: { type: Date, default: null },
+    isDeleted: { type: Boolean, default: false, index: true },
+    deletedAt: { type: Date, default: null },
     likesCount: { type: Number, default: 0, min: 0 },
     commentsCount: { type: Number, default: 0, min: 0 },
     sharesCount: { type: Number, default: 0, min: 0 },
     views: { type: Number, default: 0, min: 0 }
   },
   { timestamps: true }
+);
+VideoReelSchema.index(
+  { authorId: 1, clientReelId: 1 },
+  { unique: true, partialFilterExpression: { clientReelId: { $type: 'string', $gt: '' } } }
 );
 
 const SoundSchema = new Schema(
@@ -127,6 +161,15 @@ const SoundUsageSchema = new Schema(
   { timestamps: true }
 );
 
+const CommentReactionSchema = new Schema(
+  {
+    userId: { type: String, required: true },
+    emoji: { type: String, required: true },
+    createdAt: { type: Number, default: () => Date.now() }
+  },
+  { _id: false }
+);
+
 const CommentSchema = new Schema(
   {
     parentType: { type: String, enum: ['post', 'video', 'reel'], required: true, index: true },
@@ -135,9 +178,21 @@ const CommentSchema = new Schema(
     authorName: { type: String, required: true },
     text: { type: String, required: true, maxlength: 1000 },
     likesCount: { type: Number, default: 0, min: 0 },
-    visibility: { type: String, default: 'public' }
+    visibility: { type: String, default: 'public' },
+    replyToCommentId: { type: String, default: '' },
+    replyToAuthorName: { type: String, default: '' },
+    reactions: { type: [CommentReactionSchema], default: [] },
+    isEdited: { type: Boolean, default: false },
+    editedAt: { type: Date, default: null },
+    isDeleted: { type: Boolean, default: false, index: true },
+    deletedAt: { type: Date, default: null },
+    clientCommentId: { type: String, default: undefined }
   },
   { timestamps: true }
+);
+CommentSchema.index(
+  { authorId: 1, clientCommentId: 1 },
+  { unique: true, partialFilterExpression: { clientCommentId: { $type: 'string', $gt: '' } } }
 );
 
 const UserLikeSchema = new Schema(
@@ -202,6 +257,20 @@ const FriendshipSchema = new Schema(
   { timestamps: true }
 );
 
+const AminciSignalSchema = new Schema(
+  {
+    userId: { type: String, required: true, index: true },
+    targetType: { type: String, enum: ['post', 'reel'], required: true },
+    targetId: { type: String, required: true },
+    authorId: { type: String, default: '' },
+    category: { type: String, default: '' },
+    signal: { type: String, enum: ['negative', 'positive'], default: 'negative' },
+    weight: { type: Number, default: 1 }
+  },
+  { timestamps: true }
+);
+AminciSignalSchema.index({ userId: 1, targetType: 1, targetId: 1 }, { unique: true });
+
 module.exports = {
   Story: mongoose.models.Story || mongoose.model('Story', StorySchema),
   Status: mongoose.models.Status || mongoose.model('Status', StatusSchema),
@@ -215,5 +284,6 @@ module.exports = {
   HiddenPost: mongoose.models.HiddenPost || mongoose.model('HiddenPost', HiddenPostSchema),
   SavedPost: mongoose.models.SavedPost || mongoose.model('SavedPost', SavedPostSchema),
   FriendRequest: mongoose.models.FriendRequest || mongoose.model('FriendRequest', FriendRequestSchema),
-  Friendship: mongoose.models.Friendship || mongoose.model('Friendship', FriendshipSchema)
+  Friendship: mongoose.models.Friendship || mongoose.model('Friendship', FriendshipSchema),
+  AminciSignal: mongoose.models.AminciSignal || mongoose.model('AminciSignal', AminciSignalSchema)
 };

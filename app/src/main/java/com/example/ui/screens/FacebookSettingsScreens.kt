@@ -1,9 +1,13 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.content.Intent
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.NotificationManagerCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -537,11 +541,31 @@ fun NotificationSettingsScreen(
     onSaveNotificationSettings: (
         likes: Boolean, comments: Boolean, follows: Boolean, messages: Boolean,
         challenges: Boolean, live: Boolean, friendRequests: Boolean,
-        push: Boolean, sound: Boolean, vibration: Boolean, email: Boolean
+        push: Boolean, sound: Boolean, vibration: Boolean, email: Boolean,
+        followingPosts: Boolean
     ) -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
+
+    val context = LocalContext.current
+    var systemNotifsEnabled by remember {
+        mutableStateOf(
+            NotificationManagerCompat.from(context).areNotificationsEnabled() &&
+                WeAppPermissions.checkStatuses(context).notificationsGranted
+        )
+    }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        systemNotifsEnabled = granted && NotificationManagerCompat.from(context).areNotificationsEnabled()
+    }
+
+    DisposableEffect(Unit) {
+        systemNotifsEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled() &&
+            WeAppPermissions.checkStatuses(context).notificationsGranted
+        onDispose {}
+    }
 
     var likes by remember(currentUser.userId) { mutableStateOf(currentUser.notifLikes) }
     var comments by remember(currentUser.userId) { mutableStateOf(currentUser.notifComments) }
@@ -550,6 +574,7 @@ fun NotificationSettingsScreen(
     var challenges by remember(currentUser.userId) { mutableStateOf(currentUser.notifChallenges) }
     var live by remember(currentUser.userId) { mutableStateOf(currentUser.notifLive) }
     var friendRequests by remember(currentUser.userId) { mutableStateOf(currentUser.notifFriendRequests) }
+    var followingPosts by remember(currentUser.userId) { mutableStateOf(currentUser.notifFollowingPosts) }
     var push by remember(currentUser.userId) { mutableStateOf(currentUser.notifPush) }
     var sound by remember(currentUser.userId) { mutableStateOf(currentUser.notifSound) }
     var vibration by remember(currentUser.userId) { mutableStateOf(currentUser.notifVibration) }
@@ -570,6 +595,63 @@ fun NotificationSettingsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (!systemNotifsEnabled) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xFF7B2FF7).copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, Color(0xFF7B2FF7).copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("notifications_disabled_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.NotificationsOff,
+                            contentDescription = "Notifications disabled",
+                            tint = Color(0xFF7B2FF7)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Notifications are turned off",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Enable push notifications to get messages, likes, and follows instantly.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        WeAppTextButton(
+                            onClick = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    !WeAppPermissions.checkStatuses(context).notificationsGranted
+                                ) {
+                                    permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    runCatching {
+                                        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                        }
+                                        context.startActivity(intent)
+                                    }
+                                }
+                            },
+                            modifier = Modifier.testTag("enable_notifications_banner_button")
+                        ) {
+                            Text("Enable", color = Color(0xFF7B2FF7), fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
             Card(
                 shape = RoundedCornerShape(18.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -577,10 +659,11 @@ fun NotificationSettingsScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Activity Notifications", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    SettingsToggleRow("Messages", "", messages) { messages = it }
                     SettingsToggleRow("Likes", "", likes) { likes = it }
                     SettingsToggleRow("Comments", "", comments) { comments = it }
                     SettingsToggleRow("Follows", "", follows) { follows = it }
-                    SettingsToggleRow("Messages", "", messages) { messages = it }
+                    SettingsToggleRow("New posts from people I follow", "", followingPosts) { followingPosts = it }
                     SettingsToggleRow("Game Challenges", "", challenges) { challenges = it }
                     SettingsToggleRow("Live Streams", "", live) { live = it }
                     SettingsToggleRow("Friend Requests", "", friendRequests) { friendRequests = it }
@@ -611,7 +694,7 @@ fun NotificationSettingsScreen(
                 onClick = {
                     onSaveNotificationSettings(
                         likes, comments, follows, messages, challenges, live,
-                        friendRequests, push, sound, vibration, email
+                        friendRequests, push, sound, vibration, email, followingPosts
                     )
                 }
             )

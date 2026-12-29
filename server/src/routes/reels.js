@@ -1,0 +1,233 @@
+const express = require('express');
+const {
+  VideoReel,
+  ContentReport,
+  AminciSignal,
+  serializeEntity
+} = require('../models');
+const { requireAuth } = require('../middleware/auth');
+const { cleanString, rejectSuspiciousPayload } = require('../middleware/sanitize');
+const { getBlockedAndMutedUserIdsFor } = require('../utils/blocks');
+const { detectBadLanguage } = require('../utils/moderation');
+const { emitBroadcast } = require('../realtime/socketServer');
+
+const router = express.Router();
+
+router.get('/saved', requireAuth, async (req, res, next) => {
+  try {
+    const blockedOrMuted = await getBlockedAndMutedUserIdsFor(req.userId);
+    const docs = await VideoReel.find({
+      savedBy: req.userId,
+      isDeleted: { $ne: true },
+      visibility: 'public',
+      moderationStatus: { $in: ['active', undefined, null] }
+    })
+      .sort({ createdAt: -1 })
+      .limit(100)
+      .lean();
+    const videos = docs.filter((v) => !blockedOrMuted.has(v.authorId)).map((v) => serializeEntity(v));
+    return res.json({ videos });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.patch('/:id', requireAuth, async (req, res, next) => {
+  try {
+    if (
+      await rejectSuspiciousPayload(req, res, {
+        fields: ['caption', 'title'],
+        routeName: 'edit_reel'
+      })
+    ) {
+      return;
+    }
+
+    const reelId = cleanString(req.params.id, 64);
+    const caption = cleanString(req.body.caption, 5000);
+    const hasTitle = typeof req.body.title === 'string' && req.body.title.trim().length > 0;
+    const title = hasTitle ? cleanString(req.body.title, 120) : '';
+
+    if (!caption && !hasTitle) {
+      return res.status(400).json({ error: 'Reel caption or title is required.' });
+    }
+
+    const reel = await VideoReel.findById(reelId);
+    if (!reel || reel.isDeleted) return res.status(404).json({ error: 'Reel not found.' });
+    if (reel.authorId !== req.userId) {
+      return res.status(403).json({ error: 'You can only edit your own reels.' });
+    }
+
+    const modCheck = detectBadLanguage(`${title} ${caption}`);
+    if (caption || req.body.caption === '') {
+      reel.caption = caption;
+    }
+    if (hasTitle) {
+      reel.title = title;
+    } else if (!reel.title && caption) {
+      reel.title = caption.slice(0, 80);
+    }
+    reel.isEdited = true;
+    reel.editedAt = new Date();
+    if (modCheck.flagged) {
+      reel.visibility = 'hidden';
+      reel.moderationStatus = 'hidden_moderation';
+      reel.moderationReason = `Flagged terms: ${modCheck.matchedTerms.join(', ')}`;
+    }
+    await reel.save();
+
+    return res.json({ ok: true, video: serializeEntity(reel.toObject()) });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.delete('/:id', requireAuth, async (req, res, next) => {
+  try {
+    const reelId = cleanString(req.params.id, 64);
+    const reel = await VideoReel.findById(reelId);
+    if (!reel || reel.isDeleted) return res.status(404).json({ error: 'Reel not found.' });
+    if (reel.authorId !== req.userId) {
+      return res.status(403).json({ error: 'You can only delete your own reels.' });
+    }
+
+    reel.isDeleted = true;
+    reel.deletedAt = new Date();
+    reel.visibility = 'deleted';
+    await reel.save();
+
+    emitBroadcast('reel:deleted', { reelId });
+
+    return res.json({ ok: true, reelId });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/:id/save', requireAuth, async (req, res, next) => {
+  try {
+    const reelId = cleanString(req.params.id, 64);
+    const reel = await VideoReel.findById(reelId);
+    if (!reel || reel.isDeleted) return res.status(404).json({ error: 'Reel not found.' });
+
+    const currentlySaved = Array.isArray(reel.savedBy) && reel.savedBy.includes(req.userId);
+    const shouldSave = typeof req.body?.saved === 'boolean' ? req.body.saved : !currentlySaved;
+
+    const updated = await VideoReel.findByIdAndUpdate(
+      reelId,
+      shouldSave ? { $addToSet: { savedBy: req.userId } } : { $pull: { savedBy: req.userId } },
+      { new: true }
+    )
+      .select('savedBy')
+      .lean();
+
+    return res.json({ ok: true, saved: shouldSave, savedBy: updated?.savedBy || [] });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/:id/hide', requireAuth, async (req, res, next) => {
+  try {
+    const reelId = cleanString(req.params.id, 64);
+    const reel = await VideoReel.findById(reelId).lean();
+    if (!reel || reel.isDeleted) return res.status(404).json({ error: 'Reel not found.' });
+
+    await Promise.all([
+      VideoReel.updateOne({ _id: reelId }, { $addToSet: { hiddenBy: req.userId } }),
+      AminciSignal.findOneAndUpdate(
+        { userId: req.userId, targetType: 'reel', targetId: reelId },
+        {
+          $set: {
+            authorId: reel.authorId || '',
+            category: reel.category || 'Trending',
+            signal: 'negative',
+            weight: 1
+          }
+        },
+        { upsert: true }
+      )
+    ]);
+
+    return res.json({ ok: true });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/:id/report', requireAuth, async (req, res, next) => {
+  try {
+    if (
+      await rejectSuspiciousPayload(req, res, {
+        fields: ['reason', 'details'],
+        routeName: 'report_reel'
+      })
+    ) {
+      return;
+    }
+
+    const reelId = cleanString(req.params.id, 64);
+    const reel = await VideoReel.findById(reelId).lean();
+    if (!reel || reel.isDeleted) return res.status(404).json({ error: 'Reel not found.' });
+    if (reel.authorId === req.userId) {
+      return res.status(400).json({ error: 'You cannot report your own reel.' });
+    }
+
+    const reason = cleanString(req.body.reason, 80, 'Spam');
+    const details = cleanString(req.body.details, 500, '');
+
+    await ContentReport.create({
+      reporterId: req.userId,
+      targetType: 'reel',
+      targetId: reelId,
+      reason,
+      details
+    });
+
+    const updated = await VideoReel.findOneAndUpdate(
+      { _id: reelId, reportedBy: { $ne: req.userId } },
+      { $addToSet: { reportedBy: req.userId }, $inc: { reportCount: 1 } },
+      { new: true }
+    );
+    if (updated && Number(updated.reportCount || 0) >= 3) {
+      updated.moderationStatus = 'hidden_reports';
+      updated.visibility = 'hidden';
+      updated.moderationReason = 'Auto-hidden after 3+ user reports';
+      await updated.save();
+    }
+
+    return res.status(201).json({ ok: true });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get('/:id/download', requireAuth, async (req, res, next) => {
+  try {
+    const reelId = cleanString(req.params.id, 64);
+    const reel = await VideoReel.findById(reelId).lean();
+    if (!reel || reel.isDeleted || reel.visibility === 'deleted') {
+      return res.status(404).json({ error: 'Reel not found.' });
+    }
+    const blockedOrMuted = await getBlockedAndMutedUserIdsFor(req.userId);
+    if (blockedOrMuted.has(reel.authorId)) {
+      return res.status(403).json({ error: 'You cannot download this reel.' });
+    }
+    if (reel.allowDownload === false) {
+      return res.status(403).json({ error: 'Downloads are disabled for this reel.' });
+    }
+    if (!reel.videoUrl) {
+      return res.status(404).json({ error: 'No downloadable video available for this reel.' });
+    }
+    return res.json({
+      ok: true,
+      reelId,
+      downloadUrl: reel.videoUrl,
+      title: reel.title || ''
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+module.exports = router;

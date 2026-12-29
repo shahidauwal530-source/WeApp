@@ -55,6 +55,7 @@ const UserSchema = new Schema(
     autoPlayVideos: { type: Boolean, default: true },
     showFewerAds: { type: Boolean, default: false },
     fcmToken: { type: String, default: '' },
+    fcmTokens: { type: [String], default: [] },
     twoFactorEnabled: { type: Boolean, default: false },
     loginAlertsEnabled: { type: Boolean, default: true },
     passwordLockEnabled: { type: Boolean, default: false },
@@ -84,6 +85,7 @@ const UserSchema = new Schema(
     notifLikes: { type: Boolean, default: true },
     notifComments: { type: Boolean, default: true },
     notifFollows: { type: Boolean, default: true },
+    notifFollowingPosts: { type: Boolean, default: false },
     notifMessages: { type: Boolean, default: true },
     notifChallenges: { type: Boolean, default: true },
     notifLive: { type: Boolean, default: true },
@@ -92,6 +94,9 @@ const UserSchema = new Schema(
     notifSound: { type: Boolean, default: true },
     notifVibration: { type: Boolean, default: true },
     notifEmail: { type: Boolean, default: false },
+    lastSeenAt: { type: Date, default: null },
+    lastSeenHomeAt: { type: Date, default: null },
+    lastSeenVideoAt: { type: Date, default: null },
     visibility: { type: String, default: 'public' }
   },
   { timestamps: true }
@@ -196,6 +201,7 @@ function toPrivateUser(doc) {
     notifLikes: doc.notifLikes !== false,
     notifComments: doc.notifComments !== false,
     notifFollows: doc.notifFollows !== false,
+    notifFollowingPosts: Boolean(doc.notifFollowingPosts),
     notifMessages: doc.notifMessages !== false,
     notifChallenges: doc.notifChallenges !== false,
     notifLive: doc.notifLive !== false,
@@ -204,6 +210,8 @@ function toPrivateUser(doc) {
     notifSound: doc.notifSound !== false,
     notifVibration: doc.notifVibration !== false,
     notifEmail: Boolean(doc.notifEmail),
+    lastSeenHomeAt: toMillis(doc.lastSeenHomeAt),
+    lastSeenVideoAt: toMillis(doc.lastSeenVideoAt),
     createdAt: toMillis(doc.createdAt),
     updatedAt: toMillis(doc.updatedAt)
   };

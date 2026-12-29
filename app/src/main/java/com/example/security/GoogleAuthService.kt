@@ -3,7 +3,7 @@ package com.example.security
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import android.util.Base64
+import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
@@ -29,9 +29,10 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.security.SecureRandom
 import kotlin.coroutines.resume
 
 sealed class GoogleAuthOutcome {
@@ -47,10 +48,9 @@ sealed class GoogleAuthOutcome {
 
 object GoogleAuthService {
 
+    private const val TAG = "GoogleAuthService"
     private const val WEAPP_WEB_CLIENT_ID =
         "492612351171-o7qugtl16qmh5cfc5i5uvp3jlmmj13nh.apps.googleusercontent.com"
-
-    private val secureRandom = SecureRandom()
 
     private tailrec fun Context.findActivity(): Activity? = when (this) {
         is Activity -> this
@@ -63,12 +63,6 @@ object GoogleAuthService {
             !clientId.startsWith("YOUR_", ignoreCase = true) &&
             !clientId.startsWith("MY_", ignoreCase = true) &&
             clientId.endsWith(".apps.googleusercontent.com")
-
-    private fun generateNonce(): String {
-        val bytes = ByteArray(24)
-        secureRandom.nextBytes(bytes)
-        return Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
-    }
 
     fun resolveClientId(context: Context): String {
         val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
@@ -105,10 +99,9 @@ object GoogleAuthService {
         activity: Activity,
         clientId: String
     ): GetCredentialResponse {
-        val nonce = generateNonce()
-        val signInWithGoogleOption = GetSignInWithGoogleOption.Builder(clientId)
-            .setNonce(nonce)
-            .build()
+        // Note: Do NOT pass an unused random nonce here. Passing an unverified nonce
+        // causes mismatches with Firebase Auth / Play Services on several Android versions.
+        val signInWithGoogleOption = GetSignInWithGoogleOption.Builder(clientId).build()
         val primaryRequest = GetCredentialRequest.Builder()
             .addCredentialOption(signInWithGoogleOption)
             .build()
@@ -125,12 +118,12 @@ object GoogleAuthService {
         } catch (primaryError: GetCredentialInterruptedException) {
             throw primaryError
         } catch (primaryError: GetCredentialException) {
-            // Fall back to GetGoogleIdOption (works across wider Play Services & multi-account setups)
+            Log.w(TAG, "Primary GetSignInWithGoogleOption failed: ${primaryError.type} / ${primaryError.errorMessage}")
+            // Fallback to GetGoogleIdOption (works reliably on wider Play Services & multi-account setups)
             val googleIdOption = GetGoogleIdOption.Builder()
                 .setFilterByAuthorizedAccounts(false)
                 .setServerClientId(clientId)
                 .setAutoSelectEnabled(false)
-                .setNonce(nonce)
                 .build()
             val fallbackRequest = GetCredentialRequest.Builder()
                 .addCredentialOption(googleIdOption)
@@ -142,8 +135,15 @@ object GoogleAuthService {
                 )
             } catch (fallbackError: CancellationException) {
                 throw fallbackError
-            } catch (_: NoCredentialException) {
-                throw primaryError
+            } catch (fallbackError: GetCredentialCancellationException) {
+                throw fallbackError
+            } catch (fallbackError: GetCredentialException) {
+                Log.w(TAG, "Fallback GetGoogleIdOption failed: ${fallbackError.type} / ${fallbackError.errorMessage}")
+                throw if (fallbackError is NoCredentialException && primaryError !is NoCredentialException) {
+                    primaryError
+                } else {
+                    fallbackError
+                }
             }
         }
     }
@@ -176,27 +176,13 @@ object GoogleAuthService {
                 credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
             ) {
                 val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
-                withTimeoutOrNull(8_000L) {
-                    runCatching {
-                        if (FirebaseApp.getApps(activity.applicationContext).isEmpty()) {
-                            FirebaseApp.initializeApp(activity.applicationContext)
-                        }
-                        if (FirebaseApp.getApps(activity.applicationContext).isNotEmpty()) {
-                            suspendCancellableCoroutine { cont ->
-                                Firebase.auth.signInWithCredential(
-                                    GoogleAuthProvider.getCredential(googleIdTokenCredential.idToken, null)
-                                ).addOnCompleteListener {
-                                    if (cont.isActive) cont.resume(Unit)
-                                }
-                            }
-                        }
-                    }
-                }
-                val firebaseIdToken = FirebaseAuthSyncService.currentFirebaseIdToken(activity)
+                val googleIdToken = googleIdTokenCredential.idToken
 
+                // Authenticate with WeApp backend FIRST using the Google ID token directly
+                // so Sign In / Sign Up never stalls waiting on Firebase Auth linking.
                 val googleRequest = GoogleAuthRequest(
-                    idToken = googleIdTokenCredential.idToken,
-                    firebaseIdToken = firebaseIdToken,
+                    idToken = googleIdToken,
+                    firebaseIdToken = "",
                     countryCode = country.code,
                     countryName = country.name,
                     countryFlag = country.flag,
@@ -217,13 +203,37 @@ object GoogleAuthService {
                     GoogleAuthOutcome.Failure("Unable to complete Google sign-in. Please try again.")
                 } else {
                     ApiClient.setAuthToken(authResponse.token)
-                    FirebaseAuthSyncService.ensureFirebaseUserLinkedWithBackend(
-                        context = activity,
-                        backendToken = authResponse.token,
-                        user = user,
-                        firebaseIdToken = firebaseIdToken
-                    )
-                    FirebaseAuthSyncService.syncDirectoryProfileIfSignedIn(activity, user)
+
+                    // Best-effort Firebase Auth & directory sync (short timeout, never blocks success)
+                    withContext(Dispatchers.IO) {
+                        withTimeoutOrNull(4_000L) {
+                            runCatching {
+                                if (FirebaseApp.getApps(activity.applicationContext).isEmpty()) {
+                                    FirebaseApp.initializeApp(activity.applicationContext)
+                                }
+                                if (FirebaseApp.getApps(activity.applicationContext).isNotEmpty()) {
+                                    suspendCancellableCoroutine { cont ->
+                                        Firebase.auth.signInWithCredential(
+                                            GoogleAuthProvider.getCredential(googleIdToken, null)
+                                        ).addOnCompleteListener {
+                                            if (cont.isActive) cont.resume(Unit)
+                                        }
+                                    }
+                                    val fbToken = FirebaseAuthSyncService.currentFirebaseIdToken(activity)
+                                    if (fbToken.isNotBlank()) {
+                                        FirebaseAuthSyncService.ensureFirebaseUserLinkedWithBackend(
+                                            context = activity,
+                                            backendToken = authResponse.token,
+                                            user = user,
+                                            firebaseIdToken = fbToken
+                                        )
+                                    }
+                                    FirebaseAuthSyncService.syncDirectoryProfileIfSignedIn(activity, user)
+                                }
+                            }
+                        }
+                    }
+
                     GoogleAuthOutcome.Success(
                         token = authResponse.token,
                         user = user,
@@ -241,7 +251,7 @@ object GoogleAuthService {
             GoogleAuthOutcome.Failure("Google Sign-In was interrupted. Please try again.")
         } catch (_: NoCredentialException) {
             GoogleAuthOutcome.Failure(
-                "No Google account is available on this device. Add a Google account in device Settings or use Email / Phone."
+                "No Google account found on this device. Add a Google account in device Settings or sign in with Email / Phone."
             )
         } catch (_: GetCredentialProviderConfigurationException) {
             GoogleAuthOutcome.Failure(
@@ -256,24 +266,27 @@ object GoogleAuthService {
         } catch (e: GetCredentialException) {
             val detail = listOfNotNull(
                 e.errorMessage?.toString()?.trim()?.takeIf { it.isNotEmpty() },
-                e.message?.trim()?.takeIf { it.isNotEmpty() }
+                e.message?.trim()?.takeIf { it.isNotEmpty() },
+                e.type.takeIf { it.isNotBlank() }
             ).firstOrNull().orEmpty()
+            Log.e(TAG, "GetCredentialException: type=${e.type} msg=${e.errorMessage}", e)
             val message = when {
                 detail.contains("28436") || detail.contains("temporarily", ignoreCase = true) -> {
-                    "Google Sign-In is cooling down briefly after a previous dismissal. Please wait a moment and try again, or use Email / Phone."
+                    "Google Sign-In is cooling down briefly after dismissing. Wait a moment and try again, or use Email / Phone."
                 }
                 detail.contains("reauth", ignoreCase = true) ||
                     detail.contains("developer", ignoreCase = true) ||
                     detail.contains("28444") ||
                     detail.contains("[10]") ||
                     detail.equals("10") -> {
-                    "Google Sign-In configuration error ($detail). Ensure Google Sign-In and app SHA-1 are enabled in Firebase Console."
+                    "Google Sign-In config error ($detail). Confirm Google Sign-In is enabled and this build's SHA-1 is added in Firebase Console for com.shahid.weapp."
                 }
                 detail.isNotBlank() -> detail
                 else -> "Google Sign-In could not be completed. Please try again."
             }
             GoogleAuthOutcome.Failure(message)
         } catch (e: Exception) {
+            Log.e(TAG, "Google sign-in backend/unexpected error", e)
             GoogleAuthOutcome.Failure(
                 ApiClient.parseErrorMessage(e, "Google Sign-In failed. Please try again.")
             )
@@ -317,4 +330,3 @@ object GoogleAuthService {
         }
     }
 }
-

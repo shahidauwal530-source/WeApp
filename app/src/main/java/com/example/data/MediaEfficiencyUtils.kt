@@ -27,8 +27,8 @@ enum class BackgroundSyncMode {
 
 object EfficiencyPolicy {
     const val BATTERY_SYNC_INTERVAL_MS: Long = 30L * 60L * 1000L
-    const val MAX_UPLOAD_IMAGE_WIDTH_PX: Int = 800
-    const val MAX_UPLOAD_IMAGE_BYTES: Int = 200 * 1024
+    const val MAX_UPLOAD_IMAGE_WIDTH_PX: Int = 1600
+    const val MAX_UPLOAD_IMAGE_BYTES: Int = 1_500 * 1024
     const val REEL_MAX_SHORT_SIDE_PX: Int = 720
     const val REEL_STANDARD_LOW_BITRATE_BPS: Int = 1_400_000
     const val REEL_SAVER_BITRATE_BPS: Int = 850_000

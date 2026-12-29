@@ -92,7 +92,7 @@ router.post('/reports', requireAuth, async (req, res, next) => {
     ) {
       return;
     }
-    const targetType = ['post', 'user', 'comment', 'reel'].includes(req.body.targetType)
+    const targetType = ['post', 'user', 'comment', 'reel', 'message'].includes(req.body.targetType)
       ? req.body.targetType
       : 'post';
     const targetId = cleanString(req.body.targetId, 80);
@@ -157,10 +157,59 @@ router.post('/notifications/read-all', requireAuth, async (req, res, next) => {
   }
 });
 
+async function registerDevicePushToken(userId, fcmToken) {
+  if (!fcmToken) return;
+  await User.updateMany(
+    { userId: { $ne: userId }, $or: [{ fcmTokens: fcmToken }, { fcmToken }] },
+    { $pull: { fcmTokens: fcmToken } }
+  );
+  await User.updateMany(
+    { userId: { $ne: userId }, fcmToken },
+    { $set: { fcmToken: '' } }
+  );
+  await User.updateOne(
+    { userId },
+    {
+      $set: { fcmToken },
+      $addToSet: { fcmTokens: fcmToken }
+    }
+  );
+}
+
 router.put('/push-token', requireAuth, async (req, res, next) => {
   try {
     const fcmToken = cleanString(req.body.fcmToken, 512);
-    await User.updateOne({ userId: req.userId }, { $set: { fcmToken } });
+    if (!fcmToken) return res.status(400).json({ error: 'fcmToken is required.' });
+    await registerDevicePushToken(req.userId, fcmToken);
+    return res.json({ ok: true });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/push-token', requireAuth, async (req, res, next) => {
+  try {
+    const fcmToken = cleanString(req.body.fcmToken, 512);
+    if (!fcmToken) return res.status(400).json({ error: 'fcmToken is required.' });
+    await registerDevicePushToken(req.userId, fcmToken);
+    return res.json({ ok: true });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.delete('/push-token', requireAuth, async (req, res, next) => {
+  try {
+    const fcmToken = cleanString(req.body?.fcmToken || req.query?.fcmToken, 512);
+    if (!fcmToken) return res.json({ ok: true });
+    await User.updateOne(
+      { userId: req.userId },
+      { $pull: { fcmTokens: fcmToken } }
+    );
+    await User.updateOne(
+      { userId: req.userId, fcmToken },
+      { $set: { fcmToken: '' } }
+    );
     return res.json({ ok: true });
   } catch (err) {
     return next(err);

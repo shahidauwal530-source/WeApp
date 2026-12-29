@@ -22,6 +22,13 @@ val PlusJakartaSansFamily = FontFamily(
     Font(R.font.plus_jakarta_sans, FontWeight.Bold)
 )
 
+val PoppinsFamily = FontFamily(
+    Font(R.font.poppins, FontWeight.Normal),
+    Font(R.font.poppins, FontWeight.Medium),
+    Font(R.font.poppins, FontWeight.SemiBold),
+    Font(R.font.poppins, FontWeight.Bold)
+)
+
 fun weAppTypography(fontSizeSetting: String = "medium"): Typography {
     val mult = when (fontSizeSetting) {
         "small" -> 0.90f

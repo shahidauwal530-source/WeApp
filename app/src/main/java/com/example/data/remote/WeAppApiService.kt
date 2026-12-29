@@ -4,7 +4,9 @@ import okhttp3.ResponseBody
 import retrofit2.http.Body
 import retrofit2.http.DELETE
 import retrofit2.http.GET
+import retrofit2.http.HTTP
 import retrofit2.http.Header
+import retrofit2.http.PATCH
 import retrofit2.http.POST
 import retrofit2.http.PUT
 import retrofit2.http.Path
@@ -118,6 +120,15 @@ interface WeAppApiService {
     @DELETE("api/users/{targetId}/follow")
     suspend fun unfollowUser(@Path("targetId") targetId: String): OkResponse
 
+    @POST("api/users/{id}/block")
+    suspend fun blockUser(
+        @Path("id") userId: String,
+        @Body body: BlockUserRequest = BlockUserRequest()
+    ): BlockUserResponse
+
+    @DELETE("api/users/{id}/block")
+    suspend fun unblockUser(@Path("id") userId: String): BlockUserResponse
+
     // --- Friends ---
 
     @GET("api/friends/state")
@@ -172,8 +183,19 @@ interface WeAppApiService {
     @GET("api/feed/posts")
     suspend fun getPosts(
         @Query("page") page: Int = 1,
-        @Query("limit") limit: Int = 10
+        @Query("limit") limit: Int = 10,
+        @Query("markSeen") markSeen: Boolean? = null
     ): PostsResponse
+
+    @GET("api/feed/new-counts")
+    suspend fun getNewFeedCounts(
+        @Query("since") since: Long? = null
+    ): NewFeedCountsResponse
+
+    @PATCH("api/feed/last-seen")
+    suspend fun markFeedTabSeen(
+        @Body body: MarkTabSeenRequest
+    ): MarkTabSeenResponse
 
     @POST("api/feed/posts")
     suspend fun createPost(@Body body: CreatePostRequest): PostResponse
@@ -232,10 +254,14 @@ interface WeAppApiService {
     // --- Videos ---
 
     @GET("api/videos")
-    suspend fun getVideos(): VideosResponse
+    suspend fun getVideos(
+        @Query("page") page: Int = 1,
+        @Query("limit") limit: Int = 10,
+        @Query("markSeen") markSeen: Boolean? = null
+    ): VideosResponse
 
     @POST("api/videos")
-    suspend fun createVideo(@Body body: CreateVideoRequest): OkResponse
+    suspend fun createVideo(@Body body: CreateVideoRequest): CreateVideoResponse
 
     @POST("api/videos/{videoId}/like")
     suspend fun likeVideo(@Path("videoId") videoId: String): OkResponse
@@ -254,6 +280,80 @@ interface WeAppApiService {
 
     @POST("api/videos/{videoId}/share")
     suspend fun shareVideo(@Path("videoId") videoId: String): OkResponse
+
+    // --- Unified Post / Reel / Comment / Message Actions ---
+
+    @PATCH("api/posts/{id}")
+    suspend fun editPost(
+        @Path("id") postId: String,
+        @Body body: UpdatePostRequest
+    ): PostResponse
+
+    @DELETE("api/posts/{id}")
+    suspend fun softDeletePost(@Path("id") postId: String): OkResponse
+
+    @POST("api/posts/{id}/save")
+    suspend fun toggleSavePost(
+        @Path("id") postId: String,
+        @Body body: ToggleSaveRequest = ToggleSaveRequest()
+    ): SavePostResponse
+
+    @POST("api/posts/{id}/hide")
+    suspend fun hidePostById(@Path("id") postId: String): OkResponse
+
+    @POST("api/posts/{id}/report")
+    suspend fun reportPost(
+        @Path("id") postId: String,
+        @Body body: ReportItemRequest
+    ): OkResponse
+
+    @GET("api/reels/saved")
+    suspend fun getSavedReels(): VideosResponse
+
+    @PATCH("api/reels/{id}")
+    suspend fun editReel(
+        @Path("id") reelId: String,
+        @Body body: EditReelRequest
+    ): VideoReelResponse
+
+    @DELETE("api/reels/{id}")
+    suspend fun deleteReel(@Path("id") reelId: String): OkResponse
+
+    @POST("api/reels/{id}/save")
+    suspend fun toggleSaveReel(
+        @Path("id") reelId: String,
+        @Body body: ToggleSaveRequest = ToggleSaveRequest()
+    ): SavePostResponse
+
+    @POST("api/reels/{id}/hide")
+    suspend fun hideReel(@Path("id") reelId: String): OkResponse
+
+    @POST("api/reels/{id}/report")
+    suspend fun reportReel(
+        @Path("id") reelId: String,
+        @Body body: ReportItemRequest
+    ): OkResponse
+
+    @PATCH("api/comments/{id}")
+    suspend fun editComment(
+        @Path("id") commentId: String,
+        @Body body: EditCommentRequest
+    ): CommentResponse
+
+    @DELETE("api/comments/{id}")
+    suspend fun softDeleteComment(@Path("id") commentId: String): DeleteCommentResponse
+
+    @POST("api/comments/{id}/react")
+    suspend fun reactToComment(
+        @Path("id") commentId: String,
+        @Body body: ReactEmojiRequest
+    ): CommentResponse
+
+    @POST("api/comments/{id}/report")
+    suspend fun reportComment(
+        @Path("id") commentId: String,
+        @Body body: ReportItemRequest
+    ): OkResponse
 
     // --- Games ---
 
@@ -287,6 +387,48 @@ interface WeAppApiService {
     suspend fun sendChatMessage(
         @Path("chatId") chatId: String,
         @Body body: SendMessageRequest
+    ): ChatMessageResponse
+
+    @PATCH("api/messages/{id}")
+    suspend fun editMessage(
+        @Path("id") messageId: String,
+        @Body body: EditMessageRequest
+    ): ChatMessageResponse
+
+    @DELETE("api/messages/{id}")
+    suspend fun deleteMessageById(
+        @Path("id") messageId: String,
+        @Query("mode") mode: String = "me"
+    ): ChatMessageResponse
+
+    @POST("api/messages/{id}/forward")
+    suspend fun forwardMessage(
+        @Path("id") messageId: String,
+        @Body body: ForwardMessageRequest
+    ): ForwardMessageResponse
+
+    @POST("api/messages/{id}/react")
+    suspend fun reactToMessage(
+        @Path("id") messageId: String,
+        @Body body: ReactEmojiRequest
+    ): ChatMessageResponse
+
+    @POST("api/messages/{id}/pin")
+    suspend fun pinMessage(
+        @Path("id") messageId: String,
+        @Body body: PinMessageRequest = PinMessageRequest()
+    ): PinMessageResponse
+
+    @POST("api/messages/{id}/star")
+    suspend fun toggleStarMessage(
+        @Path("id") messageId: String,
+        @Body body: StarMessageRequest = StarMessageRequest()
+    ): StarMessageResponse
+
+    @POST("api/messages/{id}/report")
+    suspend fun reportMessage(
+        @Path("id") messageId: String,
+        @Body body: ReportItemRequest
     ): OkResponse
 
     @POST("api/chats/{chatId}/messages/{messageId}/star")
@@ -313,6 +455,28 @@ interface WeAppApiService {
         @Path("chatId") chatId: String,
         @Body body: TypingStatusRequest
     ): OkResponse
+
+    @PATCH("api/conversations/{id}/read")
+    suspend fun markConversationRead(
+        @Path("id") conversationId: String
+    ): MarkReadResponse
+
+    @PATCH("api/chats/{chatId}/mute")
+    suspend fun setChatMuted(
+        @Path("chatId") chatId: String,
+        @Body body: MuteChatRequest
+    ): OkResponse
+
+    @PATCH("api/chats/{chatId}/archive")
+    suspend fun setChatArchived(
+        @Path("chatId") chatId: String,
+        @Body body: ArchiveChatRequest
+    ): ArchiveChatResponse
+
+    @POST("api/chats/{chatId}/clear")
+    suspend fun clearChatHistory(
+        @Path("chatId") chatId: String
+    ): MarkReadResponse
 
     // --- Marketplace ---
 
@@ -431,6 +595,9 @@ interface WeAppApiService {
 
     @PUT("api/safety/push-token")
     suspend fun registerPushToken(@Body body: RegisterPushTokenRequest): OkResponse
+
+    @HTTP(method = "DELETE", path = "api/safety/push-token", hasBody = true)
+    suspend fun removePushToken(@Body body: RegisterPushTokenRequest): OkResponse
 
     // --- Media Upload ---
 

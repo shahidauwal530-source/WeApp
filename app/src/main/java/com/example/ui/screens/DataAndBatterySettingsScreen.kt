@@ -209,7 +209,7 @@ fun DataAndBatterySettingsScreen(
 
                     EfficiencyBullet(
                         icon = Icons.Outlined.PhotoSizeSelectSmall,
-                        text = "Compresses photo uploads to max 800px / 200KB WebP & optimizes Cloudinary delivery."
+                        text = "Compresses photo uploads to max 800px / 200KB WebP & optimizes media delivery."
                     )
                     EfficiencyBullet(
                         icon = Icons.Outlined.Movie,

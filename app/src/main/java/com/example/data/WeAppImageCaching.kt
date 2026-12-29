@@ -49,7 +49,7 @@ object WeAppImageLoader {
             .diskCachePolicy(CachePolicy.ENABLED)
             .memoryCachePolicy(CachePolicy.ENABLED)
             .respectCacheHeaders(false)
-            .crossfade(false)
+            .crossfade(220)
             .build()
     }
 }
@@ -57,22 +57,37 @@ object WeAppImageLoader {
 @Composable
 fun rememberWeAppImageRequest(
     rawUrl: String,
-    manualLoadOverride: Boolean = false
+    manualLoadOverride: Boolean = false,
+    thumbnailUrl: String = ""
 ): ImageRequest {
     val context = LocalContext.current
     val qualityMode = LocalImageQualityMode.current
     val autoDownload = LocalAutoDownloadEnabled.current
-    val resolvedUrl = remember(rawUrl, qualityMode) {
-        CloudinaryUrlOptimizer.optimizeImageUrl(rawUrl, qualityMode)
+    val isLocalFile = remember(rawUrl) {
+        rawUrl.startsWith("file://", ignoreCase = true) ||
+            rawUrl.startsWith("content://", ignoreCase = true) ||
+            rawUrl.startsWith("/")
     }
-    val allowNetwork = autoDownload || manualLoadOverride || !resolvedUrl.startsWith("http", ignoreCase = true)
+    val resolvedUrl = remember(rawUrl, qualityMode, isLocalFile) {
+        if (isLocalFile) rawUrl else CloudinaryUrlOptimizer.optimizeImageUrl(rawUrl, qualityMode)
+    }
+    val allowNetwork = isLocalFile || autoDownload || manualLoadOverride || !resolvedUrl.startsWith("http", ignoreCase = true)
+    val thumbKey = remember(thumbnailUrl, qualityMode) {
+        if (thumbnailUrl.isNotBlank()) CloudinaryUrlOptimizer.optimizeImageUrl(thumbnailUrl, ImageQualityMode.LOWEST) else ""
+    }
 
-    return remember(resolvedUrl, allowNetwork, qualityMode) {
+    return remember(resolvedUrl, allowNetwork, qualityMode, thumbKey) {
         ImageRequest.Builder(context)
-            .data(resolvedUrl)
+            .data(if (resolvedUrl.startsWith("/")) File(resolvedUrl) else resolvedUrl)
             .memoryCachePolicy(CachePolicy.ENABLED)
             .diskCachePolicy(CachePolicy.ENABLED)
             .networkCachePolicy(if (allowNetwork) CachePolicy.ENABLED else CachePolicy.READ_ONLY)
+            .apply {
+                if (thumbKey.isNotBlank()) {
+                    placeholderMemoryCacheKey(thumbKey)
+                }
+            }
+            .crossfade(220)
             .build()
     }
 }

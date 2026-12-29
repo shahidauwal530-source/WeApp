@@ -264,6 +264,7 @@ router.put('/me/notifications', requireAuth, async (req, res, next) => {
           notifLikes: cleanBoolean(req.body.notifLikes, req.user.notifLikes !== false),
           notifComments: cleanBoolean(req.body.notifComments, req.user.notifComments !== false),
           notifFollows: cleanBoolean(req.body.notifFollows, req.user.notifFollows !== false),
+          notifFollowingPosts: cleanBoolean(req.body.notifFollowingPosts, Boolean(req.user.notifFollowingPosts)),
           notifMessages: cleanBoolean(req.body.notifMessages, req.user.notifMessages !== false),
           notifChallenges: cleanBoolean(req.body.notifChallenges, req.user.notifChallenges !== false),
           notifLive: cleanBoolean(req.body.notifLive, req.user.notifLive !== false),
@@ -491,6 +492,7 @@ router.post('/:targetId/follow', requireAuth, async (req, res, next) => {
         receiverId: canonicalTargetId,
         actorId: req.userId,
         actorName: req.user.displayName,
+        avatarUrl: req.user.photoUrl || req.user.photoURL || '',
         notifType: 'follow',
         title: `${req.user.displayName} followed you`,
         body: `${req.user.displayName} started following you on WeApp.`,
@@ -555,6 +557,8 @@ router.get('/:userId/profile', requireAuth, async (req, res, next) => {
       Post.find({
         authorId: targetId,
         visibility: 'public',
+        isDeleted: { $ne: true },
+        hiddenBy: { $ne: req.userId },
         moderationStatus: { $in: ['active', undefined, null] }
       })
         .sort({ createdAt: -1 })
@@ -660,6 +664,67 @@ router.get('/:userId/friends', requireAuth, async (req, res, next) => {
       : [];
 
     return res.json({ friends: docs.map(toPublicUser) });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/:id/block', requireAuth, async (req, res, next) => {
+  try {
+    const rawTargetId = cleanString(req.params.id, 80);
+    if (!rawTargetId || rawTargetId === req.userId) {
+      return res.status(400).json({ error: 'Cannot block yourself or invalid user.' });
+    }
+    const target = await User.findOne({ $or: [{ userId: rawTargetId }, { firebaseUid: rawTargetId }] })
+      .select('userId displayName')
+      .lean();
+    const targetUserId = target?.userId || rawTargetId;
+    if (targetUserId === req.userId) {
+      return res.status(400).json({ error: 'Cannot block yourself.' });
+    }
+    const targetName = cleanString(req.body?.targetName, 60, target?.displayName || 'WeApp User');
+
+    await Promise.all([
+      SafetyListEntry.findOneAndUpdate(
+        { userId: req.userId, targetUserId },
+        { $set: { targetName, listType: 'blocked' } },
+        { upsert: true }
+      ),
+      User.updateOne(
+        { userId: req.userId },
+        { $addToSet: { blockedUsers: targetUserId }, $pull: { mutedUsers: targetUserId, following: targetUserId } }
+      ),
+      UserFollow.deleteMany({
+        $or: [
+          { userId: req.userId, targetUserId },
+          { userId: targetUserId, targetUserId: req.userId }
+        ]
+      })
+    ]);
+
+    return res.json({ ok: true, blocked: true, targetUserId });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.delete('/:id/block', requireAuth, async (req, res, next) => {
+  try {
+    const rawTargetId = cleanString(req.params.id, 80);
+    const target = await User.findOne({ $or: [{ userId: rawTargetId }, { firebaseUid: rawTargetId }] })
+      .select('userId')
+      .lean();
+    const targetUserId = target?.userId || rawTargetId;
+
+    await Promise.all([
+      SafetyListEntry.deleteOne({ userId: req.userId, targetUserId }),
+      User.updateOne(
+        { userId: req.userId },
+        { $pull: { blockedUsers: targetUserId } }
+      )
+    ]);
+
+    return res.json({ ok: true, blocked: false, targetUserId });
   } catch (err) {
     return next(err);
   }

@@ -37,17 +37,26 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import coil.Coil
 import com.example.data.*
+import com.example.data.local.LocalCacheStore
+import com.example.data.local.OutboxSyncWorker
 import com.example.data.remote.ApiClient
 import com.example.data.remote.LogoutRequest
 import com.example.data.remote.WeAppSocketManager
 import com.example.localization.stringsFor
+import android.Manifest
+import android.os.Build
 import com.example.notifications.FcmTokenRegistrar
+import com.example.notifications.InAppNotificationBus
+import com.example.notifications.InAppPushBanner
+import com.example.notifications.PushDeepLink
+import com.example.notifications.WeAppFirebaseMessagingService
 import com.example.permissions.WeAppPermissions
 import com.example.security.FirebaseAuthSyncService
 import com.example.security.GoogleAuthService
 import com.example.ui.FindFriendViewModel
 import com.example.ui.MainViewModel
 import com.example.ui.UiState
+import com.example.ui.components.InAppPushBannerOverlay
 import com.example.ui.components.MainTab
 import com.example.ui.components.WeAppBottomBar
 import com.example.ui.components.WeAppButton
@@ -104,9 +113,17 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         runCatching { Coil.setImageLoader(WeAppImageLoader.get(applicationContext)) }
         runCatching { enableEdgeToEdge() }
+        FcmTokenRegistrar.ensureChannels(applicationContext)
+        InAppNotificationBus.emitDeepLink(WeAppFirebaseMessagingService.parseDeepLink(intent))
         setContent {
             WeAppRoot()
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        InAppNotificationBus.emitDeepLink(WeAppFirebaseMessagingService.parseDeepLink(intent))
     }
 }
 
@@ -198,6 +215,8 @@ fun WeAppRoot() {
                 sessionUnlocked = !user.passwordLockEnabled
                 activeSession = ActiveSession(userId = user.userId, initialUser = user)
             } else {
+                OutboxSyncWorker.cancelAll(context)
+                runCatching { LocalCacheStore(context).clearAllOnSignOut() }
                 prefsStore.clearAuthSession()
                 ApiClient.setAuthToken(null)
             }
@@ -205,6 +224,8 @@ fun WeAppRoot() {
             throw e
         } catch (e: HttpException) {
             if (e.code() == 401 || e.code() == 403 || e.code() == 404) {
+                OutboxSyncWorker.cancelAll(context)
+                runCatching { LocalCacheStore(context).clearAllOnSignOut() }
                 prefsStore.clearAuthSession()
                 ApiClient.setAuthToken(null)
             } else if (prefs.authUserId.isNotBlank()) {
@@ -223,7 +244,10 @@ fun WeAppRoot() {
 
     fun handleSignOut(errorMessage: String? = null, infoMessage: String? = null) {
         val hadSession = activeSession != null
+        val knownFcmToken = localPrefs.fcmToken.trim()
+        InAppNotificationBus.activeChatId = null
         WeAppSocketManager.disconnect()
+        OutboxSyncWorker.cancelAll(context)
         activeSession = null
         requireLockCheckOnLoad = false
         sessionUnlocked = true
@@ -236,17 +260,20 @@ fun WeAppRoot() {
         signUpPrefillDisplayName = ""
         signUpPrefillPhone = ""
         scope.launch {
-            if (hadSession) {
-                withContext(Dispatchers.IO) {
+            withContext(Dispatchers.IO) {
+                if (hadSession) {
                     runCatching {
                         ApiClient.service().logout(
                             LogoutRequest(
                                 deviceKey = ApiClient.currentDeviceKey(),
-                                allDevices = false
+                                allDevices = false,
+                                fcmToken = knownFcmToken
                             )
                         )
                     }
+                    FcmTokenRegistrar.unregisterCurrentToken(context, prefsStore, knownFcmToken)
                 }
+                runCatching { LocalCacheStore(context).clearAllOnSignOut() }
             }
             ApiClient.setAuthToken(null)
             prefsStore.clearAuthSession()
@@ -546,7 +573,8 @@ private fun AuthenticatedWeApp(
                             repositoryScope.launch {
                                 prefsStore.saveAuthSession(newToken, userId)
                             }
-                        }
+                        },
+                        appContext = context.applicationContext
                     ),
                     userId
                 )
@@ -704,10 +732,24 @@ private fun MainWeAppScaffold(
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.checkPendingPaystackPayment()
                 viewModel.refreshProfileSilently()
+                viewModel.checkNewFeedCounts()
             }
         }
         appLifecycleOwner.lifecycle.addObserver(observer)
         onDispose { appLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(profile.userId) {
+        viewModel.checkNewFeedCounts()
+    }
+
+    LaunchedEffect(currentTab) {
+        val tabKey = when (currentTab) {
+            MainTab.HOME -> "home"
+            MainTab.VIDEO -> "video"
+            else -> "other"
+        }
+        viewModel.onMainTabSelected(tabKey)
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -744,6 +786,9 @@ private fun MainWeAppScaffold(
     val postsState by viewModel.postsState.collectAsStateWithLifecycle()
     val hasMorePosts by viewModel.hasMorePosts.collectAsStateWithLifecycle()
     val isLoadingMorePosts by viewModel.isLoadingMorePosts.collectAsStateWithLifecycle()
+    val isRefreshingHome by viewModel.isRefreshingHome.collectAsStateWithLifecycle()
+    val newPostsCount by viewModel.newPostsCount.collectAsStateWithLifecycle()
+    val pendingNewPostsPillCount by viewModel.pendingNewPostsPillCount.collectAsStateWithLifecycle()
     val savedPostsState by viewModel.savedPostsState.collectAsStateWithLifecycle()
     val feedFilter by viewModel.feedFilter.collectAsStateWithLifecycle()
     val likedPostIds by viewModel.likedPostIds.collectAsStateWithLifecycle()
@@ -757,12 +802,20 @@ private fun MainWeAppScaffold(
     val activeCommentPostId by viewModel.activeCommentPostId.collectAsStateWithLifecycle()
     val postComments by viewModel.postComments.collectAsStateWithLifecycle()
     val videosState by viewModel.videosState.collectAsStateWithLifecycle()
+    val hasMoreVideos by viewModel.hasMoreVideos.collectAsStateWithLifecycle()
+    val isLoadingMoreVideos by viewModel.isLoadingMoreVideos.collectAsStateWithLifecycle()
+    val isRefreshingVideos by viewModel.isRefreshingVideos.collectAsStateWithLifecycle()
+    val newReelsCount by viewModel.newReelsCount.collectAsStateWithLifecycle()
+    val pendingNewReelsPillCount by viewModel.pendingNewReelsPillCount.collectAsStateWithLifecycle()
+    val savedReelsState by viewModel.savedReelsState.collectAsStateWithLifecycle()
     val likedVideoIds by viewModel.likedVideoIds.collectAsStateWithLifecycle()
+    val savedReelIds by viewModel.savedReelIds.collectAsStateWithLifecycle()
     val activeCommentVideoId by viewModel.activeCommentVideoId.collectAsStateWithLifecycle()
     val videoComments by viewModel.videoComments.collectAsStateWithLifecycle()
     val selectedGame by viewModel.selectedGame.collectAsStateWithLifecycle()
     val challengesState by viewModel.challengesState.collectAsStateWithLifecycle()
     val chatsState by viewModel.chatsState.collectAsStateWithLifecycle()
+    val totalUnreadChatCount by viewModel.totalUnreadChatCount.collectAsStateWithLifecycle()
     val activeChatId by viewModel.activeChatId.collectAsStateWithLifecycle()
     val activeChatMessages by viewModel.activeChatMessages.collectAsStateWithLifecycle()
     val marketplaceState by viewModel.marketplaceState.collectAsStateWithLifecycle()
@@ -775,14 +828,95 @@ private fun MainWeAppScaffold(
     val unreadNotificationsCount = remember(notificationsState) {
         ((notificationsState as? UiState.Success)?.data ?: emptyList()).count { !it.readFlag }
     }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val isImeVisible = androidx.compose.foundation.layout.WindowInsets.ime.getBottom(density) > 0
+
+    // Keep activeChatId synced so neither FCM nor Socket.IO shows a banner for the open chat
+    DisposableEffect(activeChatId, currentTab, secondaryRoute) {
+        InAppNotificationBus.activeChatId =
+            if (secondaryRoute == SecondaryRoute.NONE && currentTab == MainTab.CHAT) activeChatId else null
+        onDispose {
+            InAppNotificationBus.activeChatId = null
+        }
+    }
+
+    // Ask notification permission gracefully on sign-in (Android 13+)
+    val pushPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        FcmTokenRegistrar.registerIfFirebaseAvailable(context, prefsStore, scope)
+    }
+    LaunchedEffect(profile.userId) {
+        if (profile.userId.isNotBlank()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                !WeAppPermissions.checkStatuses(context).notificationsGranted
+            ) {
+                runCatching { pushPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+            }
+            FcmTokenRegistrar.registerIfFirebaseAvailable(context, prefsStore, scope)
+        }
+    }
+
+    // Deep-link router for notification taps (works from closed, background, and in-app banner)
+    fun navigateToDeepLink(link: PushDeepLink) {
+        if (!link.isValid) return
+        when (link.type) {
+            "chat", "message" -> {
+                secondaryRoute = SecondaryRoute.NONE
+                currentTab = MainTab.CHAT
+                viewModel.openChat(link.resolvedId)
+            }
+            "post", "like_post", "comment_post", "following_post" -> {
+                secondaryRoute = SecondaryRoute.NONE
+                currentTab = MainTab.HOME
+                viewModel.openPostComments(link.resolvedId)
+            }
+            "reel", "video", "like_reel", "comment_reel", "following_reel" -> {
+                secondaryRoute = SecondaryRoute.NONE
+                currentTab = MainTab.VIDEO
+                viewModel.openVideoComments(link.resolvedId)
+            }
+            "profile", "follow" -> {
+                openUserProfile(link.resolvedId)
+            }
+        }
+    }
+
+    val pendingDeepLink by InAppNotificationBus.pendingDeepLink.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingDeepLink, profile.userId) {
+        val link = pendingDeepLink ?: return@LaunchedEffect
+        if (profile.userId.isBlank()) return@LaunchedEffect
+        InAppNotificationBus.consumeDeepLink()
+        navigateToDeepLink(link)
+    }
+
+    var activeInAppBanner by remember { mutableStateOf<InAppPushBanner?>(null) }
+    LaunchedEffect(Unit) {
+        InAppNotificationBus.banners.collect { banner ->
+            val viewingSameChat = (banner.deepLink.type == "chat" || banner.deepLink.type == "message") &&
+                banner.deepLink.resolvedId == InAppNotificationBus.activeChatId
+            if (!viewingSameChat) {
+                activeInAppBanner = banner
+            }
+        }
+    }
+    LaunchedEffect(activeInAppBanner?.id) {
+        if (activeInAppBanner != null) {
+            delay(4_200L)
+            activeInAppBanner = null
+        }
+    }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
-            if (secondaryRoute == SecondaryRoute.NONE) {
+            if (secondaryRoute == SecondaryRoute.NONE && !isImeVisible) {
                 WeAppBottomBar(
                     currentTab = currentTab,
                     strings = strings,
+                    totalUnreadChatCount = totalUnreadChatCount,
+                    newHomePostsCount = newPostsCount,
+                    newVideoReelsCount = newReelsCount,
                     onSelectTab = { currentTab = it }
                 )
             }
@@ -923,14 +1057,20 @@ private fun MainWeAppScaffold(
                     onEmailVerified = { verifiedEmail, verificationProof ->
                         viewModel.markEmailVerified(verifiedEmail, verificationProof)
                     },
+                    onInstantPhotoSelected = { uri, isCover ->
+                        viewModel.updateProfileOrCoverPhotoInstant(uri, isCover)
+                    },
                     onShowMessage = { viewModel.showMessage(it) },
                     onBack = { secondaryRoute = SecondaryRoute.NONE }
                 )
                 SecondaryRoute.SAVED_POSTS -> SavedPostsScreen(
                     currentUser = profile,
                     savedPostsState = savedPostsState,
+                    savedReelsState = savedReelsState,
                     likedPostIds = likedPostIds,
                     savedPostIds = savedPostIds,
+                    likedVideoIds = likedVideoIds,
+                    savedReelIds = savedReelIds,
                     followingIds = followingIds,
                     safetyList = safetyList,
                     chatsState = chatsState,
@@ -948,8 +1088,16 @@ private fun MainWeAppScaffold(
                     },
                     onDeletePost = { viewModel.deletePost(it) },
                     onOpenComments = { viewModel.openPostComments(it) },
-                    onAddComment = { postId, text -> viewModel.addPostComment(postId, text) },
+                    onAddComment = { postId, text, replyToId, replyToAuthor ->
+                        viewModel.addPostComment(postId, text, replyToId, replyToAuthor)
+                    },
                     onToggleLikeComment = { viewModel.toggleLikeComment(it) },
+                    onEditComment = { commentId, newText, onDone ->
+                        viewModel.editComment(commentId, newText, onDone)
+                    },
+                    onReactComment = { commentId, emoji ->
+                        viewModel.reactToComment(commentId, emoji)
+                    },
                     onDeleteComment = { viewModel.deleteComment(it) },
                     onReportComment = { commentId, reason, details ->
                         viewModel.submitReport("comment", commentId, reason, details)
@@ -962,6 +1110,21 @@ private fun MainWeAppScaffold(
                     onHidePost = { viewModel.hidePost(it) },
                     onReportPost = { postId, reason, details ->
                         viewModel.submitReport("post", postId, reason, details)
+                    },
+                    onBlockUser = { id, name -> viewModel.blockUser(id, name) },
+                    onToggleLikeVideo = { viewModel.toggleLikeVideo(it) },
+                    onToggleSaveReel = { viewModel.toggleSaveReel(it) },
+                    onEditReelCaption = { reelId, caption, onDone ->
+                        viewModel.editReelCaption(reelId, caption, onDone)
+                    },
+                    onDeleteReel = { viewModel.deleteReel(it) },
+                    onHideReel = { viewModel.hideReel(it) },
+                    onShareVideo = { viewModel.shareVideo(it) },
+                    onShareReelToChat = { chatId, peerId, peerName, reel, onDone ->
+                        viewModel.shareReelToChat(chatId, peerId, peerName, reel, onDone)
+                    },
+                    onReportReel = { reelId, reason, details ->
+                        viewModel.submitReport("reel", reelId, reason, details)
                     },
                     onShowMessage = { viewModel.showMessage(it) },
                     onBack = { secondaryRoute = SecondaryRoute.NONE }
@@ -993,10 +1156,10 @@ private fun MainWeAppScaffold(
                     currentUser = profile,
                     strings = strings,
                     loadingActions = loadingActions,
-                    onSaveNotificationSettings = { likes, comments, follows, messages, challenges, live, friendRequests, push, sound, vibration, email ->
+                    onSaveNotificationSettings = { likes, comments, follows, messages, challenges, live, friendRequests, push, sound, vibration, email, followingPosts ->
                         viewModel.updateNotificationSettings(
                             likes, comments, follows, messages, challenges, live,
-                            friendRequests, push, sound, vibration, email,
+                            friendRequests, push, sound, vibration, email, followingPosts,
                             onDone = { secondaryRoute = SecondaryRoute.SETTINGS }
                         )
                     },
@@ -1211,6 +1374,9 @@ private fun MainWeAppScaffold(
                             loadingActions = loadingActions,
                             hasMorePosts = hasMorePosts,
                             isLoadingMorePosts = isLoadingMorePosts,
+                            isRefreshingHome = isRefreshingHome,
+                            pendingNewPostsCount = pendingNewPostsPillCount,
+                            onRefreshHome = { viewModel.refreshHome() },
                             onLoadMorePosts = { viewModel.loadMorePosts() },
                             onSelectFeedFilter = { viewModel.selectFeedFilter(it) },
                             onCreateStatus = { mediaType, mediaUrl, text, bgColor, onDone ->
@@ -1224,6 +1390,8 @@ private fun MainWeAppScaffold(
                             onCreatePost = { content, category, mediaUrl, mediaType, privacy ->
                                 viewModel.createPost(content, category, mediaUrl, mediaType, privacy)
                             },
+                            onRetryOutboxItem = { clientId -> viewModel.retryOutboxItem(clientId) },
+                            onDeleteOutboxItem = { clientId -> viewModel.deleteOutboxItem(clientId) },
                             onToggleLike = { viewModel.toggleLikePost(it) },
                             onToggleSavePost = { viewModel.toggleSavePost(it) },
                             onEditPostCaption = { postId, caption, onDone ->
@@ -1231,10 +1399,16 @@ private fun MainWeAppScaffold(
                             },
                             onDeletePost = { viewModel.deletePost(it) },
                             onOpenComments = { viewModel.openPostComments(it) },
-                            onAddComment = { postId, text ->
-                                viewModel.addPostComment(postId, text)
+                            onAddComment = { postId, text, replyToId, replyToAuthor ->
+                                viewModel.addPostComment(postId, text, replyToId, replyToAuthor)
                             },
                             onToggleLikeComment = { viewModel.toggleLikeComment(it) },
+                            onEditComment = { commentId, newText, onDone ->
+                                viewModel.editComment(commentId, newText, onDone)
+                            },
+                            onReactComment = { commentId, emoji ->
+                                viewModel.reactToComment(commentId, emoji)
+                            },
                             onDeleteComment = { viewModel.deleteComment(it) },
                             onReportComment = { commentId, reason, details ->
                                 viewModel.submitReport("comment", commentId, reason, details)
@@ -1253,7 +1427,7 @@ private fun MainWeAppScaffold(
                             onHidePost = { viewModel.hidePost(it) },
                             onMuteUser = { id, name -> viewModel.setSafetyEntry(id, name, "muted") },
                             onUnmuteUser = { id, name -> viewModel.removeSafetyEntry(id, name) },
-                            onBlockUser = { id, name -> viewModel.setSafetyEntry(id, name, "blocked") },
+                            onBlockUser = { id, name -> viewModel.blockUser(id, name) },
                             onUnblockUser = { id, name -> viewModel.removeSafetyEntry(id, name) },
                             onReportUser = { targetId, reason, details ->
                                 viewModel.submitReport("user", targetId, reason, details)
@@ -1275,13 +1449,22 @@ private fun MainWeAppScaffold(
                             currentUser = profile,
                             videosState = videosState,
                             likedVideoIds = likedVideoIds,
+                            savedReelIds = savedReelIds,
                             followingIds = followingIds,
                             safetyList = safetyList,
+                            chatsState = chatsState,
+                            publicUsersState = publicUsersState,
                             autoPlayVideos = localPrefs.autoPlayVideos,
                             dataSaver = localPrefs.dataSaver,
                             batterySaver = localPrefs.batterySaver,
                             isOnWifi = isOnWifi,
                             isTabVisible = currentTab == MainTab.VIDEO && secondaryRoute == SecondaryRoute.NONE,
+                            hasMoreVideos = hasMoreVideos,
+                            isLoadingMoreVideos = isLoadingMoreVideos,
+                            isRefreshingVideos = isRefreshingVideos,
+                            pendingNewReelsCount = pendingNewReelsPillCount,
+                            onRefreshVideos = { viewModel.refreshVideos() },
+                            onLoadMoreVideos = { viewModel.loadMoreVideos() },
                             activeCommentVideoId = activeCommentVideoId,
                             videoComments = videoComments,
                             likedCommentIds = likedCommentIds,
@@ -1316,20 +1499,40 @@ private fun MainWeAppScaffold(
                                 )
                             },
                             onToggleLikeVideo = { viewModel.toggleLikeVideo(it) },
+                            onToggleSaveReel = { viewModel.toggleSaveReel(it) },
+                            onEditReelCaption = { reelId, caption, onDone ->
+                                viewModel.editReelCaption(reelId, caption, onDone)
+                            },
+                            onDeleteReel = { viewModel.deleteReel(it) },
+                            onHideReel = { viewModel.hideReel(it) },
                             onOpenComments = { viewModel.openVideoComments(it) },
-                            onAddComment = { videoId, text ->
-                                viewModel.addVideoComment(videoId, text)
+                            onAddComment = { videoId, text, replyToId, replyToAuthor ->
+                                viewModel.addVideoComment(videoId, text, replyToId, replyToAuthor)
                             },
                             onToggleLikeComment = { viewModel.toggleLikeComment(it) },
+                            onEditComment = { commentId, newText, onDone ->
+                                viewModel.editComment(commentId, newText, onDone)
+                            },
+                            onReactComment = { commentId, emoji ->
+                                viewModel.reactToComment(commentId, emoji)
+                            },
                             onDeleteComment = { viewModel.deleteComment(it) },
                             onReportComment = { commentId, reason, details ->
                                 viewModel.submitReport("comment", commentId, reason, details)
                             },
                             onShareVideo = { viewModel.shareVideo(it) },
+                            onShareReelToChat = { chatId, peerId, peerName, reel, onDone ->
+                                viewModel.shareReelToChat(chatId, peerId, peerName, reel, onDone)
+                            },
+                            onReportReel = { reelId, reason, details ->
+                                viewModel.submitReport("reel", reelId, reason, details)
+                            },
+                            onBlockUser = { id, name -> viewModel.blockUser(id, name) },
                             onToggleFollow = { targetId, targetName -> viewModel.toggleFollow(targetId, targetName) },
                             onWatchVideoReward = { videoId, watchSeconds ->
                                 viewModel.claimWatchVideoReward(videoId, watchSeconds)
-                            }
+                            },
+                            onShowMessage = { viewModel.showMessage(it) }
                         )
                         MainTab.GAME -> GameArenaScreen(
                             currentUser = profile,
@@ -1366,12 +1569,14 @@ private fun MainWeAppScaffold(
                             onCreateGroupChat = { groupName, participantIds ->
                                 viewModel.createGroupChat(groupName, participantIds) {}
                             },
-                            onSendMessage = { chatId, _, text, messageType, mediaUrl, audioDurationSec, waveform, replyId, replySender, replyText ->
+                            onSendMessage = { chatId, _, text, messageType, mediaUrl, fileName, mimeType, audioDurationSec, waveform, replyId, replySender, replyText ->
                                 viewModel.sendChatMessage(
                                     chatId = chatId,
                                     text = text,
                                     messageType = messageType,
                                     mediaUrl = mediaUrl,
+                                    fileName = fileName,
+                                    mimeType = mimeType,
                                     audioDurationSec = audioDurationSec,
                                     waveform = waveform,
                                     replyToMessageId = replyId,
@@ -1379,16 +1584,33 @@ private fun MainWeAppScaffold(
                                     replyToText = replyText
                                 )
                             },
+                            onEditMessage = { chatId, msgId, newText, onDone ->
+                                viewModel.editChatMessage(chatId, msgId, newText, onDone)
+                            },
+                            onReactMessage = { msgId, emoji ->
+                                viewModel.reactToChatMessage(msgId, emoji)
+                            },
+                            onPinMessage = { chatId, msgId, pinned ->
+                                viewModel.pinChatMessage(chatId, msgId, pinned)
+                            },
                             onToggleStarMessage = { chatId, msgId, starred ->
                                 viewModel.toggleStarChatMessage(chatId, msgId, starred)
                             },
                             onDeleteMessage = { chatId, msgId, everyone ->
                                 viewModel.deleteChatMessage(chatId, msgId, everyone)
                             },
-                            onForwardMessage = { chatId, peerId, peerName, text, onDone ->
-                                viewModel.forwardChatMessage(chatId, peerId, peerName, text, onDone)
+                            onRetryMessage = { clientId -> viewModel.retryOutboxItem(clientId) },
+                            onDeleteFailedMessage = { clientId -> viewModel.deleteOutboxItem(clientId) },
+                            onForwardMessageMulti = { msgId, targetChatIds, targetUserIds, onDone ->
+                                viewModel.forwardMessageMulti(msgId, targetChatIds, targetUserIds, onDone)
                             },
-                            onSetSafety = { id, name, type -> viewModel.setSafetyEntry(id, name, type) },
+                            onReportMessage = { msgId, reason, details ->
+                                viewModel.reportChatMessage(msgId, reason, details)
+                            },
+                            onSetSafety = { id, name, type ->
+                                if (type == "blocked") viewModel.blockUser(id, name)
+                                else viewModel.setSafetyEntry(id, name, type)
+                            },
                             onRemoveSafety = { id, name -> viewModel.removeSafetyEntry(id, name) },
                             onReportUser = { id, reason, details ->
                                 viewModel.submitReport("user", id, reason, details)
@@ -1397,6 +1619,10 @@ private fun MainWeAppScaffold(
                             onSendCallSignal = { targetUserId, chatId, callType, action ->
                                 WeAppSocketManager.sendCallSignal(targetUserId, chatId, callType, action)
                             },
+                            onToggleMuteChat = { chatId, muted -> viewModel.toggleMuteChat(chatId, muted) },
+                            onToggleArchiveChat = { chatId, archived -> viewModel.toggleArchiveChat(chatId, archived) },
+                            onClearChatHistory = { chatId -> viewModel.clearChatHistory(chatId) },
+                            onMarkChatRead = { chatId -> viewModel.openChat(chatId) },
                             onShowMessage = { viewModel.showMessage(it) },
                             onSetTyping = { chatId, typing -> viewModel.setTyping(chatId, typing) }
                         )
@@ -1404,6 +1630,11 @@ private fun MainWeAppScaffold(
                             currentUser = profile,
                             postsState = postsState,
                             savedPostIds = savedPostIds,
+                            savedReelIds = savedReelIds,
+                            likedPostIds = likedPostIds,
+                            likedCommentIds = likedCommentIds,
+                            activeCommentPostId = activeCommentPostId,
+                            postComments = postComments,
                             safetyList = safetyList,
                             chatsState = chatsState,
                             publicUsersState = publicUsersState,
@@ -1417,8 +1648,25 @@ private fun MainWeAppScaffold(
                             onOpenWallet = { secondaryRoute = SecondaryRoute.WALLET },
                             onOpenMarketplace = { secondaryRoute = SecondaryRoute.MARKETPLACE },
                             onOpenLive = { secondaryRoute = SecondaryRoute.LIVE },
+                            onOpenFriends = { secondaryRoute = SecondaryRoute.FIND_FRIENDS },
                             onOpenSubscription = { secondaryRoute = SecondaryRoute.SUBSCRIPTION },
                             onOpenSettings = { secondaryRoute = SecondaryRoute.SETTINGS },
+                            onToggleLikePost = { viewModel.toggleLikePost(it) },
+                            onOpenComments = { viewModel.openPostComments(it) },
+                            onAddComment = { postId, text, replyToId, replyToAuthor ->
+                                viewModel.addPostComment(postId, text, replyToId, replyToAuthor)
+                            },
+                            onToggleLikeComment = { viewModel.toggleLikeComment(it) },
+                            onEditComment = { commentId, newText, onDone ->
+                                viewModel.editComment(commentId, newText, onDone)
+                            },
+                            onReactComment = { commentId, emoji ->
+                                viewModel.reactToComment(commentId, emoji)
+                            },
+                            onDeleteComment = { viewModel.deleteComment(it) },
+                            onReportComment = { commentId, reason, details ->
+                                viewModel.submitReport("comment", commentId, reason, details)
+                            },
                             onToggleSavePost = { viewModel.toggleSavePost(it) },
                             onEditPostCaption = { postId, caption, onDone ->
                                 viewModel.editPostCaption(postId, caption, onDone)
@@ -1434,6 +1682,16 @@ private fun MainWeAppScaffold(
                     }
                 }
             }
+
+            InAppPushBannerOverlay(
+                banner = activeInAppBanner,
+                onClick = { banner ->
+                    activeInAppBanner = null
+                    navigateToDeepLink(banner.deepLink)
+                },
+                onDismiss = { activeInAppBanner = null },
+                modifier = Modifier.align(Alignment.TopCenter)
+            )
         }
     }
 }

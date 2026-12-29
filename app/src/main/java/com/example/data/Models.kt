@@ -73,6 +73,9 @@ data class PrivateUser(
     val notifSound: Boolean = true,
     val notifVibration: Boolean = true,
     val notifEmail: Boolean = false,
+    val notifFollowingPosts: Boolean = false,
+    val lastSeenHomeAt: Long? = null,
+    val lastSeenVideoAt: Long? = null,
     val createdAt: Long? = null,
     val updatedAt: Long? = null
 )
@@ -139,12 +142,17 @@ data class StatusItem(
     val authorPhotoUrl: String = "",
     val mediaType: String = "text", // image | video | text
     val mediaUrl: String = "",
+    val thumbnailUrl: String = "",
+    val clientStatusId: String = "",
     val text: String = "",
     val backgroundColor: String = "#7C3AED",
     val viewers: List<StatusViewer> = emptyList(),
     val viewsCount: Int = 0,
     val viewedByMe: Boolean = false,
     val expiresAtMillis: Long = 0L,
+    val localSyncState: String = "synced",
+    val uploadProgress: Float = 0f,
+    val localError: String = "",
     val createdAt: Long? = null,
     val updatedAt: Long? = null
 )
@@ -169,6 +177,13 @@ data class SoundTrack(
 )
 
 @Keep
+data class ReactionItem(
+    val userId: String = "",
+    val emoji: String = "",
+    val createdAt: Long = 0L
+)
+
+@Keep
 data class Post(
     val id: String = "",
     val authorId: String = "",
@@ -179,6 +194,8 @@ data class Post(
     val authorPlan: String = "FREE",
     val content: String = "",
     val mediaUrl: String = "",
+    val thumbnailUrl: String = "",
+    val clientPostId: String = "",
     val mediaType: String = "none",
     val category: String = "Social",
     val postPrivacy: String = "Public",
@@ -186,6 +203,12 @@ data class Post(
     val likesCount: Long = 0L,
     val commentsCount: Long = 0L,
     val sharesCount: Long = 0L,
+    val savedBy: List<String> = emptyList(),
+    val isEdited: Boolean = false,
+    val editedAt: Long? = null,
+    val localSyncState: String = "synced",
+    val uploadProgress: Float = 0f,
+    val localError: String = "",
     val createdAt: Long? = null,
     val updatedAt: Long? = null
 )
@@ -213,6 +236,13 @@ data class Comment(
     val text: String = "",
     val likesCount: Long = 0L,
     val visibility: String = "public",
+    val replyToCommentId: String = "",
+    val replyToAuthorName: String = "",
+    val reactions: List<ReactionItem> = emptyList(),
+    val isEdited: Boolean = false,
+    val editedAt: Long? = null,
+    val clientCommentId: String = "",
+    val localSyncState: String = "synced",
     val createdAt: Long? = null
 )
 
@@ -230,6 +260,8 @@ data class VideoReel(
     val category: String = "Trending",
     val durationLabel: String = "0:30",
     val videoUrl: String? = null,
+    val thumbnailUrl: String = "",
+    val clientReelId: String = "",
     val musicId: String = "",
     val musicName: String = "",
     val filterType: String = "normal",
@@ -239,9 +271,16 @@ data class VideoReel(
     val sourceAuthorName: String = "",
     val accentTheme: String = "purple_blue",
     val visibility: String = "public",
+    val allowDownload: Boolean = true,
+    val savedBy: List<String> = emptyList(),
+    val isEdited: Boolean = false,
+    val editedAt: Long? = null,
     val likesCount: Long = 0L,
     val commentsCount: Long = 0L,
     val sharesCount: Long = 0L,
+    val localSyncState: String = "synced",
+    val uploadProgress: Float = 0f,
+    val localError: String = "",
     val createdAt: Long? = null,
     val updatedAt: Long? = null
 )
@@ -277,7 +316,17 @@ data class ChatThread(
     val groupName: String = "",
     val lastMessage: String = "",
     val lastSenderId: String = "",
+    val lastMessageAt: Long? = null,
+    val unreadCount: Int = 0,
+    val isMuted: Boolean = false,
+    val isArchived: Boolean = false,
+    val peerIsOnline: Boolean = false,
+    val peerLastSeenAt: Long? = null,
+    val peerPhotoUrl: String = "",
     val typingUserIds: List<String> = emptyList(),
+    val pinnedMessageId: String = "",
+    val pinnedMessageText: String = "",
+    val pinnedMessageSender: String = "",
     val createdAt: Long? = null,
     val updatedAt: Long? = null
 )
@@ -290,8 +339,10 @@ data class ChatMessage(
     val senderId: String = "",
     val senderName: String = "",
     val text: String = "",
-    val messageType: String = "text", // text | audio | image | video
+    val messageType: String = "text", // text | audio | image | video | document
     val mediaUrl: String = "",
+    val fileName: String = "",
+    val mimeType: String = "",
     val audioDurationSec: Int = 0,
     val waveform: List<Int> = emptyList(),
     val replyToMessageId: String = "",
@@ -299,6 +350,20 @@ data class ChatMessage(
     val replyToText: String = "",
     val starredBy: List<String> = emptyList(),
     val deletedForEveryone: Boolean = false,
+    val deletedAt: Long? = null,
+    val isEdited: Boolean = false,
+    val editedAt: Long? = null,
+    val reactions: List<ReactionItem> = emptyList(),
+    val pinnedBy: String = "",
+    val pinnedAt: Long? = null,
+    val isForwarded: Boolean = false,
+    val forwardedFrom: String = "",
+    val deliveredAt: Long? = null,
+    val readAt: Long? = null,
+    val clientMessageId: String = "",
+    val localSyncState: String = "synced",
+    val uploadProgress: Float = 0f,
+    val localError: String = "",
     val createdAt: Long? = null
 )
 

@@ -4,6 +4,7 @@ const { requireAuth } = require('../middleware/auth');
 const { cleanString, sanitizeHttpsMediaUrl, rejectSuspiciousPayload } = require('../middleware/sanitize');
 const { getBlockedAndMutedUserIdsFor } = require('../utils/blocks');
 const { destroyCloudinaryMedia } = require('../config/cloudinary');
+const { buildThumbnailUrl } = require('../utils/mediaUrls');
 
 const router = express.Router();
 const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
@@ -11,6 +12,11 @@ const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
 function serializeStatus(doc, currentUserId) {
   return serializeEntity(doc, (base, raw) => {
     const viewers = Array.isArray(raw.viewers) ? raw.viewers : [];
+    base.thumbnailUrl =
+      raw.mediaType === 'text' || !raw.mediaUrl
+        ? ''
+        : buildThumbnailUrl(raw.mediaUrl, raw.mediaType, raw.thumbnailUrl || '');
+    base.clientStatusId = raw.clientStatusId || '';
     base.viewers = viewers;
     base.viewsCount = Number(raw.viewsCount || viewers.length || 0);
     base.viewedByMe = viewers.some((v) => v && v.userId === currentUserId);
@@ -70,19 +76,44 @@ router.post('/', requireAuth, async (req, res, next) => {
       return res.status(400).json({ error: 'Status text cannot be empty.' });
     }
 
+    const clientStatusId = cleanString(req.body.clientStatusId, 120, '');
+    if (clientStatusId) {
+      const existing = await Status.findOne({ authorId: req.userId, clientStatusId }).lean();
+      if (existing) {
+        return res.status(200).json({ status: serializeStatus(existing, req.userId), deduplicated: true });
+      }
+    }
+
+    const thumbnailUrl =
+      mediaType === 'text' || !mediaUrl
+        ? ''
+        : buildThumbnailUrl(mediaUrl, mediaType, sanitizeHttpsMediaUrl(req.body.thumbnailUrl || '', { allowDataImage: false, maxLen: 2000 }) || '');
     const expiresAt = new Date(Date.now() + TWENTY_FOUR_HOURS_MS);
-    const created = await Status.create({
-      authorId: req.userId,
-      authorName: req.user.displayName,
-      authorPhotoUrl: req.user.photoUrl || req.user.photoURL || '',
-      mediaType,
-      mediaUrl,
-      text,
-      backgroundColor: /^#[0-9a-fA-F]{6,8}$/.test(backgroundColor) ? backgroundColor : '#7C3AED',
-      viewers: [],
-      viewsCount: 0,
-      expiresAt
-    });
+    let created;
+    try {
+      created = await Status.create({
+        authorId: req.userId,
+        authorName: req.user.displayName,
+        authorPhotoUrl: req.user.photoUrl || req.user.photoURL || '',
+        mediaType,
+        mediaUrl,
+        thumbnailUrl,
+        ...(clientStatusId ? { clientStatusId } : {}),
+        text,
+        backgroundColor: /^#[0-9a-fA-F]{6,8}$/.test(backgroundColor) ? backgroundColor : '#7C3AED',
+        viewers: [],
+        viewsCount: 0,
+        expiresAt
+      });
+    } catch (dupErr) {
+      if (dupErr && dupErr.code === 11000 && clientStatusId) {
+        const existing = await Status.findOne({ authorId: req.userId, clientStatusId }).lean();
+        if (existing) {
+          return res.status(200).json({ status: serializeStatus(existing, req.userId), deduplicated: true });
+        }
+      }
+      throw dupErr;
+    }
 
     return res.status(201).json({ status: serializeStatus(created.toObject(), req.userId) });
   } catch (err) {

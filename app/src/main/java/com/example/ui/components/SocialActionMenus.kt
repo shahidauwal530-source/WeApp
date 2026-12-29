@@ -4,12 +4,15 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.material.icons.automirrored.filled.Reply
@@ -29,8 +32,35 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.*
+import com.example.localization.AppStrings
+import com.example.localization.stringsFor
 import com.example.ui.theme.*
+import java.text.DateFormat
+import java.util.Date
+
+val WEAPP_REACTION_EMOJIS = listOf("❤️", "😂", "😮", "😢", "👍", "🙏")
+const val CHAT_EDIT_WINDOW_MS = 15L * 60L * 1000L
+
+fun canEditChatMessage(
+    message: ChatMessage,
+    currentUserId: String,
+    nowMs: Long = System.currentTimeMillis()
+): Boolean {
+    if (message.senderId != currentUserId) return false
+    if (message.deletedForEveryone) return false
+    if (message.messageType != "text") return false
+    val createdAt = message.createdAt ?: 0L
+    if (createdAt <= 0L) return false
+    return (nowMs - createdAt) in 0L..CHAT_EDIT_WINDOW_MS
+}
+
+fun canSaveMessageMediaToPhone(message: ChatMessage): Boolean {
+    if (message.deletedForEveryone) return false
+    if (message.mediaUrl.isBlank()) return false
+    return message.messageType in listOf("image", "video", "audio", "document")
+}
 
 data class WeAppPinkMenuItem(
     val title: String,
@@ -58,6 +88,53 @@ private fun pinkMenuCardColor(isDestructive: Boolean, isActive: Boolean): Color 
     }
 }
 
+@Composable
+fun EmojiReactionBar(
+    selectedEmoji: String?,
+    onSelectEmoji: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = WePink.copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, WePink.copy(alpha = 0.25f)),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            WEAPP_REACTION_EMOJIS.forEach { emoji ->
+                val isSelected = selectedEmoji == emoji
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isSelected) WePurple.copy(alpha = 0.22f)
+                            else Color.Transparent
+                        )
+                        .then(
+                            if (isSelected) Modifier.border(1.5.dp, WePurple, CircleShape)
+                            else Modifier
+                        )
+                        .clickable { onSelectEmoji(emoji) }
+                        .testTag("reaction_emoji_$emoji"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = emoji,
+                        fontSize = 22.sp
+                    )
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WeAppPinkMenuSheet(
@@ -65,9 +142,13 @@ fun WeAppPinkMenuSheet(
     subtitle: String = "",
     headerIcon: ImageVector,
     items: List<WeAppPinkMenuItem>,
+    selectedReaction: String? = null,
+    showReactionBar: Boolean = false,
+    onSelectReaction: ((String) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val sheetContainer = pinkMenuContainerColor()
+    val scrollState = rememberScrollState()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = sheetContainer,
@@ -85,11 +166,23 @@ fun WeAppPinkMenuSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(max = 560.dp)
+                .verticalScroll(scrollState)
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp)
                 .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (showReactionBar && onSelectReaction != null) {
+                EmojiReactionBar(
+                    selectedEmoji = selectedReaction,
+                    onSelectEmoji = { emoji ->
+                        onDismiss()
+                        onSelectReaction(emoji)
+                    }
+                )
+            }
+
             // WeApp Pink Header
             Surface(
                 shape = RoundedCornerShape(18.dp),
@@ -243,61 +336,44 @@ fun PostOptionsPinkSheet(
     post: Post,
     isSelf: Boolean,
     isSaved: Boolean,
+    s: AppStrings = stringsFor("en"),
     onDismiss: () -> Unit,
+    onCopyCaption: () -> Unit = {},
     onSaveToggle: () -> Unit,
     onEditCaption: () -> Unit,
     onDeletePost: () -> Unit,
-    onCopyLink: () -> Unit,
     onShareToChat: () -> Unit,
-    onShareToWhatsApp: () -> Unit,
+    onShareOutsideWeApp: () -> Unit = {},
     onHidePost: () -> Unit,
-    onReportPost: () -> Unit
+    onReportPost: () -> Unit,
+    onBlockUser: () -> Unit = {}
 ) {
     val items = buildList {
+        if (post.content.isNotBlank()) {
+            add(
+                WeAppPinkMenuItem(
+                    title = s.copyCaption,
+                    subtitle = post.content.take(44),
+                    icon = Icons.Outlined.ContentCopy,
+                    testTag = "post_option_copy_caption_${post.id}",
+                    onClick = onCopyCaption
+                )
+            )
+        }
         add(
             WeAppPinkMenuItem(
-                title = if (isSaved) "Unsave Post" else "Save Post",
-                subtitle = if (isSaved) "Remove from your Saved collection" else "Save to view later in Profile",
+                title = if (isSaved) s.unsave else s.save,
+                subtitle = if (isSaved) "Remove from Saved collection" else "Save post to Profile",
                 icon = if (isSaved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
                 isActive = isSaved,
                 testTag = "post_option_save_${post.id}",
                 onClick = onSaveToggle
             )
         )
-        if (isSelf) {
-            add(
-                WeAppPinkMenuItem(
-                    title = "Edit Caption",
-                    subtitle = "Update your post text",
-                    icon = Icons.Outlined.Edit,
-                    testTag = "post_option_edit_${post.id}",
-                    onClick = onEditCaption
-                )
-            )
-            add(
-                WeAppPinkMenuItem(
-                    title = "Delete Post",
-                    subtitle = "Permanently remove for everyone",
-                    icon = Icons.Outlined.Delete,
-                    isDestructive = true,
-                    testTag = "post_option_delete_${post.id}",
-                    onClick = onDeletePost
-                )
-            )
-        }
         add(
             WeAppPinkMenuItem(
-                title = "Copy Link",
-                subtitle = "Copy post link to clipboard",
-                icon = Icons.Outlined.Link,
-                testTag = "post_option_copy_link_${post.id}",
-                onClick = onCopyLink
-            )
-        )
-        add(
-            WeAppPinkMenuItem(
-                title = "Share to Chat",
-                subtitle = "Send directly to a WeApp chat or friend",
+                title = s.shareToChat,
+                subtitle = "Send to a WeApp chat or friend",
                 icon = Icons.AutoMirrored.Filled.Send,
                 testTag = "post_option_share_chat_${post.id}",
                 onClick = onShareToChat
@@ -305,31 +381,61 @@ fun PostOptionsPinkSheet(
         )
         add(
             WeAppPinkMenuItem(
-                title = "Share to WhatsApp",
-                subtitle = "Share post with contacts on WhatsApp",
+                title = s.shareOutsideWeApp,
+                subtitle = "Open Android share sheet",
                 icon = Icons.Filled.Share,
-                testTag = "post_option_share_whatsapp_${post.id}",
-                onClick = onShareToWhatsApp
+                testTag = "post_option_share_external_${post.id}",
+                onClick = onShareOutsideWeApp
             )
         )
-        add(
-            WeAppPinkMenuItem(
-                title = "Hide Post",
-                subtitle = "See fewer posts like this in your feed",
-                icon = Icons.Outlined.VisibilityOff,
-                testTag = "post_option_hide_${post.id}",
-                onClick = onHidePost
-            )
-        )
-        if (!isSelf) {
+        if (isSelf) {
             add(
                 WeAppPinkMenuItem(
-                    title = "Report Post",
-                    subtitle = "Flag harmful or misleading content",
+                    title = s.editPost,
+                    subtitle = "Update your post caption",
+                    icon = Icons.Outlined.Edit,
+                    testTag = "post_option_edit_${post.id}",
+                    onClick = onEditCaption
+                )
+            )
+            add(
+                WeAppPinkMenuItem(
+                    title = s.deletePost,
+                    subtitle = "Remove post for everyone",
+                    icon = Icons.Outlined.Delete,
+                    isDestructive = true,
+                    testTag = "post_option_delete_${post.id}",
+                    onClick = onDeletePost
+                )
+            )
+        } else {
+            add(
+                WeAppPinkMenuItem(
+                    title = s.hidePost,
+                    subtitle = "See fewer posts like this",
+                    icon = Icons.Outlined.VisibilityOff,
+                    testTag = "post_option_hide_${post.id}",
+                    onClick = onHidePost
+                )
+            )
+            add(
+                WeAppPinkMenuItem(
+                    title = s.report,
+                    subtitle = "Flag harmful or misleading post",
                     icon = Icons.Outlined.Flag,
                     isDestructive = true,
                     testTag = "post_option_report_${post.id}",
                     onClick = onReportPost
+                )
+            )
+            add(
+                WeAppPinkMenuItem(
+                    title = s.blockUser,
+                    subtitle = "Block @${post.authorName}",
+                    icon = Icons.Outlined.Block,
+                    isDestructive = true,
+                    testTag = "post_option_block_${post.id}",
+                    onClick = onBlockUser
                 )
             )
         }
@@ -337,8 +443,140 @@ fun PostOptionsPinkSheet(
 
     WeAppPinkMenuSheet(
         title = "Post Options",
-        subtitle = "Post by @${post.authorName}",
+        subtitle = "@${post.authorName}",
         headerIcon = Icons.Filled.AutoAwesome,
+        items = items,
+        onDismiss = onDismiss
+    )
+}
+
+@Composable
+fun ReelOptionsPinkSheet(
+    reel: VideoReel,
+    isSelf: Boolean,
+    isSaved: Boolean,
+    s: AppStrings = stringsFor("en"),
+    onDismiss: () -> Unit,
+    onCopyCaption: () -> Unit,
+    onSaveToggle: () -> Unit,
+    onShareToChat: () -> Unit,
+    onShareOutsideWeApp: () -> Unit,
+    onDownloadReel: () -> Unit,
+    onEditCaption: () -> Unit,
+    onDeleteReel: () -> Unit,
+    onNotInterested: () -> Unit,
+    onReportReel: () -> Unit,
+    onBlockUser: () -> Unit
+) {
+    val captionText = reel.caption.ifBlank { reel.title }
+    val items = buildList {
+        if (captionText.isNotBlank()) {
+            add(
+                WeAppPinkMenuItem(
+                    title = s.copyCaption,
+                    subtitle = captionText.take(44),
+                    icon = Icons.Outlined.ContentCopy,
+                    testTag = "reel_option_copy_caption_${reel.id}",
+                    onClick = onCopyCaption
+                )
+            )
+        }
+        add(
+            WeAppPinkMenuItem(
+                title = if (isSaved) s.unsave else s.save,
+                subtitle = if (isSaved) "Remove from Saved Reels" else "Save reel to view later",
+                icon = if (isSaved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                isActive = isSaved,
+                testTag = "reel_option_save_${reel.id}",
+                onClick = onSaveToggle
+            )
+        )
+        add(
+            WeAppPinkMenuItem(
+                title = s.shareToChat,
+                subtitle = "Send reel to a WeApp chat or group",
+                icon = Icons.AutoMirrored.Filled.Send,
+                testTag = "reel_option_share_chat_${reel.id}",
+                onClick = onShareToChat
+            )
+        )
+        add(
+            WeAppPinkMenuItem(
+                title = s.shareOutsideWeApp,
+                subtitle = "Share reel link outside WeApp",
+                icon = Icons.Filled.Share,
+                testTag = "reel_option_share_external_${reel.id}",
+                onClick = onShareOutsideWeApp
+            )
+        )
+        if (reel.allowDownload && !reel.videoUrl.isNullOrBlank()) {
+            add(
+                WeAppPinkMenuItem(
+                    title = s.download,
+                    subtitle = s.saveToPhone,
+                    icon = Icons.Outlined.Download,
+                    testTag = "reel_option_download_${reel.id}",
+                    onClick = onDownloadReel
+                )
+            )
+        }
+        if (isSelf) {
+            add(
+                WeAppPinkMenuItem(
+                    title = s.editCaption,
+                    subtitle = "Update your reel caption",
+                    icon = Icons.Outlined.Edit,
+                    testTag = "reel_option_edit_${reel.id}",
+                    onClick = onEditCaption
+                )
+            )
+            add(
+                WeAppPinkMenuItem(
+                    title = s.deleteReel,
+                    subtitle = "Remove reel permanently",
+                    icon = Icons.Outlined.Delete,
+                    isDestructive = true,
+                    testTag = "reel_option_delete_${reel.id}",
+                    onClick = onDeleteReel
+                )
+            )
+        } else {
+            add(
+                WeAppPinkMenuItem(
+                    title = s.notInterested,
+                    subtitle = "Show fewer reels like this",
+                    icon = Icons.Outlined.VisibilityOff,
+                    testTag = "reel_option_hide_${reel.id}",
+                    onClick = onNotInterested
+                )
+            )
+            add(
+                WeAppPinkMenuItem(
+                    title = s.report,
+                    subtitle = "Report inappropriate or spam reel",
+                    icon = Icons.Outlined.Flag,
+                    isDestructive = true,
+                    testTag = "reel_option_report_${reel.id}",
+                    onClick = onReportReel
+                )
+            )
+            add(
+                WeAppPinkMenuItem(
+                    title = s.blockUser,
+                    subtitle = "Block @${reel.authorName}",
+                    icon = Icons.Outlined.Block,
+                    isDestructive = true,
+                    testTag = "reel_option_block_${reel.id}",
+                    onClick = onBlockUser
+                )
+            )
+        }
+    }
+
+    WeAppPinkMenuSheet(
+        title = "Reel Options",
+        subtitle = "@${reel.authorName} • ${reel.title.take(32)}",
+        headerIcon = Icons.Filled.PlayCircle,
         items = items,
         onDismiss = onDismiss
     )
@@ -347,40 +585,56 @@ fun PostOptionsPinkSheet(
 @Composable
 fun ChatMessageOptionsPinkSheet(
     message: ChatMessage,
+    currentUserId: String,
     isMine: Boolean,
     isStarred: Boolean,
+    isPinned: Boolean = false,
+    s: AppStrings = stringsFor("en"),
     onDismiss: () -> Unit,
+    onReact: (String) -> Unit = {},
     onReply: () -> Unit,
     onCopy: () -> Unit,
     onForward: () -> Unit,
+    onTogglePin: () -> Unit = {},
     onToggleStar: () -> Unit,
+    onEdit: () -> Unit = {},
+    onSaveToPhone: () -> Unit = {},
     onDeleteForMe: () -> Unit,
-    onDeleteForEveryone: () -> Unit
+    onDeleteForEveryone: () -> Unit,
+    onReport: () -> Unit = {},
+    onMessageInfo: () -> Unit = {}
 ) {
+    val myReaction = message.reactions.firstOrNull { it.userId == currentUserId }?.emoji
+    val allowEdit = canEditChatMessage(message, currentUserId)
+    val allowCopy = !message.deletedForEveryone && message.messageType == "text" && message.text.isNotBlank()
+    val allowSaveMedia = canSaveMessageMediaToPhone(message)
+
     val items = buildList {
         if (!message.deletedForEveryone) {
             add(
                 WeAppPinkMenuItem(
-                    title = "Reply",
-                    subtitle = "Quote and reply to ${message.senderName}",
+                    title = s.reply,
+                    subtitle = message.senderName,
                     icon = Icons.AutoMirrored.Filled.Reply,
                     testTag = "msg_option_reply",
                     onClick = onReply
                 )
             )
-            add(
-                WeAppPinkMenuItem(
-                    title = "Copy",
-                    subtitle = "Copy message text",
-                    icon = Icons.Outlined.ContentCopy,
-                    testTag = "msg_option_copy",
-                    onClick = onCopy
+            if (allowCopy) {
+                add(
+                    WeAppPinkMenuItem(
+                        title = s.copy,
+                        subtitle = message.text.take(40),
+                        icon = Icons.Outlined.ContentCopy,
+                        testTag = "msg_option_copy",
+                        onClick = onCopy
+                    )
                 )
-            )
+            }
             add(
                 WeAppPinkMenuItem(
-                    title = "Forward",
-                    subtitle = "Send to another WeApp chat or user",
+                    title = s.forward,
+                    subtitle = "Select one or more chats",
                     icon = Icons.AutoMirrored.Filled.Forward,
                     testTag = "msg_option_forward",
                     onClick = onForward
@@ -388,19 +642,60 @@ fun ChatMessageOptionsPinkSheet(
             )
             add(
                 WeAppPinkMenuItem(
-                    title = if (isStarred) "Unstar Message" else "Star / Save Message",
-                    subtitle = if (isStarred) "Remove star mark" else "Highlight this message as important",
+                    title = if (isPinned) s.unpinMessage else s.pinMessage,
+                    subtitle = if (isPinned) "Remove from top of chat" else "Pin at top of this chat",
+                    icon = if (isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                    isActive = isPinned,
+                    testTag = "msg_option_pin",
+                    onClick = onTogglePin
+                )
+            )
+            add(
+                WeAppPinkMenuItem(
+                    title = if (isStarred) s.unstarMessage else s.starMessage,
+                    subtitle = if (isStarred) "Remove from Starred Messages" else "Save to Starred Messages",
                     icon = if (isStarred) Icons.Filled.Star else Icons.Outlined.StarBorder,
                     isActive = isStarred,
                     testTag = "msg_option_star",
                     onClick = onToggleStar
                 )
             )
+            if (allowEdit) {
+                add(
+                    WeAppPinkMenuItem(
+                        title = s.edit,
+                        subtitle = "Available within 15 minutes",
+                        icon = Icons.Outlined.Edit,
+                        testTag = "msg_option_edit",
+                        onClick = onEdit
+                    )
+                )
+            }
+            if (allowSaveMedia) {
+                add(
+                    WeAppPinkMenuItem(
+                        title = s.saveToPhone,
+                        subtitle = message.fileName.ifBlank { message.messageType.replaceFirstChar { it.uppercase() } },
+                        icon = Icons.Outlined.Download,
+                        testTag = "msg_option_save_phone",
+                        onClick = onSaveToPhone
+                    )
+                )
+            }
         }
         add(
             WeAppPinkMenuItem(
-                title = "Delete for Me",
-                subtitle = "Remove this message from your view only",
+                title = s.messageInfo,
+                subtitle = "${s.sentTimeLabel}, ${s.deliveredTimeLabel}, ${s.readTimeLabel}",
+                icon = Icons.Outlined.Info,
+                testTag = "msg_option_info",
+                onClick = onMessageInfo
+            )
+        )
+        add(
+            WeAppPinkMenuItem(
+                title = s.deleteForMe,
+                subtitle = "Hide from your chat view",
                 icon = Icons.Outlined.DeleteOutline,
                 isDestructive = true,
                 testTag = "msg_option_delete_me",
@@ -410,8 +705,8 @@ fun ChatMessageOptionsPinkSheet(
         if (isMine && !message.deletedForEveryone) {
             add(
                 WeAppPinkMenuItem(
-                    title = "Delete for Everyone",
-                    subtitle = "Delete this message for all participants",
+                    title = s.deleteForEveryone,
+                    subtitle = "Remove for all participants",
                     icon = Icons.Filled.DeleteForever,
                     isDestructive = true,
                     testTag = "msg_option_delete_everyone",
@@ -419,13 +714,28 @@ fun ChatMessageOptionsPinkSheet(
                 )
             )
         }
+        if (!isMine) {
+            add(
+                WeAppPinkMenuItem(
+                    title = s.report,
+                    subtitle = "Flag message for moderation",
+                    icon = Icons.Outlined.Flag,
+                    isDestructive = true,
+                    testTag = "msg_option_report",
+                    onClick = onReport
+                )
+            )
+        }
     }
 
     WeAppPinkMenuSheet(
         title = "Message Options",
-        subtitle = if (message.deletedForEveryone) "Deleted message" else message.text.take(48),
+        subtitle = if (message.deletedForEveryone) s.deletedMessageText else message.text.take(48),
         headerIcon = Icons.Filled.ChatBubble,
         items = items,
+        selectedReaction = myReaction,
+        showReactionBar = !message.deletedForEveryone,
+        onSelectReaction = onReact,
         onDismiss = onDismiss
     )
 }
@@ -499,15 +809,41 @@ fun ProfileOptionsPinkSheet(
 @Composable
 fun CommentOptionsPinkSheet(
     comment: Comment,
+    currentUserId: String = "",
     isLiked: Boolean,
     canDelete: Boolean,
     isSelfComment: Boolean,
+    s: AppStrings = stringsFor("en"),
     onDismiss: () -> Unit,
+    onReply: () -> Unit = {},
+    onCopyComment: () -> Unit = {},
+    onReact: (String) -> Unit = {},
     onToggleLike: () -> Unit,
+    onEditComment: () -> Unit = {},
     onDeleteComment: () -> Unit,
-    onReportComment: () -> Unit
+    onReportComment: () -> Unit,
+    onBlockUser: () -> Unit = {}
 ) {
+    val myReaction = comment.reactions.firstOrNull { it.userId == currentUserId }?.emoji
     val items = buildList {
+        add(
+            WeAppPinkMenuItem(
+                title = s.reply,
+                subtitle = "@${comment.authorName}",
+                icon = Icons.AutoMirrored.Filled.Reply,
+                testTag = "comment_option_reply_${comment.id}",
+                onClick = onReply
+            )
+        )
+        add(
+            WeAppPinkMenuItem(
+                title = s.copyComment,
+                subtitle = comment.text.take(40),
+                icon = Icons.Outlined.ContentCopy,
+                testTag = "comment_option_copy_${comment.id}",
+                onClick = onCopyComment
+            )
+        )
         add(
             WeAppPinkMenuItem(
                 title = if (isLiked) "Unlike Comment" else "Like Comment",
@@ -518,10 +854,21 @@ fun CommentOptionsPinkSheet(
                 onClick = onToggleLike
             )
         )
+        if (isSelfComment) {
+            add(
+                WeAppPinkMenuItem(
+                    title = s.editComment,
+                    subtitle = "Update your comment",
+                    icon = Icons.Outlined.Edit,
+                    testTag = "comment_option_edit_${comment.id}",
+                    onClick = onEditComment
+                )
+            )
+        }
         if (canDelete) {
             add(
                 WeAppPinkMenuItem(
-                    title = "Delete Comment",
+                    title = s.deleteComment,
                     subtitle = "Remove this comment permanently",
                     icon = Icons.Outlined.Delete,
                     isDestructive = true,
@@ -533,12 +880,22 @@ fun CommentOptionsPinkSheet(
         if (!isSelfComment) {
             add(
                 WeAppPinkMenuItem(
-                    title = "Report Comment",
+                    title = s.report,
                     subtitle = "Report abusive or spam comment",
                     icon = Icons.Outlined.Flag,
                     isDestructive = true,
                     testTag = "comment_option_report_${comment.id}",
                     onClick = onReportComment
+                )
+            )
+            add(
+                WeAppPinkMenuItem(
+                    title = s.blockUser,
+                    subtitle = "Block @${comment.authorName}",
+                    icon = Icons.Outlined.Block,
+                    isDestructive = true,
+                    testTag = "comment_option_block_${comment.id}",
+                    onClick = onBlockUser
                 )
             )
         }
@@ -549,18 +906,91 @@ fun CommentOptionsPinkSheet(
         subtitle = "${comment.authorName}: ${comment.text.take(40)}",
         headerIcon = Icons.Filled.Forum,
         items = items,
+        selectedReaction = myReaction,
+        showReactionBar = true,
+        onSelectReaction = onReact,
         onDismiss = onDismiss
     )
 }
 
 @Composable
-fun EditPostCaptionDialog(
-    initialCaption: String,
+fun ConfirmActionDialog(
+    title: String,
+    message: String,
+    confirmLabel: String = "Confirm",
+    cancelLabel: String = "Cancel",
+    isDestructive: Boolean = true,
+    testTagPrefix: String = "confirm_action",
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = pinkMenuContainerColor(),
+        icon = {
+            Icon(
+                imageVector = if (isDestructive) Icons.Outlined.WarningAmber else Icons.Outlined.CheckCircle,
+                contentDescription = null,
+                tint = if (isDestructive) WeRose else WePurple
+            )
+        },
+        title = {
+            Text(
+                text = title,
+                color = if (isDestructive) WeRose else WePurple,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onDismiss()
+                    onConfirm()
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isDestructive) WeRose else WePurple
+                ),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("${testTagPrefix}_confirm_button")
+            ) {
+                Text(confirmLabel, color = Color.White)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("${testTagPrefix}_cancel_button")
+            ) {
+                Text(cancelLabel, color = WePurple)
+            }
+        }
+    )
+}
+
+@Composable
+fun EditTextItemDialog(
+    title: String,
+    initialText: String,
+    placeholder: String = "Write updated text...",
     isLoading: Boolean = false,
+    allowEmpty: Boolean = false,
+    maxChars: Int = 5000,
+    testTagPrefix: String = "edit_text",
     onDismiss: () -> Unit,
     onSave: (String) -> Unit
 ) {
-    var caption by remember(initialCaption) { mutableStateOf(initialCaption) }
+    var value by remember(initialText) { mutableStateOf(initialText) }
+    val trimmed = value.trim()
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = pinkMenuContainerColor(),
@@ -569,32 +999,32 @@ fun EditPostCaptionDialog(
         },
         title = {
             Text(
-                text = "Edit Caption",
+                text = title,
                 color = WePink,
                 fontWeight = FontWeight.Bold
             )
         },
         text = {
             OutlinedTextField(
-                value = caption,
-                onValueChange = { caption = it.take(5000) },
-                placeholder = { Text("Write updated caption...") },
-                minLines = 3,
+                value = value,
+                onValueChange = { value = it.take(maxChars) },
+                placeholder = { Text(placeholder) },
+                minLines = 2,
                 maxLines = 6,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("edit_post_caption_input")
+                    .testTag("${testTagPrefix}_input")
             )
         },
         confirmButton = {
             Button(
-                onClick = { onSave(caption.trim()) },
-                enabled = !isLoading,
+                onClick = { onSave(trimmed) },
+                enabled = !isLoading && (allowEmpty || trimmed.isNotEmpty()),
                 colors = ButtonDefaults.buttonColors(containerColor = WePink),
                 modifier = Modifier
                     .heightIn(min = 48.dp)
-                    .testTag("save_edit_caption_button")
+                    .testTag("${testTagPrefix}_save_button")
             ) {
                 if (isLoading) {
                     CircularProgressIndicator(
@@ -613,6 +1043,353 @@ fun EditPostCaptionDialog(
             }
         }
     )
+}
+
+@Composable
+fun EditPostCaptionDialog(
+    initialCaption: String,
+    isLoading: Boolean = false,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit
+) {
+    EditTextItemDialog(
+        title = "Edit Caption",
+        initialText = initialCaption,
+        placeholder = "Write updated caption...",
+        isLoading = isLoading,
+        allowEmpty = false,
+        maxChars = 5000,
+        testTagPrefix = "edit_post_caption",
+        onDismiss = onDismiss,
+        onSave = onSave
+    )
+}
+
+@Composable
+fun MessageInfoDialog(
+    message: ChatMessage,
+    s: AppStrings = stringsFor("en"),
+    onDismiss: () -> Unit
+) {
+    val formatter = remember { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT) }
+    val createdAt = message.createdAt ?: 0L
+    val deliveredAt = message.deliveredAt ?: 0L
+    val readAt = message.readAt ?: 0L
+    val sentStr = if (createdAt > 0L) formatter.format(Date(createdAt)) else s.notAvailableYet
+    val deliveredStr = if (deliveredAt > 0L) formatter.format(Date(deliveredAt)) else sentStr
+    val readStr = if (readAt > 0L) formatter.format(Date(readAt)) else s.notAvailableYet
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = pinkMenuContainerColor(),
+        icon = { Icon(Icons.Outlined.Info, contentDescription = null, tint = WePurple) },
+        title = {
+            Text(
+                text = s.messageInfo,
+                color = WePurple,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = WePurple.copy(alpha = 0.08f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (message.deletedForEveryone) s.deletedMessageText else message.text.take(120),
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(10.dp),
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                MessageInfoRow(label = s.sentTimeLabel, value = sentStr, icon = Icons.Filled.Done)
+                MessageInfoRow(label = s.deliveredTimeLabel, value = deliveredStr, icon = Icons.Filled.DoneAll)
+                MessageInfoRow(
+                    label = s.readTimeLabel,
+                    value = readStr,
+                    icon = Icons.Filled.DoneAll,
+                    highlight = readAt > 0L
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("OK", color = WePurple, fontWeight = FontWeight.Bold)
+            }
+        }
+    )
+}
+
+@Composable
+private fun MessageInfoRow(
+    label: String,
+    value: String,
+    icon: ImageVector,
+    highlight: Boolean = false
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (highlight) WePurple else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+        }
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MultiSelectForwardSheet(
+    title: String,
+    subtitle: String,
+    currentUserId: String,
+    chats: List<ChatThread>,
+    publicUsers: List<PublicUser>,
+    isSubmitting: Boolean = false,
+    onDismiss: () -> Unit,
+    onConfirmForward: (selectedChatIds: List<String>, selectedUserIds: List<String>) -> Unit
+) {
+    var search by remember { mutableStateOf("") }
+    var selectedChatIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedUserIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val totalSelected = selectedChatIds.size + selectedUserIds.size
+
+    val filteredChats = remember(chats, search) {
+        if (search.isBlank()) chats
+        else chats.filter {
+            val label = if (it.isGroup) it.groupName else if (it.creatorId == currentUserId) it.peerName else it.creatorName
+            label.contains(search, ignoreCase = true)
+        }
+    }
+    val filteredUsers = remember(publicUsers, search, currentUserId) {
+        publicUsers.filter { u ->
+            u.userId != currentUserId &&
+                (search.isBlank() ||
+                    u.displayName.contains(search, ignoreCase = true) ||
+                    u.username.contains(search, ignoreCase = true))
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = pinkMenuContainerColor(),
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(vertical = 10.dp)
+                    .width(44.dp)
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(WePink.copy(alpha = 0.65f))
+            )
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = WePurple
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Filled.Close, contentDescription = "Close", tint = WePurple)
+                }
+            }
+
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it.take(50) },
+                placeholder = { Text("Search chats, groups, or people...") },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = WePurple) },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("forward_multi_search_input")
+            )
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 320.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (filteredChats.isNotEmpty()) {
+                    item {
+                        Text(
+                            text = "Chats & Groups",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = WePurple,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    items(filteredChats, key = { "fwd_chat_${it.id}" }) { thread ->
+                        val label = if (thread.isGroup) {
+                            thread.groupName.ifBlank { "Group Chat" }
+                        } else if (thread.creatorId == currentUserId) {
+                            thread.peerName
+                        } else {
+                            thread.creatorName
+                        }
+                        val checked = thread.id in selectedChatIds
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = pinkMenuCardColor(isDestructive = false, isActive = checked),
+                            border = BorderStroke(1.dp, if (checked) WePurple else WePurple.copy(alpha = 0.2f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    selectedChatIds = if (checked) selectedChatIds - thread.id else selectedChatIds + thread.id
+                                }
+                                .testTag("forward_chat_${thread.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                WeAppAvatar(name = label, size = 38.dp)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        text = if (thread.isGroup) "Group • ${thread.participantIds.size} members" else thread.lastMessage.ifBlank { "Direct chat" },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = null,
+                                    colors = CheckboxDefaults.colors(checkedColor = WePurple)
+                                )
+                            }
+                        }
+                    }
+                }
+                if (filteredUsers.isNotEmpty()) {
+                    item {
+                        Text(
+                            text = "People on WeApp",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = WePurple,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                    items(filteredUsers, key = { "fwd_user_${it.userId}" }) { user ->
+                        val label = user.displayName.ifBlank { user.username }
+                        val checked = user.userId in selectedUserIds
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = pinkMenuCardColor(isDestructive = false, isActive = checked),
+                            border = BorderStroke(1.dp, if (checked) WePurple else WePurple.copy(alpha = 0.2f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    selectedUserIds = if (checked) selectedUserIds - user.userId else selectedUserIds + user.userId
+                                }
+                                .testTag("forward_user_${user.userId}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                WeAppAvatar(name = label, size = 38.dp, photoUrl = user.photoUrl)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                    Text("@${user.username} • ${user.city}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = null,
+                                    colors = CheckboxDefaults.colors(checkedColor = WePurple)
+                                )
+                            }
+                        }
+                    }
+                }
+                if (filteredChats.isEmpty() && filteredUsers.isEmpty()) {
+                    item {
+                        Text(
+                            text = "No matching chats or users found.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 12.dp)
+                        )
+                    }
+                }
+            }
+
+            Button(
+                onClick = { onConfirmForward(selectedChatIds.toList(), selectedUserIds.toList()) },
+                enabled = totalSelected > 0 && !isSubmitting,
+                colors = ButtonDefaults.buttonColors(containerColor = WePurple),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 50.dp)
+                    .testTag("forward_multi_send_button")
+            ) {
+                if (isSubmitting) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.AutoMirrored.Filled.Forward, contentDescription = null, tint = Color.White)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (totalSelected > 0) "Forward ($totalSelected)" else "Select chats to forward",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1030,6 +1807,16 @@ fun PublicUserProfilePinkSheet(
     }
 }
 
+fun shareTextOutsideWeApp(context: Context, text: String, chooserTitle: String = "Share via") {
+    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, text)
+    }
+    runCatching {
+        context.startActivity(Intent.createChooser(shareIntent, chooserTitle))
+    }
+}
+
 fun sharePostToWhatsApp(context: Context, post: Post) {
     val shareText = buildString {
         append("${post.authorName} on WeApp")
@@ -1038,20 +1825,5 @@ fun sharePostToWhatsApp(context: Context, post: Post) {
         }
         append("\nhttps://weapp-ynwd.onrender.com/post/${post.id}")
     }
-    val whatsappIntent = Intent(Intent.ACTION_SEND).apply {
-        type = "text/plain"
-        setPackage("com.whatsapp")
-        putExtra(Intent.EXTRA_TEXT, shareText)
-    }
-    runCatching {
-        context.startActivity(whatsappIntent)
-    }.onFailure {
-        val fallback = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, shareText)
-        }
-        runCatching {
-            context.startActivity(Intent.createChooser(fallback, "Share via WhatsApp"))
-        }
-    }
+    shareTextOutsideWeApp(context, shareText, "Share post via")
 }

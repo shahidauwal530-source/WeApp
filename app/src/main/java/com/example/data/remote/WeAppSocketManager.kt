@@ -4,6 +4,9 @@ import android.content.Context
 import com.example.data.AppEfficiencyState
 import com.example.data.PushSyncBus
 import com.example.data.normalizeApiBaseUrl
+import com.example.notifications.InAppNotificationBus
+import com.example.notifications.InAppPushBanner
+import com.example.notifications.PushDeepLink
 import com.example.notifications.WeAppFirebaseMessagingService
 import com.squareup.moshi.Types
 import kotlinx.coroutines.CoroutineScope
@@ -87,6 +90,20 @@ object WeAppSocketManager {
     private val _callSignalEvents = MutableSharedFlow<Map<String, Any?>>(extraBufferCapacity = 8)
     val callSignalEvents: SharedFlow<Map<String, Any?>> = _callSignalEvents.asSharedFlow()
 
+    data class SocketActionEvent(
+        val eventName: String,
+        val payload: Map<String, Any?>
+    )
+
+    private val _actionEvents = MutableSharedFlow<SocketActionEvent>(extraBufferCapacity = 32)
+    val actionEvents: SharedFlow<SocketActionEvent> = _actionEvents.asSharedFlow()
+
+    private val _reconnectEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val reconnectEvents: SharedFlow<Unit> = _reconnectEvents.asSharedFlow()
+
+    @Volatile
+    private var hasConnectedOnce: Boolean = false
+
     fun buildSocketWsUrl(baseUrl: String): String {
         val normalized = normalizeApiBaseUrl(baseUrl).trimEnd('/')
         val wsBase = when {
@@ -151,6 +168,7 @@ object WeAppSocketManager {
         reconnectJob = null
         activeChatRoom = null
         activeLiveRoom = null
+        hasConnectedOnce = false
         _typingByChatId.value = emptyMap()
         runCatching { activeWebSocket?.close(1000, "User signed out") }
         activeWebSocket = null
@@ -262,6 +280,8 @@ object WeAppSocketManager {
                 ws.send("3")
             }
             raw.startsWith("40") -> {
+                val isReconnect = hasConnectedOnce
+                hasConnectedOnce = true
                 socketConnected = true
                 reconnectAttempt = 0
                 _isConnected.value = true
@@ -270,6 +290,9 @@ object WeAppSocketManager {
                 }
                 activeLiveRoom?.takeIf { it.isNotBlank() }?.let { rid ->
                     emitEvent("live:join", mapOf("roomId" to rid))
+                }
+                if (isReconnect) {
+                    _reconnectEvents.tryEmit(Unit)
                 }
             }
             raw.startsWith("41") -> {
@@ -304,27 +327,101 @@ object WeAppSocketManager {
                 PushSyncBus.emitPushEvent(eventName)
             }
             "chat:message" -> {
+                if (payload != null) {
+                    _actionEvents.tryEmit(SocketActionEvent(eventName, payload))
+                }
                 PushSyncBus.emitPushEvent(eventName)
+                val chatId = (payload?.get("chatId") as? String).orEmpty()
+                    .ifBlank { (payload?.get("conversationId") as? String).orEmpty() }
                 val senderId = (payload?.get("senderId") as? String).orEmpty()
                 val senderName = (payload?.get("senderName") as? String).orEmpty().ifBlank { "New Message" }
+                val avatarUrl = (payload?.get("senderAvatar") as? String).orEmpty()
+                    .ifBlank { (payload?.get("avatarUrl") as? String).orEmpty() }
                 val text = (payload?.get("text") as? String).orEmpty()
+                val isMuted = (payload?.get("isMuted") as? Boolean) == true ||
+                    (payload?.get("muted") as? Boolean) == true
                 val ctx = appContext
+                val viewingThisChat = chatId.isNotBlank() && chatId == InAppNotificationBus.activeChatId
                 if (ctx != null &&
                     senderId.isNotBlank() &&
                     senderId != currentUserId &&
                     text.isNotBlank() &&
-                    !AppEfficiencyState.isAppInForeground.value
+                    !viewingThisChat &&
+                    !isMuted
                 ) {
-                    WeAppFirebaseMessagingService.showPushNotification(ctx, senderName, text)
+                    val deepLink = if (chatId.isNotBlank()) {
+                        PushDeepLink(type = "chat", id = chatId, conversationId = chatId)
+                    } else null
+                    if (AppEfficiencyState.isAppInForeground.value) {
+                        if (deepLink != null) {
+                            InAppNotificationBus.emitBanner(
+                                InAppPushBanner(
+                                    title = senderName,
+                                    body = text,
+                                    avatarUrl = avatarUrl,
+                                    deepLink = deepLink
+                                )
+                            )
+                        }
+                    } else {
+                        WeAppFirebaseMessagingService.showPushNotification(
+                            context = ctx,
+                            title = senderName,
+                            body = text,
+                            channelId = WeAppFirebaseMessagingService.CHANNEL_MESSAGES,
+                            deepLink = deepLink
+                        )
+                    }
                 }
             }
             "notification:push" -> {
                 PushSyncBus.emitPushEvent(eventName)
+                val isMuted = (payload?.get("muted") as? Boolean) == true
+                if (isMuted) return
                 val title = (payload?.get("title") as? String).orEmpty().ifBlank { "WeApp" }
                 val body = (payload?.get("body") as? String).orEmpty()
+                val avatarUrl = (payload?.get("avatarUrl") as? String).orEmpty()
+                val dataMap = buildMap<String, String> {
+                    (payload?.get("type") as? String)?.takeIf { it.isNotBlank() }?.let { put("type", it) }
+                    (payload?.get("notifType") as? String)?.takeIf { it.isNotBlank() }?.let { put("notifType", it) }
+                    (payload?.get("targetId") as? String)?.takeIf { it.isNotBlank() }?.let { put("targetId", it) }
+                    (payload?.get("id") as? String)?.takeIf { it.isNotBlank() }?.let { put("id", it) }
+                    (payload?.get("conversationId") as? String)?.takeIf { it.isNotBlank() }?.let { put("conversationId", it) }
+                    (payload?.get("postId") as? String)?.takeIf { it.isNotBlank() }?.let { put("postId", it) }
+                    (payload?.get("reelId") as? String)?.takeIf { it.isNotBlank() }?.let { put("reelId", it) }
+                    (payload?.get("userId") as? String)?.takeIf { it.isNotBlank() }?.let { put("userId", it) }
+                }
+                val deepLink = WeAppFirebaseMessagingService.parseDeepLinkFromMap(dataMap)
+                val viewingSameChat = deepLink != null &&
+                    deepLink.type == "chat" &&
+                    deepLink.resolvedId == InAppNotificationBus.activeChatId
+                if (viewingSameChat) return
+                val channelId = WeAppFirebaseMessagingService.resolveChannelId(
+                    dataMap["type"].orEmpty(),
+                    dataMap["notifType"].orEmpty()
+                )
                 val ctx = appContext
                 if (ctx != null && body.isNotBlank()) {
-                    WeAppFirebaseMessagingService.showPushNotification(ctx, title, body)
+                    if (AppEfficiencyState.isAppInForeground.value) {
+                        if (deepLink != null) {
+                            InAppNotificationBus.emitBanner(
+                                InAppPushBanner(
+                                    title = title,
+                                    body = body,
+                                    avatarUrl = avatarUrl,
+                                    deepLink = deepLink
+                                )
+                            )
+                        }
+                    } else {
+                        WeAppFirebaseMessagingService.showPushNotification(
+                            context = ctx,
+                            title = title,
+                            body = body,
+                            channelId = channelId,
+                            deepLink = deepLink
+                        )
+                    }
                 }
             }
             "user:plan_updated" -> {
@@ -335,10 +432,34 @@ object WeAppSocketManager {
                     _callSignalEvents.tryEmit(payload)
                 }
             }
+            "conversation:unread_updated",
+            "conversation:read",
+            "messages:read",
+            "user:presence",
+            "feed:new_post",
+            "feed:new_reel" -> {
+                _actionEvents.tryEmit(SocketActionEvent(eventName, payload.orEmpty()))
+            }
+            "message:edited",
+            "message:deleted",
+            "message:reaction",
+            "message:pinned",
+            "post:deleted",
+            "reel:deleted",
+            "comment:deleted" -> {
+                _actionEvents.tryEmit(SocketActionEvent(eventName, payload.orEmpty()))
+                PushSyncBus.emitPushEvent(eventName)
+            }
             "chat:message:deleted",
             "chat:thread_updated",
             "live:message",
             "live:ended" -> {
+                if (eventName == "chat:message:deleted") {
+                    _actionEvents.tryEmit(SocketActionEvent("message:deleted", payload.orEmpty()))
+                }
+                if (eventName == "chat:thread_updated" && payload != null) {
+                    _actionEvents.tryEmit(SocketActionEvent(eventName, payload))
+                }
                 PushSyncBus.emitPushEvent(eventName)
             }
         }
