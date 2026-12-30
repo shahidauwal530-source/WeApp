@@ -387,11 +387,20 @@ class LocalCacheStore(context: Context) {
 
     suspend fun loadChatMessages(chatId: String): List<ChatMessage> = withContext(Dispatchers.IO) {
         chatDao.getMessagesSnapshot(chatId).mapNotNull { entity ->
-            runCatching { messageAdapter.fromJson(entity.json) }.getOrNull()?.copy(
-                localSyncState = entity.syncState,
-                uploadProgress = entity.uploadProgress,
-                localError = entity.errorMessage
-            )
+            runCatching { messageAdapter.fromJson(entity.json) }.getOrNull()?.let { msg ->
+                val resolvedUrl = if (msg.mediaUrl.isBlank() && entity.localMediaPath.isNotBlank()) {
+                    val f = java.io.File(entity.localMediaPath)
+                    if (f.exists()) android.net.Uri.fromFile(f).toString() else ""
+                } else {
+                    msg.mediaUrl
+                }
+                msg.copy(
+                    mediaUrl = resolvedUrl,
+                    localSyncState = entity.syncState,
+                    uploadProgress = entity.uploadProgress,
+                    localError = entity.errorMessage
+                )
+            }
         }
     }
 

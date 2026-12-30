@@ -410,9 +410,9 @@ fun VerificationScreen(
 
                         if (infoMessage != null) {
                             Surface(
-                                color = WeBlue.copy(alpha = 0.16f),
+                                color = WePurple.copy(alpha = 0.16f),
                                 shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, WeBlueLight.copy(alpha = 0.35f)),
+                                border = BorderStroke(1.dp, WePurpleLight.copy(alpha = 0.35f)),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
@@ -423,7 +423,7 @@ fun VerificationScreen(
                                     Icon(
                                         imageVector = Icons.Filled.Info,
                                         contentDescription = null,
-                                        tint = WeBlueLight,
+                                        tint = WePurpleLight,
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Text(
@@ -499,14 +499,14 @@ fun VerificationScreen(
                                 },
                                 enabled = !isSending && activeCooldown == 0,
                                 isLoading = isSending,
-                                spinnerColor = WeBlueLight,
+                                spinnerColor = WePurpleLight,
                                 modifier = Modifier
                                     .defaultMinSize(minHeight = 48.dp)
                                     .testTag("verification_resend_button")
                             ) {
                                 Text(
                                     text = strings.resendCodeBtn,
-                                    color = if (!isSending && activeCooldown == 0) WeBlueLight else DarkOnSurfaceVariant,
+                                    color = if (!isSending && activeCooldown == 0) WePurpleLight else DarkOnSurfaceVariant,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
@@ -635,7 +635,7 @@ fun SixDigitOtpBoxes(
                     val isFilled = digit.isNotEmpty()
                     val borderColor = when {
                         isCurrent -> WePurpleLight
-                        isFilled -> WeBlueLight.copy(alpha = 0.75f)
+                        isFilled -> WePurpleLight.copy(alpha = 0.75f)
                         else -> Color.White.copy(alpha = 0.24f)
                     }
                     val boxBg = if (isFilled) {

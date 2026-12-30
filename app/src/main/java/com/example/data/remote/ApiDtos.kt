@@ -615,6 +615,7 @@ data class UpdateNotificationsRequest(
     val notifComments: Boolean,
     val notifFollows: Boolean,
     val notifMessages: Boolean,
+    val notifGroupMessages: Boolean = true,
     val notifChallenges: Boolean,
     val notifLive: Boolean,
     val notifFriendRequests: Boolean,

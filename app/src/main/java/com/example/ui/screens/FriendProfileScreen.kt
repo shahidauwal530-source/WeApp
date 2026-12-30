@@ -28,6 +28,8 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.*
 import com.example.ui.components.PlanBadge
+import com.example.ui.components.UserAvatar
+import com.example.ui.components.UserName
 import com.example.ui.components.WeAppAvatar
 import com.example.ui.components.WeAppButton
 import com.example.ui.components.WeAppEmptyState
@@ -58,7 +60,10 @@ fun FriendProfileScreen(
     onLoadProfile: suspend (String) -> Result<FriendProfileData>,
     onLoadFriends: suspend (String) -> Result<List<PublicUser>>,
     onAddFriend: suspend (String) -> Result<String>,
-    onUnfriend: suspend (String) -> Result<String>
+    onUnfriend: suspend (String) -> Result<String>,
+    isFollowing: Boolean = false,
+    onToggleFollow: ((String, String) -> Unit)? = null,
+    onCallUser: (peerId: String, peerName: String, peerPhotoUrl: String) -> Unit = { _, _, _ -> }
 ) {
     BackHandler { onBack() }
 
@@ -257,10 +262,12 @@ fun FriendProfileScreen(
                                                 .clip(CircleShape)
                                                 .border(1.5.dp, MaterialTheme.colorScheme.background, CircleShape)
                                         ) {
-                                            WeAppAvatar(
+                                            UserAvatar(
+                                                userId = pf.userId,
                                                 name = pf.displayName.ifBlank { pf.username },
                                                 size = 28.dp,
-                                                photoUrl = pf.photoUrl
+                                                photoUrl = pf.photoUrl,
+                                                onOpenProfile = onOpenUserProfile
                                             )
                                         }
                                     }
@@ -301,16 +308,92 @@ fun FriendProfileScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            if (onToggleFollow != null) {
+                                WeAppButton(
+                                    onClick = { onToggleFollow(user.userId, displayName) },
+                                    enabled = profile.canFollow || isFollowing,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (isFollowing) WePurple.copy(alpha = 0.16f) else WePurple,
+                                        contentColor = if (isFollowing) WePurple else Color.White,
+                                        disabledContainerColor = WePurple.copy(alpha = 0.12f),
+                                        disabledContentColor = WePurple.copy(alpha = 0.55f)
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("friend_profile_follow_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = if (isFollowing) Icons.Filled.Check else Icons.Filled.PersonAdd,
+                                        contentDescription = if (isFollowing) "Following" else "Follow",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (isFollowing) "Following" else "Follow", maxLines = 1)
+                                }
+                            }
+
+                            WeAppOutlinedButton(
+                                onClick = { onMessageUser(user.userId, displayName) },
+                                enabled = profile.canMessage,
+                                border = BorderStroke(
+                                    1.2.dp,
+                                    if (profile.canMessage) WePurple else MaterialTheme.colorScheme.outline
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("friend_profile_message_btn")
+                            ) {
+                                Icon(
+                                    imageVector = if (profile.canMessage) Icons.Filled.ChatBubbleOutline else Icons.Filled.Lock,
+                                    contentDescription = if (profile.canMessage) "Message" else "Messages restricted",
+                                    tint = if (profile.canMessage) WePurple else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = if (profile.canMessage) "Message" else "Private",
+                                    color = if (profile.canMessage) WePurple else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+
+                            WeAppOutlinedButton(
+                                onClick = { onCallUser(user.userId, displayName, user.photoUrl) },
+                                enabled = profile.canMessage,
+                                border = BorderStroke(
+                                    1.2.dp,
+                                    if (profile.canMessage) WePurple else MaterialTheme.colorScheme.outline
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("friend_profile_call_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Call,
+                                    contentDescription = "Call",
+                                    tint = if (profile.canMessage) WePurple else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = "Call",
+                                    color = if (profile.canMessage) WePurple else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        // Secondary friendship action (Add Friend / Requested / Confirm)
+                        if (profile.friendshipStatus != "friends") {
                             val canSendRequest = profile.friendshipStatus == "pending_received" ||
                                 (profile.friendshipStatus == "none" && profile.canFollow)
                             val primaryLabel = when {
-                                profile.friendshipStatus == "friends" -> "Friends ✓"
-                                profile.friendshipStatus == "pending_sent" -> "Requested ✓"
-                                profile.friendshipStatus == "pending_received" -> "Confirm"
-                                !profile.canFollow -> "Restricted"
+                                profile.friendshipStatus == "pending_sent" -> "Friend Request Sent"
+                                profile.friendshipStatus == "pending_received" -> "Confirm Friend Request"
+                                !profile.canFollow -> "Friend Requests Restricted"
                                 else -> "Add Friend"
                             }
-                            WeAppButton(
+                            WeAppOutlinedButton(
                                 onClick = {
                                     if (canSendRequest) {
                                         isActionBusy = true
@@ -332,52 +415,22 @@ fun FriendProfileScreen(
                                 },
                                 isLoading = isActionBusy,
                                 enabled = canSendRequest,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = WePurple,
-                                    disabledContainerColor = WePurple.copy(alpha = 0.16f),
-                                    disabledContentColor = WePurple
-                                ),
+                                border = BorderStroke(1.dp, WePurple.copy(alpha = 0.5f)),
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .fillMaxWidth()
                                     .testTag("friend_profile_add_btn")
                             ) {
                                 Icon(
                                     imageVector = when {
-                                        profile.friendshipStatus == "friends" -> Icons.Filled.Check
                                         profile.friendshipStatus == "pending_sent" -> Icons.Filled.HourglassTop
                                         !profile.canFollow -> Icons.Filled.Lock
-                                        else -> Icons.Filled.PersonAdd
+                                        else -> Icons.Filled.GroupAdd
                                     },
                                     contentDescription = primaryLabel,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(primaryLabel, maxLines = 1)
-                            }
-
-                            WeAppOutlinedButton(
-                                onClick = { onMessageUser(user.userId, displayName) },
-                                enabled = profile.canMessage,
-                                border = BorderStroke(
-                                    1.2.dp,
-                                    if (profile.canMessage) WePurple else MaterialTheme.colorScheme.outline
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("friend_profile_message_btn")
-                            ) {
-                                Icon(
-                                    imageVector = if (profile.canMessage) Icons.Filled.ChatBubbleOutline else Icons.Filled.Lock,
-                                    contentDescription = if (profile.canMessage) "Message" else "Messages restricted",
-                                    tint = if (profile.canMessage) WePurple else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = if (profile.canMessage) "Message" else "Private",
-                                    color = if (profile.canMessage) WePurple else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1
-                                )
                             }
                         }
 
@@ -541,7 +594,7 @@ fun FriendProfileScreen(
                                         )
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                                        Text("${post.likesCount} Likes", style = MaterialTheme.typography.labelMedium, color = WePurple)
+                                        Text("${post.likesCount} Likes", style = MaterialTheme.typography.labelMedium, color = WePink)
                                         Text("${post.commentsCount} Comments", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
@@ -631,16 +684,20 @@ fun FriendProfileScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    WeAppAvatar(
+                                    UserAvatar(
+                                        userId = friend.userId,
                                         name = friend.displayName.ifBlank { friend.username },
                                         size = 44.dp,
-                                        photoUrl = friend.photoUrl
+                                        photoUrl = friend.photoUrl,
+                                        onOpenProfile = onOpenUserProfile
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = friend.displayName.ifBlank { friend.username },
+                                        UserName(
+                                            userId = friend.userId,
+                                            name = friend.displayName.ifBlank { friend.username },
                                             style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold
+                                            fontWeight = FontWeight.Bold,
+                                            onOpenProfile = onOpenUserProfile
                                         )
                                         Text(
                                             text = "@${friend.username} • ${friend.city}",

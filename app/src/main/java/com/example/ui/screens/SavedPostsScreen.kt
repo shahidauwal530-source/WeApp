@@ -147,17 +147,17 @@ fun SavedPostsScreen(
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                 contentDescription = "Back",
-                                tint = WePink
+                                tint = WePurple
                             )
                         }
                         Surface(
-                            color = WePink.copy(alpha = 0.14f),
+                            color = WePurple.copy(alpha = 0.14f),
                             shape = RoundedCornerShape(10.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Bookmark,
                                 contentDescription = "Saved",
-                                tint = WePink,
+                                tint = WePurple,
                                 modifier = Modifier.padding(7.dp).size(18.dp)
                             )
                         }
@@ -165,7 +165,7 @@ fun SavedPostsScreen(
                             text = "${strings.savedPostsTab} & ${strings.savedReelsTab}",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
-                            color = WePink
+                            color = WePurple
                         )
                     }
 
@@ -178,7 +178,7 @@ fun SavedPostsScreen(
                         Icon(
                             imageVector = Icons.Filled.Refresh,
                             contentDescription = "Refresh Saved Items",
-                            tint = WePink
+                            tint = WePurple
                         )
                     }
                 }
@@ -186,7 +186,7 @@ fun SavedPostsScreen(
                 TabRow(
                     selectedTabIndex = selectedTab,
                     containerColor = MaterialTheme.colorScheme.surface,
-                    contentColor = WePink
+                    contentColor = WePurple
                 ) {
                     Tab(
                         selected = selectedTab == 0,
@@ -196,7 +196,7 @@ fun SavedPostsScreen(
                             Text(
                                 text = strings.savedPostsTab,
                                 fontWeight = if (selectedTab == 0) FontWeight.Bold else FontWeight.Normal,
-                                color = if (selectedTab == 0) WePink else MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (selectedTab == 0) WePurple else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     )
@@ -208,7 +208,7 @@ fun SavedPostsScreen(
                             Text(
                                 text = strings.savedReelsTab,
                                 fontWeight = if (selectedTab == 1) FontWeight.Bold else FontWeight.Normal,
-                                color = if (selectedTab == 1) WePink else MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (selectedTab == 1) WePurple else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     )
@@ -220,7 +220,7 @@ fun SavedPostsScreen(
             when (savedPostsState) {
                 is UiState.Loading -> {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = WePink)
+                        CircularProgressIndicator(color = WePurple)
                     }
                 }
                 is UiState.Error -> {
@@ -253,14 +253,14 @@ fun SavedPostsScreen(
                             item {
                                 Surface(
                                     shape = RoundedCornerShape(14.dp),
-                                    color = WePink.copy(alpha = 0.10f),
-                                    border = BorderStroke(1.dp, WePink.copy(alpha = 0.25f)),
+                                    color = WePurple.copy(alpha = 0.10f),
+                                    border = BorderStroke(1.dp, WePurple.copy(alpha = 0.25f)),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
                                         text = "${savedPosts.size} saved ${if (savedPosts.size == 1) "post" else "posts"} synced with your account",
                                         style = MaterialTheme.typography.labelLarge,
-                                        color = WePink,
+                                        color = WePurple,
                                         fontWeight = FontWeight.SemiBold,
                                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                                     )
@@ -311,7 +311,7 @@ fun SavedPostsScreen(
             when (savedReelsState) {
                 is UiState.Loading -> {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = WePink)
+                        CircularProgressIndicator(color = WePurple)
                     }
                 }
                 is UiState.Error -> {
@@ -636,10 +636,10 @@ private fun SavedReelCard(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onUnsave, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Filled.Bookmark, contentDescription = strings.unsave, tint = WePink)
+                        Icon(Icons.Filled.Bookmark, contentDescription = strings.unsave, tint = WePurple)
                     }
                     IconButton(onClick = onMore, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Filled.MoreVert, contentDescription = "Reel options", tint = WePink)
+                        Icon(Icons.Filled.MoreVert, contentDescription = "Reel options", tint = WePurple)
                     }
                 }
             }

@@ -439,7 +439,7 @@ fun SoundPickerScreen(
                                             } else {
                                                 "Previewing 30s (${previewRemainingSec}s left)"
                                             },
-                                            color = WeCyan,
+                                            color = WePurpleLight,
                                             style = MaterialTheme.typography.labelSmall
                                         )
                                     }

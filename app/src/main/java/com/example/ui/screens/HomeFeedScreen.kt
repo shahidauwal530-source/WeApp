@@ -505,7 +505,7 @@ fun HomeFeedScreen(
                             DropdownMenuItem(
                                 text = { Text("Friends") },
                                 leadingIcon = {
-                                    Icon(Icons.Filled.People, contentDescription = null, tint = WeFacebookBlue)
+                                    Icon(Icons.Filled.People, contentDescription = null, tint = WePurple)
                                 },
                                 onClick = {
                                     showHomeMoreMenu = false
@@ -527,7 +527,7 @@ fun HomeFeedScreen(
                             DropdownMenuItem(
                                 text = { Text(strings.marketplaceTitle) },
                                 leadingIcon = {
-                                    Icon(Icons.Filled.Storefront, contentDescription = null, tint = WeBlue)
+                                    Icon(Icons.Filled.Storefront, contentDescription = null, tint = WePurple)
                                 },
                                 onClick = {
                                     showHomeMoreMenu = false
@@ -574,7 +574,7 @@ fun HomeFeedScreen(
                                         .clip(CircleShape)
                                         .border(
                                             width = 2.5.dp,
-                                            color = if (myStatuses.isNotEmpty()) WePurple else MaterialTheme.colorScheme.outline,
+                                            color = if (myStatuses.isNotEmpty()) WePink else MaterialTheme.colorScheme.outline,
                                             shape = CircleShape
                                         )
                                         .padding(3.dp),
@@ -591,7 +591,7 @@ fun HomeFeedScreen(
                                         .align(Alignment.BottomEnd)
                                         .size(22.dp)
                                         .clip(CircleShape)
-                                        .background(WePurple)
+                                        .background(WePink)
                                         .border(2.dp, MaterialTheme.colorScheme.background, CircleShape)
                                         .clickable { showStatusComposer = true }
                                         .testTag("my_status_plus_badge"),
@@ -610,7 +610,12 @@ fun HomeFeedScreen(
                                 text = "My Status",
                                 style = MaterialTheme.typography.labelSmall,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { onOpenUserProfile(currentUser.userId) }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                                    .testTag("my_status_profile_label")
                             )
                         }
                     }
@@ -636,7 +641,7 @@ fun HomeFeedScreen(
                                     .clip(CircleShape)
                                     .border(
                                         width = 2.5.dp,
-                                        color = if (hasUnviewed) WePurple else MaterialTheme.colorScheme.outlineVariant,
+                                        color = if (hasUnviewed) WePink else MaterialTheme.colorScheme.outlineVariant,
                                         shape = CircleShape
                                     )
                                     .padding(3.dp),
@@ -683,10 +688,12 @@ fun HomeFeedScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        WeAppAvatar(
+                        UserAvatar(
+                            userId = currentUser.userId,
                             name = currentUser.displayName.ifBlank { currentUser.username },
                             size = 38.dp,
-                            photoUrl = currentUser.photoUrl
+                            photoUrl = currentUser.photoUrl,
+                            onOpenProfile = onOpenUserProfile
                         )
                         Box(
                             modifier = Modifier
@@ -745,7 +752,7 @@ fun HomeFeedScreen(
                             Icon(
                                 imageVector = Icons.Outlined.Videocam,
                                 contentDescription = "Add Video",
-                                tint = WePink,
+                                tint = WePurple,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -837,6 +844,9 @@ fun HomeFeedScreen(
                             PostCard(
                                 post = post,
                                 authorPhotoUrl = userPhotoById[post.authorId].orEmpty(),
+                                publicUsers = (publicUsersState as? UiState.Success)?.data ?: emptyList(),
+                                currentUserId = currentUser.userId,
+                                currentUsername = currentUser.username,
                                 isSelf = post.authorId == currentUser.userId,
                                 isLiked = post.id in likedPostIds,
                                 isSaved = post.id in savedPostIds,
@@ -875,6 +885,7 @@ fun HomeFeedScreen(
                                 onReport = { reportingPostId = post.id },
                                 onBlockUser = { onBlockUser(post.authorId, post.authorName) },
                                 onAuthorClick = { onOpenUserProfile(post.authorId) },
+                                onOpenUserProfile = onOpenUserProfile,
                                 onRetryUpload = { onRetryOutboxItem(post.clientPostId.ifBlank { post.id }) },
                                 onDeleteFailedUpload = { onDeleteOutboxItem(post.clientPostId.ifBlank { post.id }) }
                             )
@@ -1399,7 +1410,7 @@ fun HomeFeedScreen(
                                 Icon(
                                     imageVector = Icons.Outlined.Videocam,
                                     contentDescription = "Add Video",
-                                    tint = WePink,
+                                    tint = WePurple,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(Modifier.width(6.dp))
@@ -1417,7 +1428,7 @@ fun HomeFeedScreen(
                                 Icon(
                                     imageVector = Icons.Outlined.LocationOn,
                                     contentDescription = "Set Location",
-                                    tint = WeBlue,
+                                    tint = WePurple,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(Modifier.width(4.dp))
@@ -1511,7 +1522,8 @@ fun HomeFeedScreen(
                 onDeleteStatus(id)
                 viewerStatuses = list.filterNot { it.id == id }.takeIf { it.isNotEmpty() }
             },
-            onSendReply = onReplyToStatus
+            onSendReply = onReplyToStatus,
+            onOpenUserProfile = onOpenUserProfile
         )
     }
 
@@ -1581,7 +1593,10 @@ fun HomeFeedScreen(
             onDeleteComment = onDeleteComment,
             onReportComment = onReportComment,
             onBlockUser = onBlockUser,
-            onShowMessage = onShowMessage
+            onShowMessage = onShowMessage,
+            publicUsers = (publicUsersState as? UiState.Success)?.data ?: emptyList(),
+            currentUsername = currentUser.username,
+            onOpenUserProfile = onOpenUserProfile
         )
     }
 }
@@ -1591,6 +1606,9 @@ fun HomeFeedScreen(
 fun PostCard(
     post: Post,
     authorPhotoUrl: String = "",
+    publicUsers: List<PublicUser> = emptyList(),
+    currentUserId: String = "",
+    currentUsername: String = "",
     isSelf: Boolean,
     isLiked: Boolean,
     isSaved: Boolean = false,
@@ -1613,6 +1631,7 @@ fun PostCard(
     onReport: () -> Unit = {},
     onBlockUser: () -> Unit = {},
     onAuthorClick: () -> Unit = {},
+    onOpenUserProfile: (String) -> Unit = { _ -> onAuthorClick() },
     onRetryUpload: () -> Unit = {},
     onDeleteFailedUpload: () -> Unit = {}
 ) {
@@ -1682,21 +1701,25 @@ fun PostCard(
                         .clickable(onClick = onAuthorClick)
                         .padding(vertical = 2.dp)
                 ) {
-                    WeAppAvatar(
+                    UserAvatar(
+                        userId = post.authorId,
                         name = post.authorName,
                         size = 42.dp,
-                        photoUrl = authorPhotoUrl
+                        photoUrl = authorPhotoUrl,
+                        onOpenProfile = { onAuthorClick() }
                     )
                     Column {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(
-                                text = post.authorName,
+                            UserName(
+                                userId = post.authorId,
+                                name = post.authorName,
                                 style = MaterialTheme.typography.titleMedium,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                onOpenProfile = { onAuthorClick() }
                             )
                             PlanBadge(post.authorPlan)
                         }
@@ -1732,7 +1755,7 @@ fun PostCard(
                         Icon(
                             imageVector = Icons.Filled.Bookmark,
                             contentDescription = "Saved post",
-                            tint = WePink,
+                            tint = WePurple,
                             modifier = Modifier
                                 .padding(start = 6.dp)
                                 .size(18.dp)
@@ -1742,7 +1765,7 @@ fun PostCard(
                         onClick = { showOptionsSheet = true },
                         modifier = Modifier.testTag("post_more_button_${post.id}")
                     ) {
-                        Icon(Icons.Filled.MoreVert, contentDescription = "Post options", tint = WePink)
+                        Icon(Icons.Filled.MoreVert, contentDescription = "Post options", tint = WePurple)
                     }
                 }
             }
@@ -1832,10 +1855,14 @@ fun PostCard(
             }
 
             if (post.content.isNotBlank()) {
-                Text(
+                MentionableText(
                     text = post.content,
+                    publicUsers = publicUsers,
+                    currentUserId = currentUserId,
+                    currentUsername = currentUsername,
                     style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    onOpenProfile = onOpenUserProfile
                 )
             }
 
@@ -2305,7 +2332,10 @@ fun CommentsBottomSheet(
     onDeleteComment: (String) -> Unit = {},
     onReportComment: (commentId: String, reason: String, details: String) -> Unit = { _, _, _ -> },
     onBlockUser: (targetUserId: String, targetName: String) -> Unit = { _, _ -> },
-    onShowMessage: (String) -> Unit = {}
+    onShowMessage: (String) -> Unit = {},
+    publicUsers: List<PublicUser> = emptyList(),
+    currentUsername: String = "",
+    onOpenUserProfile: (String) -> Unit = {}
 ) {
     val clipboard = LocalClipboardManager.current
     var text by remember { mutableStateOf("") }
@@ -2357,27 +2387,64 @@ fun CommentsBottomSheet(
                                 .padding(vertical = 4.dp)
                                 .testTag("comment_row_${comment.id}")
                         ) {
-                            WeAppAvatar(name = comment.authorName, size = 34.dp)
+                            val openCommentAuthor: (String) -> Unit = { uid ->
+                                if (uid.isNotBlank()) {
+                                    onDismiss()
+                                    onOpenUserProfile(uid)
+                                }
+                            }
+                            val commentPhotoUrl = remember(publicUsers, comment.authorId) {
+                                publicUsers.firstOrNull { it.userId == comment.authorId }?.photoUrl.orEmpty()
+                            }
+                            UserAvatar(
+                                userId = comment.authorId,
+                                name = comment.authorName,
+                                size = 34.dp,
+                                photoUrl = commentPhotoUrl,
+                                onOpenProfile = openCommentAuthor
+                            )
                             Column(
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Text(comment.authorName, style = MaterialTheme.typography.labelLarge)
+                                UserName(
+                                    userId = comment.authorId,
+                                    name = comment.authorName,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    onOpenProfile = openCommentAuthor
+                                )
                                 if (comment.replyToAuthorName.isNotBlank()) {
+                                    val replyTargetId = remember(publicUsers, comment.replyToAuthorName) {
+                                        val handle = comment.replyToAuthorName.trim().lowercase()
+                                        publicUsers.firstOrNull {
+                                            it.username.trim().lowercase() == handle ||
+                                                it.displayName.trim().lowercase() == handle
+                                        }?.userId.orEmpty()
+                                    }
                                     Surface(
                                         shape = RoundedCornerShape(8.dp),
                                         color = WePurple.copy(alpha = 0.08f)
                                     ) {
-                                        Text(
-                                            text = "${strings.replyingToLabel} @${comment.replyToAuthorName}",
+                                        UserName(
+                                            userId = replyTargetId,
+                                            name = "${strings.replyingToLabel} @${comment.replyToAuthorName}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = WePurple,
                                             fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                            onOpenProfile = if (replyTargetId.isNotBlank()) openCommentAuthor else null
                                         )
                                     }
                                 }
-                                Text(comment.text, style = MaterialTheme.typography.bodyMedium)
+                                MentionableText(
+                                    text = comment.text,
+                                    publicUsers = publicUsers,
+                                    currentUserId = currentUserId,
+                                    currentUsername = currentUsername,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    onOpenProfile = openCommentAuthor
+                                )
                                 Text(
                                     text = buildString {
                                         if (comment.localSyncState == "sending") {
@@ -2399,11 +2466,11 @@ fun CommentsBottomSheet(
                                             val reactedByMe = list.any { it.userId == currentUserId }
                                             Surface(
                                                 shape = RoundedCornerShape(999.dp),
-                                                color = if (reactedByMe) WePurple.copy(alpha = 0.16f)
+                                                color = if (reactedByMe) WePink.copy(alpha = 0.16f)
                                                 else MaterialTheme.colorScheme.surfaceVariant,
                                                 border = BorderStroke(
                                                     1.dp,
-                                                    if (reactedByMe) WePurple else MaterialTheme.colorScheme.outlineVariant
+                                                    if (reactedByMe) WePink else MaterialTheme.colorScheme.outlineVariant
                                                 ),
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(999.dp))
@@ -2454,7 +2521,7 @@ fun CommentsBottomSheet(
                                     Icon(
                                         imageVector = Icons.Filled.MoreVert,
                                         contentDescription = "Comment options",
-                                        tint = WePink,
+                                        tint = WePurple,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }

@@ -68,7 +68,7 @@ fun ReelVideoPlayerBox(
             "neon_cyan" -> listOf(Color(0xFF0A192F), Color(0xFF0E7490), Color(0xFF2563EB))
             "sunset_fire" -> listOf(Color(0xFF2D0A1B), Color(0xFF9F1239), Color(0xFF7C3AED))
             "emerald_pulse" -> listOf(Color(0xFF052E16), Color(0xFF047857), Color(0xFF2563EB))
-            else -> listOf(WeMediaSurfaceCard, WePurpleDark, WeBlue)
+            else -> listOf(WeMediaSurfaceCard, WePurpleDark, WePink)
         }
         Box(
             modifier = modifier
@@ -437,7 +437,7 @@ fun ReelMusicPickerSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Filled.MusicNote, contentDescription = null, tint = WeCyan)
+                    Icon(Icons.Filled.MusicNote, contentDescription = null, tint = WePurpleLight)
                     Text(
                         text = "Pick Reel Sound",
                         style = MaterialTheme.typography.titleMedium,
@@ -449,7 +449,7 @@ fun ReelMusicPickerSheet(
                     previewPlayer.release()
                     onDismiss()
                 }) {
-                    Text("Close", color = WeCyan)
+                    Text("Close", color = WePurpleLight)
                 }
             }
 
@@ -461,9 +461,9 @@ fun ReelMusicPickerSheet(
                     val isSelected = track.id == selectedTrack.id
                     val isPreviewing = previewingId == track.id && track.rawResId != null
                     Surface(
-                        color = if (isSelected) WePurple.copy(alpha = 0.28f) else WeMediaSurfaceAlt,
+                        color = if (isSelected) WePink.copy(alpha = 0.28f) else WeMediaSurfaceAlt,
                         shape = RoundedCornerShape(14.dp),
-                        border = if (isSelected) BorderStroke(1.5.dp, WeCyan) else null,
+                        border = if (isSelected) BorderStroke(1.5.dp, WePurpleLight) else null,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("music_track_${track.id.ifBlank { "original" }}")
@@ -484,7 +484,7 @@ fun ReelMusicPickerSheet(
                                 modifier = Modifier
                                     .size(48.dp)
                                     .clip(CircleShape)
-                                    .background(if (track.rawResId == null) WeSlate700 else WePurple)
+                                    .background(if (track.rawResId == null) WeSlate700 else WePink)
                                     .clickable(enabled = track.rawResId != null) {
                                         if (isPreviewing) {
                                             previewingId = null
@@ -528,12 +528,12 @@ fun ReelMusicPickerSheet(
                                 Icon(
                                     imageVector = Icons.Filled.CheckCircle,
                                     contentDescription = "Selected",
-                                    tint = WeCyan
+                                    tint = WePurpleLight
                                 )
                             } else {
                                 Text(
                                     text = "Use",
-                                    color = WeCyan,
+                                    color = WePurpleLight,
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -594,7 +594,7 @@ fun DuetStitchOptionSheet(
                         modifier = Modifier
                             .size(46.dp)
                             .clip(CircleShape)
-                            .background(WePurple),
+                            .background(WePink),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(Icons.Filled.Splitscreen, contentDescription = "Duet", tint = Color.White)

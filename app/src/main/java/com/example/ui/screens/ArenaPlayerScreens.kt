@@ -138,7 +138,7 @@ fun FindTeamFullScreen(
                         indicator = { tabPositions ->
                             TabRowDefaults.SecondaryIndicator(
                                 modifier = Modifier.tabIndicatorOffset(tabPositions[tabIndex]),
-                                color = WePink,
+                                color = WePurple,
                                 height = 3.dp
                             )
                         }
@@ -187,7 +187,7 @@ fun FindTeamFullScreen(
                 text = "PLAYERS LOOKING FOR A TEAM",
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
-                color = WePink,
+                color = WePurple,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
             )
 
@@ -291,7 +291,7 @@ fun FindTeamFullScreen(
                                                 text = "${player.rankPoints} Rank Points",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = FontWeight.SemiBold,
-                                                color = WePurpleLight
+                                                color = WePurple
                                             )
                                         }
                                         WeAppButton(
@@ -421,7 +421,7 @@ fun ChallengePlayerFullScreen(
                         indicator = { tabPositions ->
                             TabRowDefaults.SecondaryIndicator(
                                 modifier = Modifier.tabIndicatorOffset(tabPositions[tabIndex]),
-                                color = WePink,
+                                color = WePurple,
                                 height = 3.dp
                             )
                         }
@@ -469,7 +469,7 @@ fun ChallengePlayerFullScreen(
                 text = "CHOOSE YOUR OPPONENT",
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
-                color = WePink,
+                color = WePurple,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
             )
 
@@ -560,7 +560,7 @@ fun ChallengePlayerFullScreen(
                                                 text = "${player.rankPoints} Rank Points",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = FontWeight.SemiBold,
-                                                color = WePurpleLight
+                                                color = WePurple
                                             )
                                         }
                                         WeAppGradientButton(
@@ -685,7 +685,7 @@ private fun ChallengeVsConfirmationScreen(
                                 modifier = Modifier
                                     .size(48.dp)
                                     .clip(CircleShape)
-                                    .background(Brush.linearGradient(listOf(WePurple, WePink))),
+                                    .background(Brush.linearGradient(listOf(WePurple, WePurple))),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(

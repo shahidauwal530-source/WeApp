@@ -66,6 +66,9 @@ import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.EditTextItemDialog
 import com.example.ui.components.ReelOptionsPinkSheet
 import com.example.ui.components.ShareTargetPickerPinkSheet
+import com.example.ui.components.MentionableText
+import com.example.ui.components.UserAvatar
+import com.example.ui.components.UserName
 import com.example.ui.components.WeAppAvatar
 import com.example.ui.components.WeAppEmptyState
 import com.example.ui.components.WeAppOutlinedButton
@@ -550,11 +553,13 @@ fun VideoFeedScreen(
                                     modifier = Modifier.size(54.dp),
                                     contentAlignment = Alignment.TopCenter
                                 ) {
-                                    WeAppAvatar(
+                                    UserAvatar(
+                                        userId = reel.authorId,
                                         name = reel.authorName,
                                         size = 48.dp,
                                         highlightBorder = true,
-                                        photoUrl = reel.authorPhotoUrl
+                                        photoUrl = reel.authorPhotoUrl,
+                                        onOpenProfile = onOpenUserProfile
                                     )
                                     if (reel.authorId != currentUser.userId) {
                                         Box(
@@ -623,7 +628,7 @@ fun VideoFeedScreen(
 
                                 VideoActionButton(
                                     icon = Icons.Filled.MoreVert,
-                                    tint = if (reel.id in savedReelIds) WePink else Color.White,
+                                    tint = if (reel.id in savedReelIds) WePurple else Color.White,
                                     count = "More",
                                     label = "Reel options",
                                     isLoading = false,
@@ -649,7 +654,7 @@ fun VideoFeedScreen(
                                     Surface(
                                         color = Color.Black.copy(alpha = 0.55f),
                                         shape = RoundedCornerShape(999.dp),
-                                        border = BorderStroke(1.dp, WeCyan.copy(alpha = 0.6f))
+                                        border = BorderStroke(1.dp, WePurpleLight.copy(alpha = 0.6f))
                                     ) {
                                         Text(
                                             text = if (reel.reelMode == "duet") {
@@ -657,7 +662,7 @@ fun VideoFeedScreen(
                                             } else {
                                                 "Stitched with @${reel.sourceAuthorName.ifBlank { "creator" }}"
                                             },
-                                            color = WeCyan,
+                                            color = WePurpleLight,
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.SemiBold,
                                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -672,22 +677,25 @@ fun VideoFeedScreen(
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier
-                                            .weight(1f, fill = false)
-                                            .clickable { onOpenUserProfile(reel.authorId) }
+                                        modifier = Modifier.weight(1f, fill = false)
                                     ) {
-                                        WeAppAvatar(
+                                        UserAvatar(
+                                            userId = reel.authorId,
                                             name = reel.authorName,
                                             size = 30.dp,
-                                            photoUrl = reel.authorPhotoUrl
+                                            photoUrl = reel.authorPhotoUrl,
+                                            onOpenProfile = onOpenUserProfile
                                         )
-                                        Text(
-                                            text = "@${reel.authorName}",
+                                        UserName(
+                                            userId = reel.authorId,
+                                            name = reel.authorName,
+                                            prefix = "@",
                                             style = MaterialTheme.typography.titleMedium,
                                             color = Color.White,
                                             fontWeight = FontWeight.Bold,
                                             maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            overflow = TextOverflow.Ellipsis,
+                                            onOpenProfile = onOpenUserProfile
                                         )
                                     }
                                     if (reel.authorId != currentUser.userId) {
@@ -712,13 +720,18 @@ fun VideoFeedScreen(
                                     append(reel.caption.ifBlank { reel.title })
                                     if (reel.isEdited) append(" (${strings.edited})")
                                 }
-                                Text(
+                                MentionableText(
                                     text = displayCaption,
+                                    publicUsers = (publicUsersState as? UiState.Success)?.data ?: emptyList(),
+                                    currentUserId = currentUser.userId,
+                                    currentUsername = currentUser.username,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = Color.White.copy(alpha = 0.94f),
+                                    mentionColor = WePurpleLight,
                                     maxLines = if (captionExpanded) 8 else 2,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.clickable { captionExpanded = !captionExpanded }
+                                    onOpenProfile = onOpenUserProfile,
+                                    onNonMentionClick = { captionExpanded = !captionExpanded }
                                 )
 
                                 // Music Row at bottom like TikTok
@@ -1078,7 +1091,10 @@ fun VideoFeedScreen(
             onDeleteComment = onDeleteComment,
             onReportComment = onReportComment,
             onBlockUser = onBlockUser,
-            onShowMessage = onShowMessage
+            onShowMessage = onShowMessage,
+            publicUsers = (publicUsersState as? UiState.Success)?.data ?: emptyList(),
+            currentUsername = currentUser.username,
+            onOpenUserProfile = onOpenUserProfile
         )
     }
 }

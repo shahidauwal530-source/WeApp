@@ -29,6 +29,8 @@ const { getBlockedUserIdsFor, areUsersBlocked } = require('../utils/blocks');
 const {
   buildPairKey,
   normalizePostPrivacy,
+  resolveUserPrivacyPosts,
+  stricterPrivacy,
   hasMutualFriend,
   canViewPostByPrivacy,
   canMessageUser,
@@ -326,6 +328,7 @@ router.put('/me/notifications', requireAuth, async (req, res, next) => {
           notifFollows: cleanBoolean(req.body.notifFollows, req.user.notifFollows !== false),
           notifFollowingPosts: cleanBoolean(req.body.notifFollowingPosts, Boolean(req.user.notifFollowingPosts)),
           notifMessages: cleanBoolean(req.body.notifMessages, req.user.notifMessages !== false),
+          notifGroupMessages: cleanBoolean(req.body.notifGroupMessages, req.user.notifGroupMessages !== false),
           notifChallenges: cleanBoolean(req.body.notifChallenges, req.user.notifChallenges !== false),
           notifLive: cleanBoolean(req.body.notifLive, req.user.notifLive !== false),
           notifFriendRequests: cleanBoolean(req.body.notifFriendRequests, req.user.notifFriendRequests !== false),
@@ -673,11 +676,14 @@ router.get('/:userId/profile', requireAuth, async (req, res, next) => {
     else if (incomingReq) friendshipStatus = 'pending_received';
 
     let hiddenFriendsOnlyCount = 0;
+    const ownerPrivacyPosts = resolveUserPrivacyPosts(targetUser);
     const visiblePosts = [];
     for (const p of rawPosts) {
-      const privacy = normalizePostPrivacy(p.privacy || p.postPrivacy || 'Public');
-      if (!canViewPostByPrivacy(p, req.userId, friendSet, fofSet)) {
-        if (privacy === 'Friends Only' || privacy === 'Friends of Friends') {
+      const itemPrivacy = normalizePostPrivacy(p.privacy || p.postPrivacy || 'Public');
+      const effectivePrivacy = isSelf ? itemPrivacy : stricterPrivacy(itemPrivacy, ownerPrivacyPosts);
+      const checkedPost = { ...p, privacy: effectivePrivacy, postPrivacy: effectivePrivacy };
+      if (!canViewPostByPrivacy(checkedPost, req.userId, friendSet, fofSet)) {
+        if (effectivePrivacy === 'Friends Only' || effectivePrivacy === 'Friends of Friends') {
           hiddenFriendsOnlyCount += 1;
         }
         continue;
@@ -687,8 +693,8 @@ router.get('/:userId/profile', requireAuth, async (req, res, next) => {
           base.content = raw.content || raw.text || '';
           base.mediaUrl = raw.mediaUrl || (Array.isArray(raw.images) && raw.images[0]) || '';
           base.mediaType = raw.mediaType || (base.mediaUrl ? 'image' : 'none');
-          base.postPrivacy = privacy;
-          base.privacy = privacy;
+          base.postPrivacy = itemPrivacy;
+          base.privacy = itemPrivacy;
         })
       );
     }

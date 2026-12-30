@@ -274,7 +274,13 @@ async function canViewerAccessPost(post, viewerId) {
   if (await areUsersBlocked(viewerId, post.authorId)) {
     return { allowed: false, reason: 'Cannot access content from a blocked user.' };
   }
-  const privacy = normalizePostPrivacy(post.privacy || post.postPrivacy || 'Public');
+  const owner = await User.findOne({ $or: [{ userId: post.authorId }, { firebaseUid: post.authorId }] })
+    .select('userId privacy privacyPosts')
+    .lean();
+  const postPrivacy = normalizePostPrivacy(post.privacy || post.postPrivacy || 'Public');
+  const privacy = owner
+    ? stricterPrivacy(postPrivacy, resolveUserPrivacyPosts(owner))
+    : postPrivacy;
   if (privacy === 'Only Me') {
     return { allowed: false, reason: 'This post is private.' };
   }

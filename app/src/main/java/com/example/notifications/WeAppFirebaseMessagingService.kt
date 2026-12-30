@@ -47,6 +47,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -117,9 +118,18 @@ class WeAppFirebaseMessagingService : FirebaseMessagingService() {
         val clean = token.trim()
         if (clean.isEmpty()) return
         serviceScope.launch {
-            runCatching {
-                UserPreferencesDataStore(applicationContext).setFcmToken(clean)
+            val store = UserPreferencesDataStore(applicationContext)
+            runCatching { store.setFcmToken(clean) }
+            val prefs = runCatching { store.prefsFlow.first() }.getOrNull() ?: return@launch
+            val access = prefs.authToken.trim()
+            val refresh = prefs.refreshToken.trim()
+            if (access.isEmpty() && refresh.isEmpty()) return@launch
+            ApiClient.onTokensRotated = { newAccess, newRefresh ->
+                kotlinx.coroutines.runBlocking {
+                    runCatching { store.updateTokens(newAccess, newRefresh) }
+                }
             }
+            ApiClient.configure(prefs.apiBaseUrl, access, refresh)
             runCatching {
                 ApiClient.service().registerPushToken(RegisterPushTokenRequest(clean))
             }
@@ -259,8 +269,15 @@ class WeAppFirebaseMessagingService : FirebaseMessagingService() {
                     groupName = groupName,
                     sentAt = sentAt
                 )
+                val soundEnabled = !data["sound"].equals("false", ignoreCase = true)
+                val vibrationEnabled = !data["vibration"].equals("false", ignoreCase = true)
                 runBlocking(Dispatchers.IO) {
-                    handleIncomingChatNotification(applicationContext, entity)
+                    handleIncomingChatNotification(
+                        context = applicationContext,
+                        incoming = entity,
+                        soundEnabled = soundEnabled,
+                        vibrationEnabled = vibrationEnabled
+                    )
                 }
             }
             return
@@ -306,6 +323,8 @@ class WeAppFirebaseMessagingService : FirebaseMessagingService() {
                 } else {
                     null
                 }
+                val soundEnabled = !data["sound"].equals("false", ignoreCase = true)
+                val vibrationEnabled = !data["vibration"].equals("false", ignoreCase = true)
                 showSocialNotification(
                     context = applicationContext,
                     title = displayTitle,
@@ -314,7 +333,9 @@ class WeAppFirebaseMessagingService : FirebaseMessagingService() {
                     groupKey = groupKey,
                     deepLink = deepLink,
                     largeIcon = largeIcon,
-                    badgeCount = badgeCount
+                    badgeCount = badgeCount,
+                    soundEnabled = soundEnabled,
+                    vibrationEnabled = vibrationEnabled
                 )
             }
         }
@@ -322,6 +343,7 @@ class WeAppFirebaseMessagingService : FirebaseMessagingService() {
 
     companion object {
         const val CHANNEL_MESSAGES = "weapp_messages"
+        const val CHANNEL_MESSAGES_SILENT = "weapp_messages_silent"
         const val CHANNEL_CALLS = "weapp_calls"
         const val CHANNEL_LIKES_COMMENTS = "weapp_likes_comments"
         const val CHANNEL_FOLLOWS = "weapp_follows"
@@ -367,16 +389,16 @@ class WeAppFirebaseMessagingService : FirebaseMessagingService() {
                 "audio", "voice" -> {
                     val formattedDur = formatVoiceDuration(voiceDuration)
                     if (formattedDur.isNotEmpty()) {
-                        "🎤 Voice message ($formattedDur)"
+                        "Sent a voice message ($formattedDur)"
                     } else {
-                        "🎤 Voice message"
+                        "Sent a voice message"
                     }
                 }
-                "image", "photo" -> rawText.trim().ifBlank { "📷 Photo" }
-                "video" -> rawText.trim().ifBlank { "🎬 Video" }
-                "document" -> rawText.trim().ifBlank { "📄 Document" }
-                "location" -> rawText.trim().ifBlank { "📍 Shared location" }
-                "contact" -> rawText.trim().ifBlank { "👤 Shared contact" }
+                "image", "photo" -> rawText.trim().ifBlank { "Sent a photo" }
+                "video" -> rawText.trim().ifBlank { "Sent a video" }
+                "document" -> rawText.trim().ifBlank { "Sent a document" }
+                "location" -> rawText.trim().ifBlank { "Shared a location" }
+                "contact" -> rawText.trim().ifBlank { "Shared a contact" }
                 else -> rawText.trim()
             }
         }
@@ -412,6 +434,19 @@ class WeAppFirebaseMessagingService : FirebaseMessagingService() {
                 lightColor = ACCENT_COLOR_INT
                 setShowBadge(true)
                 setSound(defaultSoundUri, audioAttrs)
+            }
+
+            val silentMessagesChannel = NotificationChannel(
+                CHANNEL_MESSAGES_SILENT,
+                "Messages (Silent)",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Chat messages when notification sound is turned off"
+                enableVibration(false)
+                enableLights(true)
+                lightColor = ACCENT_COLOR_INT
+                setShowBadge(true)
+                setSound(null, null)
             }
 
             val likesCommentsChannel = NotificationChannel(
@@ -456,7 +491,7 @@ class WeAppFirebaseMessagingService : FirebaseMessagingService() {
             }
 
             manager.createNotificationChannels(
-                listOf(messagesChannel, callsChannel, likesCommentsChannel, followsChannel)
+                listOf(messagesChannel, silentMessagesChannel, callsChannel, likesCommentsChannel, followsChannel)
             )
         }
 
@@ -632,11 +667,19 @@ class WeAppFirebaseMessagingService : FirebaseMessagingService() {
 
         suspend fun handleIncomingChatNotification(
             context: Context,
-            incoming: UnreadNotificationEntity
+            incoming: UnreadNotificationEntity,
+            soundEnabled: Boolean = true,
+            vibrationEnabled: Boolean = true
         ) = withContext(Dispatchers.IO) {
             val dao = WeAppDatabase.get(context).unreadNotificationDao()
             dao.upsert(incoming)
-            postChatNotificationFromStore(context, incoming.chatId, alertUser = true)
+            postChatNotificationFromStore(
+                context = context,
+                chatId = incoming.chatId,
+                alertUser = true,
+                soundEnabled = soundEnabled,
+                vibrationEnabled = vibrationEnabled
+            )
         }
 
         suspend fun refreshChatNotificationFromStore(
@@ -649,7 +692,9 @@ class WeAppFirebaseMessagingService : FirebaseMessagingService() {
         private suspend fun postChatNotificationFromStore(
             context: Context,
             chatId: String,
-            alertUser: Boolean
+            alertUser: Boolean,
+            soundEnabled: Boolean = true,
+            vibrationEnabled: Boolean = true
         ) {
             if (!hasNotificationPermission(context)) return
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -787,7 +832,11 @@ class WeAppFirebaseMessagingService : FirebaseMessagingService() {
                 markReadPendingIntent
             ).build()
 
-            val builder = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
+            val targetChannel = if (soundEnabled) CHANNEL_MESSAGES else CHANNEL_MESSAGES_SILENT
+            val defaults = (if (alertUser && soundEnabled) NotificationCompat.DEFAULT_SOUND else 0) or
+                (if (alertUser && vibrationEnabled) NotificationCompat.DEFAULT_VIBRATE else 0)
+
+            val builder = NotificationCompat.Builder(context, targetChannel)
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setColor(ACCENT_COLOR_INT)
                 .setStyle(messagingStyle)
@@ -799,13 +848,19 @@ class WeAppFirebaseMessagingService : FirebaseMessagingService() {
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setAutoCancel(true)
                 .setOnlyAlertOnce(!alertUser)
-                .setDefaults(if (alertUser) NotificationCompat.DEFAULT_SOUND or NotificationCompat.DEFAULT_VIBRATE else 0)
+                .setDefaults(defaults)
                 .setContentIntent(openPendingIntent)
                 .addAction(replyAction)
                 .addAction(markReadAction)
                 .setGroup(GROUP_CHATS)
                 .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
                 .setNumber(chatMessages.size)
+
+            if (!soundEnabled && !vibrationEnabled) {
+                builder.setSilent(true)
+            } else if (!vibrationEnabled) {
+                builder.setVibrate(longArrayOf(0L))
+            }
 
             if (latestAvatar != null) {
                 builder.setLargeIcon(latestAvatar)
@@ -934,7 +989,9 @@ class WeAppFirebaseMessagingService : FirebaseMessagingService() {
             groupKey: String,
             deepLink: PushDeepLink?,
             largeIcon: Bitmap?,
-            badgeCount: Int
+            badgeCount: Int,
+            soundEnabled: Boolean = true,
+            vibrationEnabled: Boolean = true
         ) {
             if (!hasNotificationPermission(context)) return
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -964,8 +1021,11 @@ class WeAppFirebaseMessagingService : FirebaseMessagingService() {
             )
 
             val fallbackIcon = largeIcon ?: BitmapFactory.decodeResource(context.resources, R.mipmap.ic_launcher)
+            val targetChannel = if (channelId == CHANNEL_MESSAGES && !soundEnabled) CHANNEL_MESSAGES_SILENT else channelId
+            val defaults = (if (soundEnabled) NotificationCompat.DEFAULT_SOUND else 0) or
+                (if (vibrationEnabled) NotificationCompat.DEFAULT_VIBRATE else 0)
 
-            val builder = NotificationCompat.Builder(context, channelId)
+            val builder = NotificationCompat.Builder(context, targetChannel)
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setColor(ACCENT_COLOR_INT)
                 .setContentTitle(title)
@@ -974,8 +1034,14 @@ class WeAppFirebaseMessagingService : FirebaseMessagingService() {
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .setCategory(NotificationCompat.CATEGORY_SOCIAL)
                 .setAutoCancel(true)
-                .setDefaults(NotificationCompat.DEFAULT_SOUND or NotificationCompat.DEFAULT_VIBRATE)
+                .setDefaults(defaults)
                 .setContentIntent(pendingIntent)
+
+            if (!soundEnabled && !vibrationEnabled) {
+                builder.setSilent(true)
+            } else if (!vibrationEnabled) {
+                builder.setVibrate(longArrayOf(0L))
+            }
 
             if (fallbackIcon != null) {
                 builder.setLargeIcon(fallbackIcon)

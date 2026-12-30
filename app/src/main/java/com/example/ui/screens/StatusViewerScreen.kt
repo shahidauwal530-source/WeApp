@@ -47,6 +47,8 @@ import com.example.data.CloudinaryUploader
 import com.example.data.GlobalFormatters
 import com.example.data.StatusItem
 import com.example.data.rememberWeAppImageRequest
+import com.example.ui.components.UserAvatar
+import com.example.ui.components.UserName
 import com.example.ui.components.WeAppAvatar
 import com.example.ui.components.WeAppButton
 import com.example.ui.components.WeAppTextButton
@@ -75,7 +77,8 @@ fun WhatsAppStatusViewerOverlay(
     onDismiss: () -> Unit,
     onMarkViewed: (String) -> Unit,
     onDeleteStatus: (String) -> Unit,
-    onSendReply: (authorId: String, authorName: String, replyText: String) -> Unit
+    onSendReply: (authorId: String, authorName: String, replyText: String) -> Unit,
+    onOpenUserProfile: (String) -> Unit = {}
 ) {
     if (statuses.isEmpty()) {
         LaunchedEffect(Unit) { onDismiss() }
@@ -271,25 +274,42 @@ fun WhatsAppStatusViewerOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
+                    val openAuthorProfile: (String) -> Unit = { uid ->
+                        if (uid.isNotBlank()) {
+                            onDismiss()
+                            onOpenUserProfile(uid)
+                        }
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = currentStatus.authorId.isNotBlank()) {
+                                openAuthorProfile(currentStatus.authorId)
+                            }
+                            .padding(vertical = 4.dp, horizontal = 2.dp)
+                            .testTag("status_viewer_author_header")
                     ) {
-                        WeAppAvatar(
+                        UserAvatar(
+                            userId = currentStatus.authorId,
                             name = currentStatus.authorName,
                             size = 40.dp,
                             highlightBorder = true,
-                            photoUrl = currentStatus.authorPhotoUrl
+                            photoUrl = currentStatus.authorPhotoUrl,
+                            onOpenProfile = openAuthorProfile
                         )
                         Column {
-                            Text(
-                                text = if (isMine) "My Status" else currentStatus.authorName,
+                            UserName(
+                                userId = currentStatus.authorId,
+                                name = if (isMine) "My Status" else currentStatus.authorName,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                onOpenProfile = openAuthorProfile
                             )
                             Text(
                                 text = GlobalFormatters.formatRelativeTime(currentStatus.createdAt),
@@ -460,18 +480,38 @@ fun WhatsAppStatusViewerOverlay(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         items(currentStatus.viewers, key = { it.userId }) { viewer ->
+                            val openViewerProfile: (String) -> Unit = { uid ->
+                                if (uid.isNotBlank()) {
+                                    showViewersSheet = false
+                                    onDismiss()
+                                    onOpenUserProfile(uid)
+                                }
+                            }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(enabled = viewer.userId.isNotBlank()) {
+                                        openViewerProfile(viewer.userId)
+                                    }
+                                    .padding(vertical = 4.dp)
                             ) {
-                                WeAppAvatar(
+                                UserAvatar(
+                                    userId = viewer.userId,
                                     name = viewer.name.ifBlank { "Friend" },
                                     size = 38.dp,
-                                    photoUrl = viewer.photoUrl
+                                    photoUrl = viewer.photoUrl,
+                                    onOpenProfile = openViewerProfile
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(viewer.name.ifBlank { "WeApp User" }, fontWeight = FontWeight.SemiBold)
+                                    UserName(
+                                        userId = viewer.userId,
+                                        name = viewer.name.ifBlank { "WeApp User" },
+                                        fontWeight = FontWeight.SemiBold,
+                                        onOpenProfile = openViewerProfile
+                                    )
                                     Text(
                                         GlobalFormatters.formatRelativeTime(viewer.viewedAt),
                                         style = MaterialTheme.typography.labelSmall,
@@ -641,7 +681,7 @@ fun AddStatusComposerModal(
                     StatusOptionTile(
                         icon = Icons.Filled.PhotoLibrary,
                         label = "Gallery",
-                        accent = WeBlue,
+                        accent = WePurple,
                         enabled = !isUploading,
                         testTag = "status_option_gallery",
                         modifier = Modifier.weight(1f),
@@ -654,7 +694,7 @@ fun AddStatusComposerModal(
                     StatusOptionTile(
                         icon = Icons.Filled.EditNote,
                         label = "Text",
-                        accent = WePink,
+                        accent = WePurple,
                         enabled = !isUploading,
                         testTag = "status_option_text",
                         modifier = Modifier.weight(1f),

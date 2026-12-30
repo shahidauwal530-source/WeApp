@@ -14,9 +14,14 @@ const { requireAuth, requireEmailVerified } = require('../middleware/auth');
 const { postRateLimiter, commentRateLimiter } = require('../middleware/rateLimiters');
 const { cleanString, cleanInt, cleanBoolean, sanitizeHttpsMediaUrl, rejectSuspiciousPayload } = require('../middleware/sanitize');
 const { getBlockedAndMutedUserIdsFor } = require('../utils/blocks');
-const { canView, getFriendIdsFor, getFriendsOfFriendsIdsFor } = require('../utils/privacy');
+const {
+  canView,
+  normalizePostPrivacy,
+  getFriendIdsFor,
+  getFriendsOfFriendsIdsFor
+} = require('../utils/privacy');
 const { notifyUser, notifyFollowersOfNewContent } = require('../services/notificationService');
-const { emitBroadcast } = require('../realtime/socketServer');
+const { emitBroadcast, emitToUser } = require('../realtime/socketServer');
 const { buildThumbnailUrl } = require('../utils/mediaUrls');
 
 const router = express.Router();
@@ -383,6 +388,7 @@ function serializeReel(doc) {
     const vid = raw.videoUrl || '';
     base.thumbnailUrl = vid ? buildThumbnailUrl(vid, 'video', raw.thumbnailUrl || '') : (raw.thumbnailUrl || '');
     base.clientReelId = raw.clientReelId || '';
+    base.privacy = normalizePostPrivacy(raw.privacy || 'Public');
   });
 }
 
@@ -492,6 +498,7 @@ router.post('/', requireAuth, requireEmailVerified, postRateLimiter, async (req,
     }
 
     const reelMode = ['normal', 'duet', 'stitch'].includes(req.body.reelMode) ? req.body.reelMode : 'normal';
+    const privacy = normalizePostPrivacy(req.body.privacy || req.body.postPrivacy || req.user.privacyReels || 'Public');
     const thumbnailUrl = videoUrl
       ? buildThumbnailUrl(videoUrl, 'video', sanitizeHttpsMediaUrl(req.body.thumbnailUrl || '', { allowDataImage: false, maxLen: 2000 }) || '')
       : '';
@@ -522,6 +529,7 @@ router.post('/', requireAuth, requireEmailVerified, postRateLimiter, async (req,
         sourceVideoUrl,
         sourceAuthorName: cleanString(req.body.sourceAuthorName, 60, ''),
         allowDownload: cleanBoolean(req.body.allowDownload, true),
+        privacy,
         visibility: 'public'
       });
     } catch (dupErr) {
@@ -534,19 +542,43 @@ router.post('/', requireAuth, requireEmailVerified, postRateLimiter, async (req,
       throw dupErr;
     }
 
-    emitBroadcast('feed:new_reel', {
-      reelId: String(created._id),
-      authorId: req.userId,
-      createdAt: Date.now()
-    });
-    notifyFollowersOfNewContent({
-      authorId: req.userId,
-      authorName: req.user.displayName,
-      avatarUrl: req.user.photoUrl || req.user.photoURL || '',
-      kind: 'reel',
-      targetId: String(created._id),
-      previewText: cleanString(req.body.caption, 120, '') || title
-    }).catch(() => {});
+    if (privacy === 'Public') {
+      emitBroadcast('feed:new_reel', {
+        reelId: String(created._id),
+        authorId: req.userId,
+        createdAt: Date.now()
+      });
+      notifyFollowersOfNewContent({
+        authorId: req.userId,
+        authorName: req.user.displayName,
+        avatarUrl: req.user.photoUrl || req.user.photoURL || '',
+        kind: 'reel',
+        targetId: String(created._id),
+        previewText: cleanString(req.body.caption, 120, '') || title
+      }).catch(() => {});
+    } else if (privacy === 'Friends Only' || privacy === 'Friends of Friends') {
+      const friendIds = await getFriendIdsFor(req.userId);
+      const audienceIds = privacy === 'Friends of Friends'
+        ? new Set([...friendIds, ...(await getFriendsOfFriendsIdsFor(req.userId, friendIds))])
+        : friendIds;
+      const audienceList = Array.from(audienceIds);
+      if (audienceList.length > 0) {
+        emitToUser(audienceList, 'feed:new_reel', {
+          reelId: String(created._id),
+          authorId: req.userId,
+          createdAt: Date.now()
+        });
+        notifyFollowersOfNewContent({
+          authorId: req.userId,
+          authorName: req.user.displayName,
+          avatarUrl: req.user.photoUrl || req.user.photoURL || '',
+          kind: 'reel',
+          targetId: String(created._id),
+          previewText: cleanString(req.body.caption, 120, '') || title,
+          allowedReceiverIds: audienceIds
+        }).catch(() => {});
+      }
+    }
 
     return res.status(201).json({ ok: true, video: serializeReel(created.toObject()) });
   } catch (err) {

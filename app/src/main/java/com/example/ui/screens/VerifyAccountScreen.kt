@@ -447,7 +447,7 @@ fun VerifyAccountScreen(
                         val borderColor = when {
                             errorMessage != null -> WeRose
                             isFocused -> WePurple
-                            value.isNotEmpty() -> WePink
+                            value.isNotEmpty() -> WePurple
                             else -> colorScheme.outline
                         }
                         val boxBackground = when {
@@ -737,7 +737,7 @@ fun VerifyAccountScreen(
                             text = changeContactAction,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
-                            color = WePink
+                            color = WePurple
                         )
                     }
                 }

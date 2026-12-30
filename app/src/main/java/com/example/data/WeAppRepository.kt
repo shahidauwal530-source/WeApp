@@ -1,6 +1,8 @@
 package com.example.data
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import com.example.data.local.*
 import com.example.data.remote.*
@@ -155,12 +157,31 @@ class WeAppRepository(
         _videos.value = mergeStarterReels(_videos.value)
     }
 
+    private fun isNetworkConnected(context: Context): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
     suspend fun retryOutboxItem(clientId: String): Result<Unit> {
         val cache = localCache ?: return Result.failure(IllegalStateException("Local storage unavailable"))
         val ctx = appContext ?: return Result.failure(IllegalStateException("Context unavailable"))
+        val existing = cache.outboxDao.findByClientId(clientId)
+            ?: return Result.failure(IllegalStateException("Item is no longer in queue"))
+        if (existing.actionType == OutboxActionType.SEND_MESSAGE && existing.mediaType == "audio" && !isNetworkConnected(ctx)) {
+            val offlineMsg = "No internet connection. Tap retry when online."
+            cache.outboxDao.updateState(clientId, OutboxStatus.FAILED, 0f, existing.attemptCount, offlineMsg)
+            cache.updateMessageSync(clientId, LocalSyncState.FAILED, 0f, offlineMsg)
+            _activeChatMessages.value = _activeChatMessages.value.map {
+                if (it.id == clientId || it.clientMessageId == clientId) {
+                    it.copy(localSyncState = LocalSyncState.FAILED, uploadProgress = 0f, localError = offlineMsg)
+                } else it
+            }
+            return Result.failure(IllegalStateException(offlineMsg))
+        }
         return runCatching {
-            val existing = cache.outboxDao.findByClientId(clientId)
-                ?: throw IllegalStateException("Item is no longer in queue")
             cache.outboxDao.updateState(clientId, OutboxStatus.QUEUED, 0.05f, 0, "")
             when (existing.actionType) {
                 OutboxActionType.CREATE_POST -> {
@@ -1573,7 +1594,8 @@ class WeAppRepository(
         notifSound: Boolean,
         notifVibration: Boolean,
         notifEmail: Boolean,
-        notifFollowingPosts: Boolean = false
+        notifFollowingPosts: Boolean = false,
+        notifGroupMessages: Boolean = true
     ): Result<Unit> = runApiMutation {
         val res = api().updateNotifications(
             UpdateNotificationsRequest(
@@ -1581,6 +1603,7 @@ class WeAppRepository(
                 notifComments = notifComments,
                 notifFollows = notifFollows,
                 notifMessages = notifMessages,
+                notifGroupMessages = notifGroupMessages,
                 notifChallenges = notifChallenges,
                 notifLive = notifLive,
                 notifFriendRequests = notifFriendRequests,
@@ -3144,6 +3167,10 @@ class WeAppRepository(
             val now = System.currentTimeMillis()
             val me = _privateUser.value
             val optimisticMedia = if (localMediaPath.isNotBlank()) Uri.fromFile(java.io.File(localMediaPath)).toString() else remoteMediaUrl
+            val isOfflineAudio = safeType == "audio" && !isNetworkConnected(ctx)
+            val initialSyncState = if (isOfflineAudio) LocalSyncState.FAILED else LocalSyncState.SENDING
+            val initialProgress = if (isOfflineAudio) 0f else if (localMediaPath.isNotBlank()) 0.08f else 0.5f
+            val initialError = if (isOfflineAudio) "No internet connection. Tap retry when online." else ""
             val optimistic = ChatMessage(
                 id = clientMessageId,
                 chatId = chatId,
@@ -3160,8 +3187,9 @@ class WeAppRepository(
                 replyToSenderName = replyToSenderName.trim().take(60),
                 replyToText = replyToText.trim().take(240),
                 clientMessageId = clientMessageId,
-                localSyncState = LocalSyncState.SENDING,
-                uploadProgress = if (localMediaPath.isNotBlank()) 0.08f else 0.5f,
+                localSyncState = initialSyncState,
+                uploadProgress = initialProgress,
+                localError = initialError,
                 createdAt = now
             )
             if (_activeChatMessagesChatId.value == chatId) {
@@ -3170,7 +3198,7 @@ class WeAppRepository(
             _chats.value = _chats.value.map { t ->
                 if (t.id == chatId) t.copy(lastMessage = cleanText, lastSenderId = userId, lastMessageAt = now) else t
             }.sortedByDescending { it.lastMessageAt ?: it.updatedAt ?: 0L }
-            cache.upsertLocalMessage(optimistic, LocalSyncState.SENDING, optimistic.uploadProgress, localMediaPath)
+            cache.upsertLocalMessage(optimistic, initialSyncState, optimistic.uploadProgress, localMediaPath, initialError)
             val payload = MessageOutboxPayload(
                 clientMessageId = clientMessageId,
                 chatId = chatId,
@@ -3193,12 +3221,15 @@ class WeAppRepository(
                     localMediaPath = localMediaPath,
                     localThumbPath = localThumbPath,
                     mediaType = safeType,
-                    status = OutboxStatus.QUEUED,
+                    status = if (isOfflineAudio) OutboxStatus.FAILED else OutboxStatus.QUEUED,
                     progress = optimistic.uploadProgress,
+                    lastError = initialError,
                     createdAt = now
                 )
             )
-            OutboxSyncWorker.enqueue(ctx)
+            if (!isOfflineAudio) {
+                OutboxSyncWorker.enqueue(ctx)
+            }
             return Result.success(Unit)
         }
 

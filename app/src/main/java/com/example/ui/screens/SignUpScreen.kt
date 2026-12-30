@@ -407,7 +407,7 @@ fun SignUpScreen(
                 val strengthColor = when (signUpStrength.score) {
                     0, 1 -> WeRose
                     2 -> WeGold
-                    3 -> WeBlue
+                    3 -> WePurple
                     else -> WeEmerald
                 }
                 OutlinedTextField(

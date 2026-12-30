@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -22,6 +23,8 @@ import com.example.data.UserNotification
 import com.example.localization.AppStrings
 import com.example.ui.MainViewModel
 import com.example.ui.UiState
+import com.example.ui.components.UserAvatar
+import com.example.ui.components.UserName
 import com.example.ui.components.WeAppAvatar
 import com.example.ui.components.WeAppEmptyState
 import com.example.ui.components.WeAppTextButton
@@ -34,6 +37,7 @@ fun NotificationsScreen(
     strings: AppStrings,
     loadingActions: Set<String> = emptySet(),
     onMarkAllRead: () -> Unit,
+    onOpenUserProfile: (String) -> Unit = {},
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -53,7 +57,7 @@ fun NotificationsScreen(
                     isLoading = MainViewModel.ACTION_MARK_ALL_READ in loadingActions,
                     modifier = Modifier.testTag("notifications_mark_read_button")
                 ) {
-                    Text("Mark all read", color = WePurpleLight)
+                    Text("Mark all read", color = WePurple)
                 }
             }
         )
@@ -83,7 +87,20 @@ fun NotificationsScreen(
                     ) {
                         items(items, key = { it.id }) { item ->
                             val unread = !item.readFlag
+                            val hasActor = item.actorId.isNotBlank()
+                            val openActor: ((String) -> Unit)? = if (hasActor) onOpenUserProfile else null
                             Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (hasActor) {
+                                            Modifier
+                                                .clickable { onOpenUserProfile(item.actorId) }
+                                                .testTag("notification_card_${item.id}")
+                                        } else {
+                                            Modifier
+                                        }
+                                    ),
                                 shape = RoundedCornerShape(18.dp),
                                 colors = CardDefaults.cardColors(
                                     containerColor = if (unread) WePurple.copy(alpha = 0.12f)
@@ -91,7 +108,7 @@ fun NotificationsScreen(
                                 ),
                                 border = BorderStroke(
                                     1.dp,
-                                    if (unread) WePurpleLight.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outline
+                                    if (unread) WePurple.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outline
                                 )
                             ) {
                                 Row(
@@ -101,18 +118,30 @@ fun NotificationsScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    WeAppAvatar(name = item.actorName, size = 42.dp)
+                                    UserAvatar(
+                                        userId = item.actorId,
+                                        name = item.actorName.ifBlank { "WeApp" },
+                                        size = 42.dp,
+                                        onOpenProfile = openActor
+                                    )
                                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(item.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                        UserName(
+                                            userId = item.actorId,
+                                            name = item.title,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 2,
+                                            onOpenProfile = openActor
+                                        )
                                         Text(item.body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         Text(
                                             GlobalFormatters.formatRelativeTime(item.createdAt),
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = WePurpleLight
+                                            color = WePurple
                                         )
                                     }
                                     if (unread) {
-                                        Icon(Icons.Filled.Circle, contentDescription = "Unread", tint = WePurpleLight, modifier = Modifier.size(10.dp))
+                                        Icon(Icons.Filled.Circle, contentDescription = "Unread", tint = WePurple, modifier = Modifier.size(10.dp))
                                     }
                                 }
                             }

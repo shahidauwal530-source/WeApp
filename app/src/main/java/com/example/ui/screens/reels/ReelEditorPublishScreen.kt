@@ -239,7 +239,7 @@ fun ReelEditorPublishScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(Icons.Filled.MusicNote, contentDescription = "Sound", tint = WeCyan, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Filled.MusicNote, contentDescription = "Sound", tint = WePurpleLight, modifier = Modifier.size(16.dp))
                     Text(
                         text = if (selectedMusic.id.isBlank()) "Sound" else selectedMusic.title,
                         color = Color.White,
@@ -332,7 +332,7 @@ fun ReelEditorPublishScreen(
                         )
                         Text(
                             text = "${selectedSec}s clip",
-                            color = WeCyan,
+                            color = WePurpleLight,
                             style = MaterialTheme.typography.labelMedium
                         )
                     }
@@ -350,7 +350,7 @@ fun ReelEditorPublishScreen(
                         valueRange = 0f..maxFloat,
                         enabled = !isUploading,
                         colors = SliderDefaults.colors(
-                            thumbColor = WeCyan,
+                            thumbColor = WePurpleLight,
                             activeTrackColor = WePurple,
                             inactiveTrackColor = Color.White.copy(alpha = 0.2f)
                         ),
@@ -372,7 +372,7 @@ fun ReelEditorPublishScreen(
                     Surface(
                         color = if (active) WePurple else WeMediaSurfaceAlt,
                         shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, if (active) WeCyan else Color.White.copy(alpha = 0.16f)),
+                        border = BorderStroke(1.dp, if (active) WePurpleLight else Color.White.copy(alpha = 0.16f)),
                         modifier = Modifier
                             .testTag("editor_filter_${filter.code}")
                             .clickable(enabled = !isUploading) { selectedFilter = filter }
@@ -407,9 +407,9 @@ fun ReelEditorPublishScreen(
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedTextColor = Color.White,
                     unfocusedTextColor = Color.White,
-                    focusedBorderColor = WeCyan,
+                    focusedBorderColor = WePurpleLight,
                     unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
-                    cursorColor = WeCyan
+                    cursorColor = WePurpleLight
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -445,7 +445,7 @@ fun ReelEditorPublishScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     LinearProgressIndicator(
                         progress = { uploadProgress },
-                        color = WeCyan,
+                        color = WePurpleLight,
                         trackColor = Color.White.copy(alpha = 0.2f),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -454,7 +454,7 @@ fun ReelEditorPublishScreen(
                     )
                     Text(
                         text = uploadStatusText,
-                        color = WeCyan,
+                        color = WePurpleLight,
                         style = MaterialTheme.typography.labelMedium
                     )
                 }

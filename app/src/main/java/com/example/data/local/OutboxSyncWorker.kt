@@ -94,7 +94,8 @@ class OutboxSyncWorker(
         } catch (e: Exception) {
             val isPermanentClientError = e is HttpException && e.code() in 400..499 && e.code() != 408 && e.code() != 429
             val errMsg = ApiClient.parseErrorMessage(e, "Upload failed. Tap Retry.")
-            val exhausted = isPermanentClientError || nextAttempt >= MAX_ATTEMPTS
+            val isVoiceUpload = item.actionType == OutboxActionType.SEND_MESSAGE && item.mediaType == "audio"
+            val exhausted = isPermanentClientError || isVoiceUpload || nextAttempt >= MAX_ATTEMPTS
 
             if (exhausted) {
                 cacheStore.outboxDao.updateState(item.clientId, OutboxStatus.FAILED, 0f, nextAttempt, errMsg)
@@ -323,7 +324,8 @@ class OutboxSyncWorker(
                     fileNameHint = payload.fileName.ifBlank { "weapp_voice.m4a" },
                     cloudName = cloudName,
                     uploadPreset = uploadPreset,
-                    durationSec = payload.audioDurationSec
+                    durationSec = payload.audioDurationSec,
+                    onProgress = { p -> emitProgress(item, (0.08f + p * 0.84f).coerceIn(0.08f, 0.92f)) }
                 ).getOrThrow()
                 "document" -> CloudinaryUploader.uploadDocumentWithBackendFallback(
                     context = applicationContext,
@@ -342,6 +344,9 @@ class OutboxSyncWorker(
             cacheStore.outboxDao.upsert(item.copy(payloadJson = messagePayloadAdapter.toJson(updatedPayload)))
         }
 
+        if (payload.messageType == "audio") {
+            emitProgress(item, 0.94f)
+        }
         val res = ApiClient.withColdStartRetry {
             ApiClient.service().sendChatMessage(
                 chatId = payload.chatId,

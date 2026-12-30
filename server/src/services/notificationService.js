@@ -113,6 +113,8 @@ function buildFcmDataMap({
   avatarUrl,
   badge,
   isMuted,
+  soundEnabled = true,
+  vibrationEnabled = true,
   channelId,
   chatMeta = null
 }) {
@@ -130,6 +132,8 @@ function buildFcmDataMap({
     actorName: String(actorName || ''),
     badge: String(Number.isFinite(badge) ? Math.max(0, Math.floor(badge)) : 0),
     muted: isMuted ? 'true' : 'false',
+    sound: soundEnabled ? 'true' : 'false',
+    vibration: vibrationEnabled ? 'true' : 'false',
     channelId: String(channelId || CHANNEL_LIKES_COMMENTS),
     group: String(group || '')
   };
@@ -288,7 +292,7 @@ async function notifyUser({
       $or: [{ userId: cleanReceiver }, { firebaseUid: cleanReceiver }],
       accountStatus: { $ne: 'deleted' }
     })
-      .select('userId firebaseUid fcmToken fcmTokens notifPush notifSound notifVibration mutedUsers notifLikes notifComments notifFollows notifFollowingPosts notifMessages notifChallenges notifLive notifFriendRequests')
+      .select('userId firebaseUid fcmToken fcmTokens notifPush notifSound notifVibration mutedUsers notifLikes notifComments notifFollows notifFollowingPosts notifMessages notifGroupMessages notifChallenges notifLive notifFriendRequests')
       .lean();
 
     if (!receiver) return { ok: false, skipped: true };
@@ -299,7 +303,8 @@ async function notifyUser({
     }
 
     const isUserMuted = cleanActor && Array.isArray(receiver.mutedUsers) && receiver.mutedUsers.includes(cleanActor);
-    if (isUserMuted || !shouldDeliverCategory(receiver, notifType)) {
+    const isGroupMutedGlobal = Boolean(chatMeta?.isGroup) && receiver.notifGroupMessages === false;
+    if (isUserMuted || isGroupMutedGlobal || !shouldDeliverCategory(receiver, notifType)) {
       return { ok: false, mutedOrDisabled: true };
     }
 
@@ -366,6 +371,8 @@ async function notifyUser({
       avatarUrl,
       badge: badge ?? 0,
       isMuted: isChatMuted,
+      soundEnabled,
+      vibrationEnabled,
       channelId,
       chatMeta
     });

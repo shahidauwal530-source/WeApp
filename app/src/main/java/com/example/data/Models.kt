@@ -71,6 +71,7 @@ data class PrivateUser(
     val notifComments: Boolean = true,
     val notifFollows: Boolean = true,
     val notifMessages: Boolean = true,
+    val notifGroupMessages: Boolean = true,
     val notifChallenges: Boolean = true,
     val notifLive: Boolean = true,
     val notifFriendRequests: Boolean = true,

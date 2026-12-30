@@ -83,8 +83,8 @@ private fun pinkMenuCardColor(isDestructive: Boolean, isActive: Boolean): Color 
     val surface = MaterialTheme.colorScheme.surface
     return when {
         isDestructive -> lerp(surface, WeRose, 0.08f)
-        isActive -> lerp(surface, WePink, 0.14f)
-        else -> lerp(surface, WePink, 0.04f)
+        isActive -> lerp(surface, WePurple, 0.14f)
+        else -> lerp(surface, WePurple, 0.04f)
     }
 }
 
@@ -96,8 +96,8 @@ fun EmojiReactionBar(
 ) {
     Surface(
         shape = RoundedCornerShape(999.dp),
-        color = WePink.copy(alpha = 0.08f),
-        border = BorderStroke(1.dp, WePink.copy(alpha = 0.25f)),
+        color = WePurple.copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, WePurple.copy(alpha = 0.25f)),
         modifier = modifier.fillMaxWidth()
     ) {
         Row(
@@ -114,11 +114,11 @@ fun EmojiReactionBar(
                         .size(48.dp)
                         .clip(CircleShape)
                         .background(
-                            if (isSelected) WePurple.copy(alpha = 0.22f)
+                            if (isSelected) WePink.copy(alpha = 0.20f)
                             else Color.Transparent
                         )
                         .then(
-                            if (isSelected) Modifier.border(1.5.dp, WePurple, CircleShape)
+                            if (isSelected) Modifier.border(1.5.dp, WePink, CircleShape)
                             else Modifier
                         )
                         .clickable { onSelectEmoji(emoji) }
@@ -159,7 +159,7 @@ fun WeAppPinkMenuSheet(
                     .width(44.dp)
                     .height(5.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(WePink.copy(alpha = 0.65f))
+                    .background(WePurple.copy(alpha = 0.65f))
             )
         }
     ) {
@@ -186,8 +186,8 @@ fun WeAppPinkMenuSheet(
             // WeApp Pink Header
             Surface(
                 shape = RoundedCornerShape(18.dp),
-                color = WePink.copy(alpha = 0.12f),
-                border = BorderStroke(1.dp, WePink.copy(alpha = 0.30f)),
+                color = WePurple.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, WePurple.copy(alpha = 0.30f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -200,7 +200,7 @@ fun WeAppPinkMenuSheet(
                             .size(40.dp)
                             .clip(CircleShape)
                             .background(
-                                Brush.linearGradient(listOf(WePink, WePinkLight))
+                                Brush.linearGradient(listOf(WePurple, WePink))
                             ),
                         contentAlignment = Alignment.Center
                     ) {
@@ -216,7 +216,7 @@ fun WeAppPinkMenuSheet(
                             text = title,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
-                            color = WePink,
+                            color = WePurple,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -239,7 +239,7 @@ fun WeAppPinkMenuSheet(
                         Icon(
                             imageVector = Icons.Filled.Close,
                             contentDescription = "Close menu",
-                            tint = WePink
+                            tint = WePurple
                         )
                     }
                 }
@@ -248,14 +248,14 @@ fun WeAppPinkMenuSheet(
             // Action Cards
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items.forEach { item ->
-                    val accent = if (item.isDestructive) WeRose else WePink
+                    val accent = if (item.isDestructive) WeRose else WePurple
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = pinkMenuCardColor(item.isDestructive, item.isActive),
                         border = BorderStroke(
                             1.dp,
                             if (item.isActive || item.isDestructive) accent.copy(alpha = 0.35f)
-                            else WePink.copy(alpha = 0.16f)
+                            else WePurple.copy(alpha = 0.16f)
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -312,7 +312,7 @@ fun WeAppPinkMenuSheet(
                                 Icon(
                                     imageVector = Icons.Filled.CheckCircle,
                                     contentDescription = "Active",
-                                    tint = WePink,
+                                    tint = WePurple,
                                     modifier = Modifier.size(18.dp)
                                 )
                             } else {
@@ -996,8 +996,8 @@ fun EditTextItemDialog(
         onDismiss = onDismiss,
         containerColor = pinkMenuContainerColor(),
         topBarColor = pinkMenuContainerColor(),
-        titleColor = WePink,
-        backIconTint = WePink,
+        titleColor = WePurple,
+        backIconTint = WePurple,
         backTestTag = "${testTagPrefix}_back_button",
         bottomBar = {
             Row(
@@ -1012,12 +1012,12 @@ fun EditTextItemDialog(
                         .weight(1f)
                         .heightIn(min = 48.dp)
                 ) {
-                    Text("Cancel", color = WePink, fontWeight = FontWeight.SemiBold)
+                    Text("Cancel", color = WePurple, fontWeight = FontWeight.SemiBold)
                 }
                 Button(
                     onClick = { onSave(trimmed) },
                     enabled = !isLoading && (allowEmpty || trimmed.isNotEmpty()),
-                    colors = ButtonDefaults.buttonColors(containerColor = WePink),
+                    colors = ButtonDefaults.buttonColors(containerColor = WePurple),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
@@ -1049,7 +1049,7 @@ fun EditTextItemDialog(
                 minLines = 5,
                 maxLines = 14,
                 shape = RoundedCornerShape(16.dp),
-                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = WePink),
+                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = WePurple),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("${testTagPrefix}_input")
@@ -1226,7 +1226,7 @@ fun MultiSelectForwardSheet(
                     .width(44.dp)
                     .height(5.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(WePink.copy(alpha = 0.65f))
+                    .background(WePurple.copy(alpha = 0.65f))
             )
         }
     ) {
@@ -1459,7 +1459,7 @@ fun ShareTargetPickerPinkSheet(
                     .width(44.dp)
                     .height(5.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(WePink.copy(alpha = 0.65f))
+                    .background(WePurple.copy(alpha = 0.65f))
             )
         }
     ) {
@@ -1481,7 +1481,7 @@ fun ShareTargetPickerPinkSheet(
                         text = title,
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
-                        color = WePink
+                        color = WePurple
                     )
                     Text(
                         text = subtitle,
@@ -1492,7 +1492,7 @@ fun ShareTargetPickerPinkSheet(
                     )
                 }
                 IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Filled.Close, contentDescription = "Close", tint = WePink)
+                    Icon(Icons.Filled.Close, contentDescription = "Close", tint = WePurple)
                 }
             }
 
@@ -1500,7 +1500,7 @@ fun ShareTargetPickerPinkSheet(
                 value = search,
                 onValueChange = { search = it.take(50) },
                 placeholder = { Text("Search chats or friends...") },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = WePink) },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = WePurple) },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
@@ -1519,7 +1519,7 @@ fun ShareTargetPickerPinkSheet(
                         Text(
                             text = "Recent Chats",
                             style = MaterialTheme.typography.labelLarge,
-                            color = WePink,
+                            color = WePurple,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -1534,7 +1534,7 @@ fun ShareTargetPickerPinkSheet(
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = pinkMenuCardColor(isDestructive = false, isActive = false),
-                            border = BorderStroke(1.dp, WePink.copy(alpha = 0.2f)),
+                            border = BorderStroke(1.dp, WePurple.copy(alpha = 0.2f)),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 52.dp)
@@ -1560,7 +1560,7 @@ fun ShareTargetPickerPinkSheet(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = WePink, modifier = Modifier.size(18.dp))
+                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = WePurple, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -1570,7 +1570,7 @@ fun ShareTargetPickerPinkSheet(
                         Text(
                             text = "People on WeApp",
                             style = MaterialTheme.typography.labelLarge,
-                            color = WePink,
+                            color = WePurple,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(top = 4.dp)
                         )
@@ -1580,7 +1580,7 @@ fun ShareTargetPickerPinkSheet(
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = pinkMenuCardColor(isDestructive = false, isActive = false),
-                            border = BorderStroke(1.dp, WePink.copy(alpha = 0.2f)),
+                            border = BorderStroke(1.dp, WePurple.copy(alpha = 0.2f)),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 52.dp)
@@ -1600,7 +1600,7 @@ fun ShareTargetPickerPinkSheet(
                                     Text(label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                     Text("@${user.username} • ${user.city}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = WePink, modifier = Modifier.size(18.dp))
+                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = WePurple, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -1655,7 +1655,7 @@ fun PublicUserProfilePinkSheet(
                     .width(44.dp)
                     .height(5.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(WePink.copy(alpha = 0.65f))
+                    .background(WePurple.copy(alpha = 0.65f))
             )
         }
     ) {
@@ -1696,7 +1696,7 @@ fun PublicUserProfilePinkSheet(
                         Text(
                             text = "$followersCount followers",
                             style = MaterialTheme.typography.labelSmall,
-                            color = WePink,
+                            color = WePurple,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
@@ -1711,7 +1711,7 @@ fun PublicUserProfilePinkSheet(
                         Icon(
                             imageVector = Icons.Filled.MoreVert,
                             contentDescription = "Profile Options",
-                            tint = WePink
+                            tint = WePurple
                         )
                     }
                 }
@@ -1733,7 +1733,7 @@ fun PublicUserProfilePinkSheet(
                     Button(
                         onClick = onToggleFollow,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isFollowing) WeEmerald else WePink
+                            containerColor = if (isFollowing) WeEmerald else WePurple
                         ),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
@@ -1756,7 +1756,7 @@ fun PublicUserProfilePinkSheet(
                             onMessage()
                         },
                         enabled = !isBlocked,
-                        border = BorderStroke(1.dp, WePink),
+                        border = BorderStroke(1.dp, WePurple),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .weight(1f)
@@ -1766,19 +1766,19 @@ fun PublicUserProfilePinkSheet(
                         Icon(
                             imageVector = Icons.Outlined.ChatBubbleOutline,
                             contentDescription = null,
-                            tint = WePink,
+                            tint = WePurple,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.width(6.dp))
-                        Text("Message", color = WePink)
+                        Text("Message", color = WePurple)
                     }
                 }
 
                 // Quick Profile Safety Actions Pill
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = WePink.copy(alpha = 0.08f),
-                    border = BorderStroke(1.dp, WePink.copy(alpha = 0.25f)),
+                    color = WePurple.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, WePurple.copy(alpha = 0.25f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
@@ -1795,15 +1795,15 @@ fun PublicUserProfilePinkSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Filled.Shield, contentDescription = null, tint = WePink, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Filled.Shield, contentDescription = null, tint = WePurple, modifier = Modifier.size(18.dp))
                             Text(
                                 text = "Profile Options (Block, Unblock, Mute, Report)",
                                 style = MaterialTheme.typography.labelLarge,
-                                color = WePink,
+                                color = WePurple,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
-                        Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = WePink)
+                        Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = WePurple)
                     }
                 }
             }

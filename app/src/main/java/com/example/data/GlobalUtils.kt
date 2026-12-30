@@ -885,13 +885,34 @@ object CloudinaryUploader {
         }
     }
 
+    private fun progressByteArrayRequestBody(
+        mimeType: String,
+        bytes: ByteArray,
+        onProgress: (Float) -> Unit
+    ): RequestBody = object : RequestBody() {
+        override fun contentType() = mimeType.toMediaTypeOrNull()
+        override fun contentLength() = bytes.size.toLong()
+        override fun writeTo(sink: BufferedSink) {
+            val total = bytes.size.coerceAtLeast(1)
+            val chunkSize = 16 * 1024
+            var offset = 0
+            while (offset < bytes.size) {
+                val count = minOf(chunkSize, bytes.size - offset)
+                sink.write(bytes, offset, count)
+                offset += count
+                onProgress((offset.toFloat() / total.toFloat()).coerceIn(0.05f, 0.99f))
+            }
+        }
+    }
+
     private suspend fun uploadSignedBytes(
         uploadType: String,
         resourceType: String,
         fileName: String,
         mimeType: String,
         bytes: ByteArray,
-        durationSec: Int = 0
+        durationSec: Int = 0,
+        onProgress: (Float) -> Unit = {}
     ): Result<String> {
         return try {
             val sig = ApiClient.service().requestUploadSignature(
@@ -916,7 +937,7 @@ object CloudinaryUploader {
                 .addFormDataPart(
                     "file",
                     fileName,
-                    RequestBody.create(mimeType.toMediaTypeOrNull(), bytes)
+                    progressByteArrayRequestBody(mimeType, bytes, onProgress)
                 )
                 .build()
 
@@ -953,6 +974,7 @@ object CloudinaryUploader {
                         )
                     )
                 }
+                onProgress(1f)
                 Result.success(secureUrl)
             }
         } catch (e: CancellationException) {
@@ -1242,7 +1264,8 @@ object CloudinaryUploader {
         fileNameHint: String = "weapp_audio.m4a",
         cloudName: String = BuildConfig.CLOUDINARY_CLOUD_NAME,
         uploadPreset: String = BuildConfig.CLOUDINARY_UPLOAD_PRESET,
-        durationSec: Int = 0
+        durationSec: Int = 0,
+        onProgress: (Float) -> Unit = {}
     ): Result<String> = withContext(Dispatchers.IO) {
         val cleanCloud = cloudName.trim().ifBlank { BuildConfig.CLOUDINARY_CLOUD_NAME }
         val cleanPreset = uploadPreset.trim().ifBlank { BuildConfig.CLOUDINARY_UPLOAD_PRESET }
@@ -1275,6 +1298,8 @@ object CloudinaryUploader {
             resolvedName.endsWith(".aac", true) || resolvedName.endsWith(".ogg", true)
         ) resolvedName else "weapp_${java.util.UUID.randomUUID()}.m4a"
 
+        onProgress(0.08f)
+
         // Try server-signed Cloudinary upload first
         val signedAudio = uploadSignedBytes(
             uploadType = "voice",
@@ -1282,7 +1307,8 @@ object CloudinaryUploader {
             fileName = safeFileName,
             mimeType = inferredMime,
             bytes = rawBytes,
-            durationSec = durationSec.coerceIn(0, 120)
+            durationSec = durationSec.coerceIn(0, 120),
+            onProgress = onProgress
         )
         if (signedAudio.isSuccess) {
             return@withContext signedAudio
@@ -1297,7 +1323,7 @@ object CloudinaryUploader {
                 .addFormDataPart(
                     "file",
                     safeFileName,
-                    RequestBody.create(inferredMime.toMediaTypeOrNull(), rawBytes)
+                    progressByteArrayRequestBody(inferredMime, rawBytes, onProgress)
                 )
                 .build()
 
@@ -1320,12 +1346,14 @@ object CloudinaryUploader {
         }.getOrDefault("")
 
         if (cloudUrl.startsWith("https://")) {
+            onProgress(1f)
             return@withContext Result.success(cloudUrl)
         }
 
         // Backend signed Cloudinary fallback (within 4MB payload ceiling)
         if (rawBytes.size <= 3_800_000) {
             try {
+                onProgress(0.65f)
                 val res = ApiClient.service().uploadMedia(
                     UploadMediaRequest(
                         fileName = safeFileName,
@@ -1334,6 +1362,7 @@ object CloudinaryUploader {
                     )
                 )
                 if (res.secureUrl.startsWith("https://")) {
+                    onProgress(1f)
                     return@withContext Result.success(res.secureUrl)
                 }
             } catch (e: CancellationException) {

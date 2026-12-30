@@ -23,6 +23,8 @@ import com.example.data.*
 import com.example.localization.AppStrings
 import com.example.ui.UiState
 import com.example.ui.components.PlanBadge
+import com.example.ui.components.UserAvatar
+import com.example.ui.components.UserName
 import com.example.ui.components.WeAppAvatar
 import com.example.ui.components.WeAppButton
 import com.example.ui.components.WeAppEmptyState
@@ -191,26 +193,50 @@ fun SearchScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
+                                    val openPersonProfile: (String) -> Unit = { uid ->
+                                        if (isBlocked) inspectedUser = person
+                                        else onOpenUserProfile(uid)
+                                    }
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                                         modifier = Modifier.weight(1f)
                                     ) {
-                                        WeAppAvatar(
+                                        UserAvatar(
+                                            userId = person.userId,
                                             name = person.displayName.ifBlank { person.username },
                                             size = 46.dp,
-                                            photoUrl = person.photoUrl
+                                            photoUrl = person.photoUrl,
+                                            onOpenProfile = openPersonProfile
                                         )
                                         Column {
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                Text(person.displayName.ifBlank { person.username }, style = MaterialTheme.typography.titleMedium)
+                                                UserName(
+                                                    userId = person.userId,
+                                                    name = person.displayName.ifBlank { person.username },
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    onOpenProfile = openPersonProfile
+                                                )
                                                 PlanBadge(person.plan)
                                             }
-                                            Text(
-                                                "@${person.username} • ${person.countryFlag} ${person.city}, ${person.countryName}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                UserName(
+                                                    userId = person.userId,
+                                                    name = person.username,
+                                                    prefix = "@",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    onOpenProfile = openPersonProfile
+                                                )
+                                                Text(
+                                                    "• ${person.countryFlag} ${person.city}, ${person.countryName}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
                                         }
                                     }
                                     if (!isSelf) {
@@ -251,7 +277,7 @@ fun SearchScreen(
                         onClick = { showProfileOptionsFor = u },
                         modifier = Modifier.testTag("search_user_profile_options_${u.userId}")
                     ) {
-                        Icon(Icons.Filled.MoreVert, contentDescription = "Profile Options", tint = WePink)
+                        Icon(Icons.Filled.MoreVert, contentDescription = "Profile Options", tint = WePurple)
                     }
                 }
             }
@@ -277,7 +303,7 @@ fun SearchScreen(
                         Text(
                             "${u.followersCount} ${strings.followersLabel} • ${u.rankPoints} Rank Pts",
                             style = MaterialTheme.typography.labelMedium,
-                            color = WePurpleLight,
+                            color = WePurple,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
@@ -318,8 +344,8 @@ fun SearchScreen(
                     }
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = WePink.copy(alpha = 0.10f),
-                        border = BorderStroke(1.dp, WePink.copy(alpha = 0.28f)),
+                        color = WePurple.copy(alpha = 0.10f),
+                        border = BorderStroke(1.dp, WePurple.copy(alpha = 0.28f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
@@ -335,15 +361,15 @@ fun SearchScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Filled.Shield, contentDescription = null, tint = WePink, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Filled.Shield, contentDescription = null, tint = WePurple, modifier = Modifier.size(18.dp))
                                 Text(
                                     text = if (isBlocked) "Unblock / Profile Options" else "Block, Mute or Report User",
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = WePink,
+                                    color = WePurple,
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
-                            Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = WePink)
+                            Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = WePurple)
                         }
                     }
                 }

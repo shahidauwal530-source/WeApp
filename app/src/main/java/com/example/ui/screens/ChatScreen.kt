@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.MediaRecorder
+import android.media.PlaybackParams
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
@@ -89,11 +90,16 @@ import com.example.ui.components.EditTextItemDialog
 import com.example.ui.components.MessageInfoDialog
 import com.example.ui.components.MultiSelectForwardSheet
 import com.example.ui.components.ProfileOptionsPinkSheet
+import androidx.compose.ui.text.TextStyle
+import com.example.ui.components.MentionableText
+import com.example.ui.components.UserAvatar
+import com.example.ui.components.UserName
 import com.example.ui.components.WeAppAvatar
 import com.example.ui.components.WeAppEmptyState
 import com.example.ui.components.WeAppGradientButton
 import com.example.ui.components.WeAppIconButton
 import com.example.ui.components.WeAppOutlinedButton
+import com.example.ui.components.VoiceNoteBubbleContent
 import com.example.ui.components.WeAppTextButton
 import com.example.ui.components.rememberButtonTapLoader
 import com.example.ui.screens.reels.ReelVideoPlayerBox
@@ -513,11 +519,16 @@ fun ChatScreen(
                                         thread.participantIds.firstOrNull { it != currentUser.userId }
                                             ?: if (thread.creatorId == currentUser.userId) thread.peerId else thread.creatorId
                                     }
+                                    val openPeerProfile: ((String) -> Unit)? =
+                                        if (!thread.isGroup && peerId.isNotBlank()) onOpenUserProfile else null
                                     Box(contentAlignment = Alignment.BottomEnd) {
-                                        ChatGradientAvatar(
+                                        UserAvatar(
+                                            userId = peerId,
                                             name = threadTitle,
                                             size = 48.dp,
-                                            photoUrl = thread.peerPhotoUrl.ifBlank { userPhotoById[peerId].orEmpty() }
+                                            highlightBorder = true,
+                                            photoUrl = thread.peerPhotoUrl.ifBlank { userPhotoById[peerId].orEmpty() },
+                                            onOpenProfile = openPeerProfile
                                         )
                                         if (!thread.isGroup && thread.peerIsOnline) {
                                             Box(
@@ -539,15 +550,19 @@ fun ChatScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            Text(
-                                                text = threadTitle,
-                                                fontFamily = PoppinsFamily,
-                                                fontSize = 16.sp,
-                                                fontWeight = FontWeight.Bold,
+                                            UserName(
+                                                userId = peerId,
+                                                name = threadTitle,
+                                                style = TextStyle(
+                                                    fontFamily = PoppinsFamily,
+                                                    fontSize = 16.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                ),
                                                 color = if (isDarkList) Color.White else ChatTextPrimaryLight,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false)
+                                                modifier = Modifier.weight(1f, fill = false),
+                                                onOpenProfile = openPeerProfile
                                             )
                                             if (thread.isMuted) {
                                                 Icon(
@@ -881,9 +896,136 @@ private fun ChatDetailView(
     var voiceOutputFile by remember { mutableStateOf<File?>(null) }
     var voiceRecordStartMs by remember { mutableLongStateOf(0L) }
 
-    // Audio playback state
-    var playingAudioId by remember { mutableStateOf<String?>(null) }
+    // Voice note instant-send duplicate guard + real MediaPlayer playback state
+    var isCreatingVoiceBubble by remember { mutableStateOf(false) }
+    var voiceSendBaselineCount by remember { mutableIntStateOf(0) }
+    var activeAudioTrackId by remember { mutableStateOf<String?>(null) }
+    var isAudioPlaying by remember { mutableStateOf(false) }
+    var audioPositionMs by remember { mutableIntStateOf(0) }
+    var audioDurationMs by remember { mutableIntStateOf(0) }
+    var audioPlaybackSpeed by remember { mutableFloatStateOf(1f) }
     val audioPlayer = remember { MediaPlayer() }
+
+    LaunchedEffect(isCreatingVoiceBubble, messages.size) {
+        if (isCreatingVoiceBubble) {
+            if (messages.size > voiceSendBaselineCount) {
+                isCreatingVoiceBubble = false
+            } else {
+                delay(700L)
+                isCreatingVoiceBubble = false
+            }
+        }
+    }
+
+    LaunchedEffect(isAudioPlaying, activeAudioTrackId) {
+        while (isAudioPlaying && activeAudioTrackId != null) {
+            val pos = runCatching { audioPlayer.currentPosition }.getOrDefault(audioPositionMs)
+            val dur = runCatching { audioPlayer.duration }.getOrDefault(audioDurationMs)
+            if (dur > 0) audioDurationMs = dur
+            audioPositionMs = pos.coerceAtLeast(0)
+            delay(60L)
+        }
+    }
+
+    fun applyPlaybackSpeedIfPlaying(speed: Float) {
+        runCatching {
+            if (audioPlayer.isPlaying) {
+                audioPlayer.playbackParams = PlaybackParams().setSpeed(speed)
+            }
+        }
+    }
+
+    fun toggleVoicePlayback(msg: ChatMessage) {
+        if (msg.mediaUrl.isBlank()) return
+        if (activeAudioTrackId == msg.id) {
+            if (isAudioPlaying) {
+                runCatching { audioPlayer.pause() }
+                audioPositionMs = runCatching { audioPlayer.currentPosition }.getOrDefault(audioPositionMs)
+                isAudioPlaying = false
+            } else {
+                runCatching {
+                    audioPlayer.start()
+                    audioPlayer.playbackParams = PlaybackParams().setSpeed(audioPlaybackSpeed)
+                    isAudioPlaying = true
+                }.onFailure {
+                    isAudioPlaying = false
+                    activeAudioTrackId = null
+                    audioPositionMs = 0
+                    audioDurationMs = 0
+                    onShowMessage("Unable to play voice note")
+                }
+            }
+            return
+        }
+
+        activeAudioTrackId = msg.id
+        isAudioPlaying = false
+        audioPositionMs = 0
+        audioDurationMs = msg.audioDurationSec.coerceAtLeast(1) * 1000
+        runCatching {
+            audioPlayer.reset()
+            audioPlayer.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .build()
+            )
+            audioPlayer.setDataSource(msg.mediaUrl)
+            audioPlayer.setOnPreparedListener { mp ->
+                if (activeAudioTrackId == msg.id) {
+                    if (mp.duration > 0) audioDurationMs = mp.duration
+                    mp.start()
+                    runCatching {
+                        mp.playbackParams = PlaybackParams().setSpeed(audioPlaybackSpeed)
+                    }
+                    isAudioPlaying = true
+                }
+            }
+            audioPlayer.setOnCompletionListener {
+                if (activeAudioTrackId == msg.id) {
+                    isAudioPlaying = false
+                    audioPositionMs = 0
+                }
+            }
+            audioPlayer.setOnErrorListener { _, _, _ ->
+                if (activeAudioTrackId == msg.id) {
+                    isAudioPlaying = false
+                    activeAudioTrackId = null
+                    audioPositionMs = 0
+                    audioDurationMs = 0
+                    onShowMessage("Unable to play voice note")
+                }
+                true
+            }
+            audioPlayer.prepareAsync()
+        }.onFailure {
+            isAudioPlaying = false
+            activeAudioTrackId = null
+            audioPositionMs = 0
+            audioDurationMs = 0
+            onShowMessage("Unable to play voice note")
+        }
+    }
+
+    fun seekVoiceTrack(msg: ChatMessage, fraction: Float) {
+        if (activeAudioTrackId != msg.id) return
+        val dur = audioDurationMs.takeIf { it > 0 } ?: (msg.audioDurationSec.coerceAtLeast(1) * 1000)
+        val targetMs = (fraction.coerceIn(0f, 1f) * dur).toInt().coerceIn(0, dur)
+        runCatching {
+            audioPlayer.seekTo(targetMs)
+            audioPositionMs = targetMs
+        }
+    }
+
+    fun cycleVoiceSpeed() {
+        val next = when {
+            audioPlaybackSpeed < 1.25f -> 1.5f
+            audioPlaybackSpeed < 1.75f -> 2.0f
+            else -> 1.0f
+        }
+        audioPlaybackSpeed = next
+        applyPlaybackSpeedIfPlaying(next)
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -912,6 +1054,13 @@ private fun ChatDetailView(
     }
 
     fun startVoiceRecording() {
+        // Prune stale temp voice recordings older than 5 minutes so cache stays small
+        runCatching {
+            val cutoff = System.currentTimeMillis() - 5 * 60 * 1000L
+            context.cacheDir.listFiles { f ->
+                f.name.startsWith("weapp_voice_") && f.name.endsWith(".m4a") && f.lastModified() < cutoff
+            }?.forEach { it.delete() }
+        }
         val outFile = File(context.cacheDir, "weapp_voice_${System.currentTimeMillis()}.m4a")
         val started = runCatching {
             val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -943,6 +1092,7 @@ private fun ChatDetailView(
     }
 
     fun finishVoiceRecording(sendNote: Boolean) {
+        if (sendNote && isCreatingVoiceBubble) return
         val rec = voiceRecorder
         val file = voiceOutputFile
         val elapsedSec = if (voiceRecordStartMs > 0L) {
@@ -970,40 +1120,23 @@ private fun ChatDetailView(
             return
         }
 
-        isUploadingMedia = true
-        scope.launch {
-            val uploadRes = CloudinaryUploader.uploadAudioWithBackendFallback(
-                context = context,
-                audioUri = Uri.fromFile(file),
-                fileNameHint = "voice_${duration}s.m4a",
-                cloudName = BuildConfig.CLOUDINARY_CLOUD_NAME,
-                uploadPreset = BuildConfig.CLOUDINARY_UPLOAD_PRESET,
-                durationSec = duration
-            )
-            file.delete()
-            isUploadingMedia = false
-            uploadRes.fold(
-                onSuccess = { url ->
-                    val r = replyingToMessage
-                    onSend(
-                        "🎤 Voice message (${duration}s)",
-                        "audio",
-                        url,
-                        "voice_${duration}s.m4a",
-                        "audio/mp4",
-                        duration,
-                        wave,
-                        r?.id.orEmpty(),
-                        r?.senderName.orEmpty(),
-                        r?.text.orEmpty()
-                    )
-                    replyingToMessage = null
-                },
-                onFailure = { err ->
-                    onShowMessage(err.localizedMessage ?: "Failed to upload voice note")
-                }
-            )
-        }
+        // Prevent duplicate send until optimistic bubble is added; queue straight into outbox (no blocking spinner)
+        voiceSendBaselineCount = messages.size
+        isCreatingVoiceBubble = true
+        val r = replyingToMessage
+        onSend(
+            "🎤 Voice message (${duration}s)",
+            "audio",
+            Uri.fromFile(file).toString(),
+            "voice_${duration}s.m4a",
+            "audio/mp4",
+            duration,
+            wave,
+            r?.id.orEmpty(),
+            r?.senderName.orEmpty(),
+            r?.text.orEmpty()
+        )
+        replyingToMessage = null
     }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
@@ -1197,20 +1330,29 @@ private fun ChatDetailView(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    ChatGradientAvatar(
+                    val openHeaderPeer: ((String) -> Unit)? =
+                        if (!thread.isGroup && peerUserId.isNotBlank()) onOpenUserProfile else null
+                    UserAvatar(
+                        userId = peerUserId,
                         name = chatTitle,
                         size = 44.dp,
-                        photoUrl = peerPhotoUrl
+                        highlightBorder = true,
+                        photoUrl = peerPhotoUrl,
+                        onOpenProfile = openHeaderPeer
                     )
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = chatTitle,
-                            fontFamily = PoppinsFamily,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
+                        UserName(
+                            userId = peerUserId,
+                            name = chatTitle,
+                            style = TextStyle(
+                                fontFamily = PoppinsFamily,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
                             color = Color.White,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            onOpenProfile = openHeaderPeer
                         )
                         val subtitleText = when {
                             isPeerTyping -> "typing..."
@@ -1687,7 +1829,8 @@ private fun ChatDetailView(
                                 } else {
                                     val isMine = msg.senderId == currentUserId
                                     val isStarred = currentUserId in msg.starredBy
-                                    val isPlayingThisVoice = playingAudioId == msg.id
+                                    val isActiveVoiceTrack = activeAudioTrackId == msg.id
+                                    val isPlayingThisVoice = isActiveVoiceTrack && isAudioPlaying
                                     var swipeOffsetPx by remember(msg.id) { mutableFloatStateOf(0f) }
 
                                     Row(
@@ -1753,12 +1896,16 @@ private fun ChatDetailView(
                                                 verticalArrangement = Arrangement.spacedBy(5.dp)
                                             ) {
                                                 if (!isMine && thread.isGroup && msg.senderName.isNotBlank()) {
-                                                    Text(
-                                                        text = msg.senderName,
-                                                        fontFamily = PoppinsFamily,
-                                                        fontSize = 12.sp,
+                                                    UserName(
+                                                        userId = msg.senderId,
+                                                        name = msg.senderName,
+                                                        style = TextStyle(
+                                                            fontFamily = PoppinsFamily,
+                                                            fontSize = 12.sp,
+                                                            fontWeight = FontWeight.Bold
+                                                        ),
                                                         color = ChatGradientStart,
-                                                        fontWeight = FontWeight.Bold
+                                                        onOpenProfile = if (msg.senderId.isNotBlank()) onOpenUserProfile else null
                                                     )
                                                 }
 
@@ -2086,97 +2233,50 @@ private fun ChatDetailView(
                                                             )
                                                         }
                                                     }
-                                                } else if (!msg.deletedForEveryone && msg.messageType == "audio" && msg.mediaUrl.isNotBlank()) {
-                                                    val bars = if (msg.waveform.isNotEmpty()) msg.waveform else listOf(30, 58, 84, 46, 72, 92, 64, 40, 76, 52, 34, 68)
-                                                    Row(
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .padding(vertical = 2.dp),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                                    ) {
-                                                        IconButton(
-                                                            onClick = {
-                                                                if (isPlayingThisVoice) {
-                                                                    runCatching { audioPlayer.stop() }
-                                                                    playingAudioId = null
-                                                                } else {
-                                                                    playingAudioId = msg.id
-                                                                    runCatching {
-                                                                        audioPlayer.reset()
-                                                                        audioPlayer.setAudioAttributes(
-                                                                            AudioAttributes.Builder()
-                                                                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                                                                                .setUsage(AudioAttributes.USAGE_MEDIA)
-                                                                                .build()
-                                                                        )
-                                                                        audioPlayer.setDataSource(msg.mediaUrl)
-                                                                        audioPlayer.setOnPreparedListener { it.start() }
-                                                                        audioPlayer.setOnCompletionListener {
-                                                                            if (playingAudioId == msg.id) playingAudioId = null
-                                                                        }
-                                                                        audioPlayer.prepareAsync()
-                                                                    }.onFailure {
-                                                                        playingAudioId = null
-                                                                        onShowMessage("Unable to play voice note")
-                                                                    }
-                                                                }
-                                                            },
-                                                            modifier = Modifier
-                                                                .size(48.dp)
-                                                                .clip(CircleShape)
-                                                                .background(
-                                                                    if (isMine) Color.White.copy(alpha = 0.22f)
-                                                                    else ChatGradientStart.copy(alpha = 0.14f)
-                                                                )
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = if (isPlayingThisVoice) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                                                contentDescription = if (isPlayingThisVoice) "Pause voice note" else "Play voice note",
-                                                                tint = if (isMine) Color.White else ChatGradientStart
-                                                            )
-                                                        }
-                                                        Column(modifier = Modifier.weight(1f)) {
-                                                            Canvas(
-                                                                modifier = Modifier
-                                                                    .fillMaxWidth()
-                                                                    .height(26.dp)
-                                                            ) {
-                                                                val barCount = bars.size.coerceAtLeast(1)
-                                                                val step = size.width / barCount
-                                                                val barWidth = (step * 0.58f).coerceAtLeast(3f)
-                                                                bars.forEachIndexed { idx, amp ->
-                                                                    val h = ((amp / 100f).coerceIn(0.18f, 1f)) * size.height
-                                                                    val x = idx * step + (step - barWidth) / 2f
-                                                                    val y = (size.height - h) / 2f
-                                                                    drawRoundRect(
-                                                                        color = if (isMine) Color.White.copy(alpha = 0.92f) else ChatGradientStart,
-                                                                        topLeft = Offset(x, y),
-                                                                        size = Size(barWidth, h),
-                                                                        cornerRadius = CornerRadius(4f, 4f)
-                                                                    )
-                                                                }
-                                                            }
-                                                            val durSec = msg.audioDurationSec.coerceAtLeast(1)
-                                                            Text(
-                                                                text = String.format(Locale.US, "%d:%02d", durSec / 60, durSec % 60),
-                                                                fontFamily = PoppinsFamily,
-                                                                fontSize = 11.sp,
-                                                                color = textColor.copy(alpha = 0.8f)
-                                                            )
-                                                        }
-                                                    }
+                                                } else if (!msg.deletedForEveryone && msg.messageType == "audio") {
+                                                    val failedId = msg.clientMessageId.ifBlank { msg.id }
+                                                    VoiceNoteBubbleContent(
+                                                        message = msg,
+                                                        isMine = isMine,
+                                                        textColor = textColor,
+                                                        isPlaying = isPlayingThisVoice,
+                                                        playbackPositionMs = if (isActiveVoiceTrack) audioPositionMs else 0,
+                                                        playbackDurationMs = if (isActiveVoiceTrack) audioDurationMs else 0,
+                                                        playbackSpeed = audioPlaybackSpeed,
+                                                        hasActiveTrack = isActiveVoiceTrack,
+                                                        onPlayPause = { toggleVoicePlayback(msg) },
+                                                        onSeekFraction = { frac -> seekVoiceTrack(msg, frac) },
+                                                        onCycleSpeed = { cycleVoiceSpeed() },
+                                                        onRetry = { onRetryMessage(failedId) }
+                                                    )
                                                 }
 
                                                 if (msg.messageType == "text" || msg.deletedForEveryone) {
-                                                    Text(
-                                                        text = if (msg.deletedForEveryone) strings.deletedMessageText else msg.text,
-                                                        fontFamily = PoppinsFamily,
-                                                        fontSize = 16.sp,
-                                                        lineHeight = 22.sp,
-                                                        color = textColor,
-                                                        fontStyle = if (msg.deletedForEveryone) FontStyle.Italic else FontStyle.Normal
-                                                    )
+                                                    if (msg.deletedForEveryone) {
+                                                        Text(
+                                                            text = strings.deletedMessageText,
+                                                            fontFamily = PoppinsFamily,
+                                                            fontSize = 16.sp,
+                                                            lineHeight = 22.sp,
+                                                            color = textColor,
+                                                            fontStyle = FontStyle.Italic
+                                                        )
+                                                    } else {
+                                                        MentionableText(
+                                                            text = msg.text,
+                                                            publicUsers = publicUsers,
+                                                            currentUserId = currentUser.userId,
+                                                            currentUsername = currentUser.username,
+                                                            style = TextStyle(
+                                                                fontFamily = PoppinsFamily,
+                                                                fontSize = 16.sp,
+                                                                lineHeight = 22.sp
+                                                            ),
+                                                            color = textColor,
+                                                            mentionColor = if (isMine) Color.White else ChatGradientStart,
+                                                            onOpenProfile = onOpenUserProfile
+                                                        )
+                                                    }
                                                 }
 
                                                 // Reactions Strip inside/below message bubble
@@ -2253,9 +2353,9 @@ private fun ChatDetailView(
                                                                 modifier = Modifier.size(14.dp)
                                                             )
                                                             "failed" -> Icon(
-                                                                imageVector = Icons.Filled.ErrorOutline,
+                                                                imageVector = if (msg.messageType == "audio") Icons.Filled.Schedule else Icons.Filled.ErrorOutline,
                                                                 contentDescription = "Failed to send",
-                                                                tint = WeErrorSoft,
+                                                                tint = if (msg.messageType == "audio") Color.White.copy(alpha = 0.72f) else WeErrorSoft,
                                                                 modifier = Modifier.size(15.dp)
                                                             )
                                                             else -> {
@@ -2275,7 +2375,7 @@ private fun ChatDetailView(
                                                         }
                                                     }
                                                 }
-                                                if (isMine && !msg.deletedForEveryone && msg.localSyncState == "failed") {
+                                                if (isMine && !msg.deletedForEveryone && msg.localSyncState == "failed" && msg.messageType != "audio") {
                                                     val failedId = msg.clientMessageId.ifBlank { msg.id }
                                                     Row(
                                                         modifier = Modifier.align(Alignment.End),
@@ -2593,8 +2693,8 @@ private fun ChatDetailView(
                         .shadow(elevation = 4.dp, shape = CircleShape)
                         .clip(CircleShape)
                         .background(ChatBubbleMineGradient)
-                        .pointerInput(hasDraft, isRecordingVoice, isSending, isUploadingMedia) {
-                            if (hasDraft || isSending || isUploadingMedia) return@pointerInput
+                        .pointerInput(hasDraft, isRecordingVoice, isSending, isUploadingMedia, isCreatingVoiceBubble) {
+                            if (hasDraft || isSending || isUploadingMedia || isCreatingVoiceBubble) return@pointerInput
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
                                 val downX = down.position.x
@@ -2661,7 +2761,7 @@ private fun ChatDetailView(
                         }
                         .then(
                             if (hasDraft) {
-                                Modifier.clickable(enabled = !isSending && !isUploadingMedia) {
+                                Modifier.clickable(enabled = !isSending && !isUploadingMedia && !isCreatingVoiceBubble) {
                                     hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     val r = replyingToMessage
                                     onSend(
@@ -2895,7 +2995,7 @@ private fun ChatDetailView(
                     ChatAttachOption(
                         icon = Icons.Filled.Description,
                         label = "Document",
-                        tint = WeBlue,
+                        tint = WePurple,
                         testTag = "chat_attach_document_button",
                         onClick = {
                             showAttachPickerSheet = false
@@ -3023,7 +3123,7 @@ private fun ChatDetailView(
                     value = placeText,
                     onValueChange = { placeText = it.take(120) },
                     label = { Text("Place / Address") },
-                    leadingIcon = { Icon(Icons.Filled.LocationOn, contentDescription = null, tint = WePink) },
+                    leadingIcon = { Icon(Icons.Filled.LocationOn, contentDescription = null, tint = WePurple) },
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier

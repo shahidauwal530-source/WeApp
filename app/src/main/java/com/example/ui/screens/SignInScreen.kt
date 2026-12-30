@@ -567,7 +567,7 @@ fun SignInScreen(
                     WeAppTextButton(
                         onClick = { showForgotPasswordDialog = true },
                         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                        spinnerColor = WePink,
+                        spinnerColor = WePurple,
                         modifier = Modifier
                             .defaultMinSize(minHeight = 48.dp)
                             .testTag("forgot_password_button")
@@ -575,7 +575,7 @@ fun SignInScreen(
                         Text(
                             text = "Forgot Password?",
                             style = MaterialTheme.typography.labelLarge,
-                            color = WePink,
+                            color = WePurple,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -732,7 +732,7 @@ fun SignInScreen(
                     containerColor = Color.White,
                     contentColor = WeSlate900
                 ),
-                spinnerColor = WePurple,
+                spinnerColor = WePink,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(50.dp)
@@ -741,7 +741,7 @@ fun SignInScreen(
                 Icon(
                     imageVector = Icons.Filled.Sms,
                     contentDescription = null,
-                    tint = WePurple,
+                    tint = WePink,
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(Modifier.width(10.dp))
@@ -775,12 +775,12 @@ fun SignInScreen(
                         )
                     },
                     enabled = !isSigningIn && !isGoogleSigningIn,
-                    spinnerColor = WePurple,
+                    spinnerColor = WePink,
                     modifier = Modifier.testTag("go_to_signup_button")
                 ) {
                     Text(
                         text = "Sign Up",
-                        color = WePurple,
+                        color = WePink,
                         fontWeight = FontWeight.ExtraBold,
                         style = MaterialTheme.typography.bodyMedium
                     )
@@ -1022,14 +1022,14 @@ private fun TwoFactorLoginDialog(
                 enabled = !isResending && !isVerifying,
                 isLoading = isResending,
                 autoTapLoading = false,
-                border = BorderStroke(1.2.dp, WePurple),
-                spinnerColor = WePurple,
+                border = BorderStroke(1.2.dp, WePink),
+                spinnerColor = WePink,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
                     .testTag("two_factor_resend_button")
             ) {
-                Text("Resend 2FA Code", color = WePurple, fontWeight = FontWeight.Bold)
+                Text("Resend 2FA Code", color = WePink, fontWeight = FontWeight.Bold)
             }
             if (statusMessage != null) {
                 Text(
@@ -1198,13 +1198,13 @@ internal fun ForgotPasswordResetDialog(
                 enabled = !isSending,
                 isLoading = isSending,
                 autoTapLoading = false,
-                border = BorderStroke(1.2.dp, WePurple),
-                spinnerColor = WePurple,
+                border = BorderStroke(1.2.dp, WePink),
+                spinnerColor = WePink,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
             ) {
                 Text(
                     if (codeSent) "Resend Reset Code" else "Send Reset Code",
-                    color = WePurple,
+                    color = WePink,
                     fontWeight = FontWeight.Bold
                 )
             }

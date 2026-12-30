@@ -35,6 +35,8 @@ import com.example.data.remote.MatchmakingOpponentDto
 import com.example.localization.AppStrings
 import com.example.ui.MainViewModel
 import com.example.ui.UiState
+import com.example.ui.components.UserAvatar
+import com.example.ui.components.UserName
 import com.example.ui.components.WeAppAvatar
 import com.example.ui.components.WeAppButton
 import com.example.ui.components.WeAppEmptyState
@@ -162,7 +164,7 @@ fun GameArenaScreen(
                                 onClick = { matchmakingRetryTick++ },
                                 modifier = Modifier.testTag("matchmaking_retry_button")
                             ) {
-                                Text("Retry", color = WePurpleLight, fontWeight = FontWeight.Bold)
+                                Text("Retry", color = WePurple, fontWeight = FontWeight.Bold)
                             }
                         }
                         matchmakingOpponents.isEmpty() -> Text(
@@ -204,7 +206,7 @@ fun GameArenaScreen(
                                         )
                                     }
                                 }
-                                Text("Challenge", color = WePurpleLight, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                Text("Challenge", color = WePurple, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -340,17 +342,17 @@ fun GameArenaScreen(
             ) {
                 WeAppOutlinedButton(
                     onClick = { dialogMode = "Find Team" },
-                    spinnerColor = WeBlueLight,
+                    spinnerColor = WePurple,
                     modifier = Modifier
                         .weight(1f)
                         .height(50.dp)
                         .testTag("find_team_button"),
                     shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.5.dp, WeBlueLight)
+                    border = BorderStroke(1.5.dp, WePurple)
                 ) {
-                    Icon(Icons.Filled.Groups, contentDescription = null, tint = WeBlueLight)
+                    Icon(Icons.Filled.Groups, contentDescription = null, tint = WePurple)
                     Spacer(Modifier.width(8.dp))
-                    Text(strings.findTeam, color = WeBlueLight, fontWeight = FontWeight.Bold)
+                    Text(strings.findTeam, color = WePurple, fontWeight = FontWeight.Bold)
                 }
 
                 WeAppGradientButton(
@@ -391,7 +393,7 @@ fun GameArenaScreen(
                             )
                         }
                         TextButton(onClick = { showMatchmakingDialog = true }) {
-                            Text("Matchmake", color = WePurpleLight, maxLines = 1, softWrap = false)
+                            Text("Matchmake", color = WePurple, maxLines = 1, softWrap = false)
                         }
                     }
 
@@ -433,7 +435,7 @@ fun GameArenaScreen(
                                     modifier = Modifier.weight(1f)
                                 )
                                 TextButton(onClick = { showMatchmakingDialog = true }) {
-                                    Text("Play", fontWeight = FontWeight.Bold, color = WePurpleLight)
+                                    Text("Play", fontWeight = FontWeight.Bold, color = WePurple)
                                 }
                             }
                         }
@@ -459,7 +461,7 @@ fun GameArenaScreen(
                                 onClick = { leaderboardRetryTick++ },
                                 modifier = Modifier.testTag("leaderboard_retry_button")
                             ) {
-                                Text("Retry", color = WePurpleLight, fontWeight = FontWeight.Bold)
+                                Text("Retry", color = WePurple, fontWeight = FontWeight.Bold)
                             }
                         }
                         lb != null && lb.entries.isNotEmpty() -> {
@@ -499,13 +501,21 @@ fun GameArenaScreen(
                                                 style = MaterialTheme.typography.labelLarge
                                             )
                                         }
-                                        WeAppAvatar(name = entry.displayName.ifBlank { entry.username }, size = 36.dp)
+                                        UserAvatar(
+                                            userId = entry.userId,
+                                            name = entry.displayName.ifBlank { entry.username },
+                                            size = 36.dp,
+                                            photoUrl = entry.photoUrl,
+                                            onOpenProfile = onOpenUserProfile
+                                        )
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = entry.displayName.ifBlank { entry.username },
+                                            UserName(
+                                                userId = entry.userId,
+                                                name = entry.displayName.ifBlank { entry.username },
                                                 style = MaterialTheme.typography.titleMedium,
                                                 maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                                overflow = TextOverflow.Ellipsis,
+                                                onOpenProfile = onOpenUserProfile
                                             )
                                             if (entry.city.isNotBlank()) {
                                                 Text(
@@ -521,7 +531,7 @@ fun GameArenaScreen(
                                     Text(
                                         text = "${entry.points} pts",
                                         style = MaterialTheme.typography.labelLarge,
-                                        color = WePurpleLight,
+                                        color = WePurple,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1,
                                         softWrap = false
@@ -561,7 +571,7 @@ fun GameArenaScreen(
                                 onClick = { liveMatchesRetryTick++ },
                                 modifier = Modifier.testTag("live_matches_retry_button")
                             ) {
-                                Text("Retry", color = WePurpleLight, fontWeight = FontWeight.Bold)
+                                Text("Retry", color = WePurple, fontWeight = FontWeight.Bold)
                             }
                         }
                     } else if (liveMatches.isEmpty()) {
@@ -645,7 +655,7 @@ fun GameArenaScreen(
                                         color = when (ch.status) {
                                             "completed" -> WeEmerald
                                             "accepted" -> WeGold
-                                            else -> WeCyan
+                                            else -> WePurpleLight
                                         },
                                         fontWeight = FontWeight.Bold
                                     )
@@ -665,7 +675,7 @@ fun GameArenaScreen(
                                     Text(
                                         text = "vs ${ch.opponentName}",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = WePurpleLight
+                                        color = WePurple
                                     )
                                 }
                                 if (ch.status == "open" && ch.creatorId != currentUser.userId) {

@@ -252,7 +252,7 @@ fun WeAppOutlinedButton(
     border: BorderStroke? = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
     colors: ButtonColors = ButtonDefaults.outlinedButtonColors(),
     contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
-    spinnerColor: Color = WePurpleLight,
+    spinnerColor: Color = WePurple,
     content: @Composable RowScope.() -> Unit
 ) {
     val (effectiveLoading, handleClick) = rememberButtonTapLoader(isLoading, autoTapLoading, onClick)
@@ -301,7 +301,7 @@ fun WeAppTextButton(
     autoTapLoading: Boolean = true,
     colors: ButtonColors = ButtonDefaults.textButtonColors(),
     contentPadding: PaddingValues = ButtonDefaults.TextButtonContentPadding,
-    spinnerColor: Color = WePurpleLight,
+    spinnerColor: Color = WePurple,
     content: @Composable RowScope.() -> Unit
 ) {
     val (effectiveLoading, handleClick) = rememberButtonTapLoader(isLoading, autoTapLoading, onClick)
@@ -331,7 +331,7 @@ fun WeAppIconButton(
     enabled: Boolean = true,
     isLoading: Boolean = false,
     autoTapLoading: Boolean = true,
-    spinnerColor: Color = WePurpleLight,
+    spinnerColor: Color = WePurple,
     content: @Composable () -> Unit
 ) {
     val (effectiveLoading, handleClick) = rememberButtonTapLoader(isLoading, autoTapLoading, onClick)
@@ -487,7 +487,7 @@ fun WeAppAvatar(
             .clip(CircleShape)
             .background(WeBrandGradient)
             .then(
-                if (highlightBorder) Modifier.border(2.dp, WeCyan, CircleShape)
+                if (highlightBorder) Modifier.border(2.dp, WePink, CircleShape)
                 else Modifier.border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
             ),
         contentAlignment = Alignment.Center
@@ -514,7 +514,7 @@ fun WeAppAvatar(
 fun PlanBadge(plan: String) {
     val (bg, label) = when (plan.uppercase()) {
         "VIP" -> WeGold to "VIP"
-        "PRO" -> WeBlue to "PRO"
+        "PRO" -> WePurple to "PRO"
         else -> MaterialTheme.colorScheme.surfaceVariant to "FREE"
     }
     Surface(
@@ -560,7 +560,7 @@ fun WeAppEmptyState(
                 modifier = Modifier
                     .size(64.dp)
                     .clip(CircleShape)
-                    .background(Brush.linearGradient(listOf(WePurple.copy(0.2f), WeBlue.copy(0.2f)))),
+                    .background(Brush.linearGradient(listOf(WePurple.copy(0.18f), WePink.copy(0.20f)))),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(

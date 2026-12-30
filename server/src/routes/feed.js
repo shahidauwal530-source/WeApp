@@ -224,9 +224,35 @@ function buildWeightedFeed(visiblePosts, friendIds, followingIds, negativeAuthor
 
 router.get('/stories', requireAuth, async (req, res, next) => {
   try {
-    const blockedOrMuted = await getBlockedAndMutedUserIdsFor(req.userId);
+    const [blockedOrMuted, friendIds] = await Promise.all([
+      getBlockedAndMutedUserIdsFor(req.userId),
+      getFriendIdsFor(req.userId)
+    ]);
+    const fofIds = await getFriendsOfFriendsIdsFor(req.userId, friendIds);
     const docs = await Story.find({ visibility: 'public' }).sort({ createdAt: -1 }).limit(60).lean();
-    const stories = docs.filter((s) => !blockedOrMuted.has(s.authorId)).map((s) => serializeEntity(s));
+    const candidates = docs.filter((s) => !blockedOrMuted.has(s.authorId));
+    const authorIds = Array.from(new Set(candidates.map((s) => s.authorId).filter(Boolean)));
+    const authorDocs = authorIds.length > 0
+      ? await User.find({ userId: { $in: authorIds } }).select('userId privacy privacyStatus').lean()
+      : [];
+    const authorMap = new Map(authorDocs.map((u) => [u.userId, u]));
+    const stories = [];
+    for (const s of candidates) {
+      if (s.authorId === req.userId) {
+        stories.push(serializeEntity(s));
+        continue;
+      }
+      const owner = authorMap.get(s.authorId);
+      if (!owner) continue;
+      const allowed = await canView(req.userId, s.authorId, 'status', {
+        owner,
+        friendIds,
+        fofIds,
+        skipBlockCheck: true,
+        itemPrivacy: s.privacy || 'Public'
+      });
+      if (allowed) stories.push(serializeEntity(s));
+    }
     return res.json({ stories });
   } catch (err) {
     return next(err);
@@ -335,7 +361,7 @@ async function loadRankedFeedForUser(req, { offset = 0, limit = 10, includeScore
   const authorIds = Array.from(new Set(candidateDocs.map((p) => p.authorId).filter(Boolean)));
   const authorDocs =
     authorIds.length > 0
-      ? await User.find({ userId: { $in: authorIds } }).select('userId privacyPosts').lean()
+      ? await User.find({ userId: { $in: authorIds } }).select('userId privacy privacyPosts').lean()
       : [];
   const authorMap = new Map(authorDocs.map((u) => [u.userId, u]));
 
@@ -495,9 +521,7 @@ router.get('/new-counts', requireAuth, async (req, res, next) => {
         if (id && id !== req.userId) friendIdSet.add(id);
       }
     }
-    const friendIds = Array.from(friendIdSet);
-    const fofIds = Array.from(await getFriendsOfFriendsIdsFor(req.userId, friendIdSet));
-    const fofAudienceIds = Array.from(new Set([...friendIds, ...fofIds]));
+    const fofIds = await getFriendsOfFriendsIdsFor(req.userId, friendIdSet);
     const excludedAuthors = Array.from(new Set([...blockedOrMuted, req.userId]));
 
     const postFilter = {
@@ -506,16 +530,6 @@ router.get('/new-counts', requireAuth, async (req, res, next) => {
       hiddenBy: { $ne: req.userId },
       moderationStatus: { $in: ['active', undefined, null] },
       authorId: { $nin: excludedAuthors },
-      $or: [
-        { privacy: { $in: ['Public', null, undefined] } },
-        { postPrivacy: 'Public' },
-        ...(friendIds.length > 0
-          ? [{ authorId: { $in: friendIds }, privacy: { $in: ['Friends Only', 'Friends'] } }]
-          : []),
-        ...(fofAudienceIds.length > 0
-          ? [{ authorId: { $in: fofAudienceIds }, privacy: 'Friends of Friends' }]
-          : [])
-      ],
       ...(homeSince ? { createdAt: { $gt: homeSince } } : {})
     };
 
@@ -528,10 +542,50 @@ router.get('/new-counts', requireAuth, async (req, res, next) => {
       ...(videoSince ? { createdAt: { $gt: videoSince } } : {})
     };
 
-    const [newPosts, newReels] = await Promise.all([
-      Post.countDocuments(postFilter),
-      VideoReel.countDocuments(reelFilter)
+    const [candidatePosts, candidateReels] = await Promise.all([
+      Post.find(postFilter).select('authorId privacy postPrivacy').sort({ createdAt: -1 }).limit(300).lean(),
+      VideoReel.find(reelFilter).select('authorId privacy').sort({ createdAt: -1 }).limit(300).lean()
     ]);
+
+    const authorIds = Array.from(new Set([
+      ...candidatePosts.map((p) => p.authorId),
+      ...candidateReels.map((r) => r.authorId)
+    ].filter(Boolean)));
+    const authorDocs = authorIds.length > 0
+      ? await User.find({ userId: { $in: authorIds } }).select('userId privacy privacyPosts privacyReels').lean()
+      : [];
+    const authorMap = new Map(authorDocs.map((u) => [u.userId, u]));
+
+    let newPosts = 0;
+    for (const p of candidatePosts) {
+      const owner = authorMap.get(p.authorId);
+      if (!owner) {
+        if (canUserViewPost(p, req.userId, friendIdSet, fofIds)) newPosts += 1;
+        continue;
+      }
+      const allowed = await canView(req.userId, p.authorId, 'posts', {
+        owner,
+        friendIds: friendIdSet,
+        fofIds,
+        skipBlockCheck: true,
+        itemPrivacy: p.privacy || p.postPrivacy || 'Public'
+      });
+      if (allowed) newPosts += 1;
+    }
+
+    let newReels = 0;
+    for (const r of candidateReels) {
+      const owner = authorMap.get(r.authorId);
+      if (!owner) continue;
+      const allowed = await canView(req.userId, r.authorId, 'reels', {
+        owner,
+        friendIds: friendIdSet,
+        fofIds,
+        skipBlockCheck: true,
+        itemPrivacy: r.privacy || 'Public'
+      });
+      if (allowed) newReels += 1;
+    }
 
     return res.json({ newPosts, newReels });
   } catch (err) {
@@ -815,10 +869,33 @@ router.get('/saved', requireAuth, async (req, res, next) => {
     }).lean();
     const byId = new Map(docs.map((d) => [String(d._id), d]));
     const orderedIds = Array.from(new Set([...ids, ...docs.map((d) => String(d._id))]));
-    const posts = orderedIds
-      .map((id) => byId.get(id))
-      .filter((d) => d && !blockedOrMuted.has(d.authorId) && canViewPostByPrivacy(d, req.userId, friendIds, fofIds))
-      .map(serializePost);
+    const authorIds = Array.from(new Set(docs.map((d) => d.authorId).filter(Boolean)));
+    const authorDocs = authorIds.length > 0
+      ? await User.find({ userId: { $in: authorIds } }).select('userId privacy privacyPosts').lean()
+      : [];
+    const authorMap = new Map(authorDocs.map((u) => [u.userId, u]));
+    const posts = [];
+    for (const id of orderedIds) {
+      const d = byId.get(id);
+      if (!d || blockedOrMuted.has(d.authorId)) continue;
+      if (d.authorId === req.userId) {
+        posts.push(serializePost(d));
+        continue;
+      }
+      const owner = authorMap.get(d.authorId);
+      if (!owner) {
+        if (canViewPostByPrivacy(d, req.userId, friendIds, fofIds)) posts.push(serializePost(d));
+        continue;
+      }
+      const allowed = await canView(req.userId, d.authorId, 'posts', {
+        owner,
+        friendIds,
+        fofIds,
+        skipBlockCheck: true,
+        itemPrivacy: d.privacy || d.postPrivacy || 'Public'
+      });
+      if (allowed) posts.push(serializePost(d));
+    }
     return res.json({ posts });
   } catch (err) {
     return next(err);

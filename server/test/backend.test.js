@@ -580,7 +580,8 @@ test('lazy Home/Video loading metadata, /api/feed/new-counts, /api/feed/last-see
   assert.match(feedSrc, /router\.get\('\/new-counts'/);
   assert.match(feedSrc, /router\.patch\('\/last-seen'/);
   assert.match(feedSrc, /Post\.countDocuments\(/);
-  assert.match(feedSrc, /VideoReel\.countDocuments\(/);
+  assert.match(feedSrc, /VideoReel\.find\(reelFilter\)/);
+  assert.match(feedSrc, /canView\(req\.userId,\s*r\.authorId,\s*'reels'/);
   assert.match(feedSrc, /res\.json\(\{\s*newPosts,\s*newReels\s*\}\)/);
   assert.match(feedSrc, /feed:new_post/);
 
@@ -1290,9 +1291,44 @@ test('FCM notification service builds real chat/social data maps and sends data-
     assert.equal(socialData.group, 'weapp_social');
     assert.equal(socialData.actorName, 'Real User');
     assert.equal(socialData.avatarUrl, 'https://cdn.example.com/a.jpg');
+    assert.equal(socialData.sound, 'true');
+    assert.equal(socialData.vibration, 'true');
+
+    const silentData = svc.buildFcmDataMap({
+      payloadType: 'chat',
+      notifType: 'chat_message',
+      targetId: 'chat_real_2',
+      notificationId: 'msg_real_2',
+      title: 'Real Sender',
+      body: 'Quiet ping',
+      actorId: 'u_sender',
+      actorName: 'Real Sender',
+      avatarUrl: '',
+      badge: 1,
+      isMuted: false,
+      soundEnabled: false,
+      vibrationEnabled: false,
+      channelId: svc.CHANNEL_MESSAGES
+    });
+    assert.equal(silentData.sound, 'false');
+    assert.equal(silentData.vibration, 'false');
   } finally {
     Module._load = originalLoad;
   }
+
+  const userSrc = fs.readFileSync(path.join(serverRoot, 'src/models/User.js'), 'utf8');
+  const usersRouteSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/users.js'), 'utf8');
+  const safetySrc = fs.readFileSync(path.join(serverRoot, 'src/routes/safety.js'), 'utf8');
+  const chatsSrc = fs.readFileSync(path.join(serverRoot, 'src/routes/chats.js'), 'utf8');
+
+  assert.match(userSrc, /notifGroupMessages/);
+  assert.match(usersRouteSrc, /notifGroupMessages/);
+  assert.match(notifSrc, /notifGroupMessages/);
+  assert.match(safetySrc, /mirrorTokenToFirestore/);
+  assert.match(safetySrc, /collection\('fcmTokens'\)/);
+  assert.match(chatsSrc, /Sent a photo/);
+  assert.match(chatsSrc, /Sent a video/);
+  assert.match(chatsSrc, /Sent a voice message/);
 });
 
 test('90-day refresh tokens are SHA-256 hashed, rotate atomically, revoke on reuse, and revoke on logout', async () => {

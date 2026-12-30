@@ -161,6 +161,30 @@ router.post('/notifications/read-all', requireAuth, async (req, res, next) => {
   }
 });
 
+const crypto = require('crypto');
+const { admin, hasServiceAccount } = require('../config/firebase');
+
+function tokenDocId(fcmToken) {
+  return crypto.createHash('sha256').update(String(fcmToken)).digest('hex').slice(0, 32);
+}
+
+async function mirrorTokenToFirestore(userId, fcmToken, op) {
+  if (!hasServiceAccount || !fcmToken) return;
+  try {
+    const userDoc = await User.findOne({ userId }).select('firebaseUid userId').lean();
+    const targetUid = String(userDoc?.firebaseUid || userId || '').trim();
+    if (!targetUid) return;
+    const ref = admin.firestore().collection('users').doc(targetUid).collection('fcmTokens').doc(tokenDocId(fcmToken));
+    if (op === 'set') {
+      await ref.set({ token: fcmToken, platform: 'android', updatedAt: Date.now() }, { merge: true });
+    } else if (op === 'delete') {
+      await ref.delete();
+    }
+  } catch (err) {
+    console.warn('[PUSH_TOKEN] Firestore mirror skipped:', err?.message || err);
+  }
+}
+
 async function registerDevicePushToken(userId, fcmToken) {
   if (!fcmToken) return;
   await User.updateMany(
@@ -178,6 +202,7 @@ async function registerDevicePushToken(userId, fcmToken) {
       $addToSet: { fcmTokens: fcmToken }
     }
   );
+  mirrorTokenToFirestore(userId, fcmToken, 'set').catch(() => {});
 }
 
 router.put('/push-token', requireAuth, async (req, res, next) => {
@@ -214,6 +239,7 @@ router.delete('/push-token', requireAuth, async (req, res, next) => {
       { userId: req.userId, fcmToken },
       { $set: { fcmToken: '' } }
     );
+    mirrorTokenToFirestore(req.userId, fcmToken, 'delete').catch(() => {});
     return res.json({ ok: true });
   } catch (err) {
     return next(err);

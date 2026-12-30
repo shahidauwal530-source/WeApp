@@ -35,9 +35,7 @@ import com.example.ui.components.WeAppEmptyState
 import com.example.ui.components.WeAppGradientButton
 import com.example.ui.components.WeAppIconButton
 import com.example.ui.theme.WeEmerald
-import com.example.ui.theme.WePink
 import com.example.ui.theme.WePurple
-import com.example.ui.theme.WePurpleLight
 
 @Composable
 fun NewChatFullScreen(
@@ -244,7 +242,7 @@ fun NewChatFullScreen(
                         text = "PEOPLE ON WeApp",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        color = WePink,
+                        color = WePurple,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                     )
                 }
@@ -481,7 +479,7 @@ fun CreateGroupFullScreen(
                     text = "SELECT MEMBERS (${selectedIds.size})",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
-                    color = WePink
+                    color = WePurple
                 )
             }
 
@@ -580,7 +578,7 @@ fun CreateGroupFullScreen(
                                             modifier = Modifier
                                                 .size(22.dp)
                                                 .clip(CircleShape)
-                                                .border(1.5.dp, WePurpleLight, CircleShape)
+                                                .border(1.5.dp, WePurple, CircleShape)
                                         )
                                     }
                                 }

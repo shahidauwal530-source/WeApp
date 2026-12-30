@@ -89,6 +89,7 @@ fun ProfileScreen(
     onSharePost: (String) -> Unit = {},
     onSharePostToChat: (chatId: String?, peerId: String?, peerName: String?, post: Post, onDone: () -> Unit) -> Unit = { _, _, _, _, d -> d() },
     onHidePost: (String) -> Unit = {},
+    onOpenUserProfile: (String) -> Unit = {},
     onShowMessage: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -513,7 +514,7 @@ fun ProfileScreen(
                                 .fillMaxWidth()
                                 .background(
                                     Brush.horizontalGradient(
-                                        listOf(WePurple.copy(alpha = 0.09f), WePink.copy(alpha = 0.04f))
+                                        listOf(WePurple.copy(alpha = 0.09f), WePink.copy(alpha = 0.07f))
                                     )
                                 )
                                 .padding(14.dp),
@@ -718,7 +719,7 @@ fun ProfileScreen(
                                 value = formatCompactMetric(currentUser.followersCount),
                                 footnote = "Following ${formatCompactMetric(currentUser.followingCount)}",
                                 icon = Icons.Filled.People,
-                                accent = WeBlue,
+                                accent = WePurple,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -732,7 +733,7 @@ fun ProfileScreen(
                                 value = formatCompactMetric(myPosts.size.toLong()),
                                 footnote = "${formatCompactMetric(totalShares)} total shares",
                                 icon = Icons.Filled.DynamicFeed,
-                                accent = WePink,
+                                accent = WePurple,
                                 modifier = Modifier.weight(1f)
                             )
                             DashboardMetricCard(
@@ -783,7 +784,7 @@ fun ProfileScreen(
                                 icon = Icons.Filled.Storefront,
                                 title = strings.marketplaceTitle,
                                 subtitle = country.currencyCode,
-                                accent = WeBlue,
+                                accent = WePurple,
                                 modifier = Modifier.weight(1f),
                                 testTag = "profile_marketplace_card",
                                 onClick = onOpenMarketplace
@@ -808,7 +809,7 @@ fun ProfileScreen(
                                 icon = Icons.Filled.People,
                                 title = "Find Friends",
                                 subtitle = "People & requests",
-                                accent = WeFacebookBlue,
+                                accent = WePurple,
                                 modifier = Modifier.weight(1f),
                                 testTag = "profile_friends_card",
                                 onClick = onOpenFriends
@@ -817,7 +818,7 @@ fun ProfileScreen(
                                 icon = Icons.Filled.Bookmark,
                                 title = "Saved",
                                 subtitle = if (totalSaved == 0) "Bookmarks" else "$totalSaved saved",
-                                accent = WePink,
+                                accent = WePurple,
                                 modifier = Modifier.weight(1f),
                                 testTag = "profile_saved_card",
                                 onClick = onOpenSavedPosts
@@ -993,7 +994,7 @@ fun ProfileScreen(
                 ProfileSheetOption(
                     icon = Icons.Filled.Bookmark,
                     label = "Saved (${savedPostIds.size + savedReelIds.size})",
-                    tint = WePink,
+                    tint = WePurple,
                     onClick = {
                         showMoreOptionsSheet = false
                         onOpenSavedPosts()
@@ -1020,7 +1021,7 @@ fun ProfileScreen(
                 ProfileSheetOption(
                     icon = Icons.Filled.Storefront,
                     label = strings.marketplaceTitle,
-                    tint = WeBlue,
+                    tint = WePurple,
                     onClick = {
                         showMoreOptionsSheet = false
                         onOpenMarketplace()
@@ -1029,7 +1030,7 @@ fun ProfileScreen(
                 ProfileSheetOption(
                     icon = Icons.Filled.People,
                     label = "Find Friends",
-                    tint = WeFacebookBlue,
+                    tint = WePurple,
                     onClick = {
                         showMoreOptionsSheet = false
                         onOpenFriends()
@@ -1197,7 +1198,10 @@ fun ProfileScreen(
             onReactComment = onReactComment,
             onDeleteComment = onDeleteComment,
             onReportComment = onReportComment,
-            onShowMessage = onShowMessage
+            onShowMessage = onShowMessage,
+            publicUsers = (publicUsersState as? UiState.Success)?.data ?: emptyList(),
+            currentUsername = currentUser.username,
+            onOpenUserProfile = onOpenUserProfile
         )
     }
 }
@@ -1579,7 +1583,7 @@ private fun FacebookStyleProfilePostCard(
                 PostFooterButton(
                     icon = if (isLiked) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
                     label = "Like",
-                    tint = if (isLiked) WePurple else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (isLiked) WePink else MaterialTheme.colorScheme.onSurfaceVariant,
                     onClick = onLikeClick,
                     modifier = Modifier.weight(1f)
                 )

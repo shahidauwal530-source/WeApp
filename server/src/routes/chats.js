@@ -434,18 +434,18 @@ router.post('/:chatId/messages', requireAuth, chatMessageRateLimiter, async (req
     const text =
       rawText ||
       (messageType === 'audio'
-        ? '🎤 Voice message'
+        ? (audioDurationSec > 0 ? `Sent a voice message (${Math.floor(audioDurationSec / 60)}:${String(audioDurationSec % 60).padStart(2, '0')})` : 'Sent a voice message')
         : messageType === 'image'
-          ? '📷 Photo'
+          ? 'Sent a photo'
           : messageType === 'video'
-            ? '🎬 Video'
-            : messageType === 'document'
-              ? (fileName || '📄 Document')
-              : messageType === 'location'
-                ? '📍 Shared location'
-                : messageType === 'contact'
-                  ? '👤 Shared contact'
-                  : '');
+                ? 'Sent a video'
+                : messageType === 'document'
+                  ? (fileName || 'Sent a document')
+                  : messageType === 'location'
+                    ? 'Shared a location'
+                    : messageType === 'contact'
+                      ? 'Shared a contact'
+                      : '');
     if (!text) return res.status(400).json({ error: 'Message text cannot be empty.' });
 
     const thread = await ChatThread.findOne({ chatId, participantIds: req.userId });

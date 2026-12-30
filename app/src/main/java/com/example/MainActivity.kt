@@ -849,16 +849,28 @@ private fun MainWeAppScaffold(
     var currentTab by remember { mutableStateOf(MainTab.HOME) }
     var secondaryRoute by remember { mutableStateOf(SecondaryRoute.NONE) }
     var inspectedProfileUserId by remember { mutableStateOf("") }
+    var secondaryBackStack by remember { mutableStateOf<List<Pair<SecondaryRoute, String>>>(emptyList()) }
+    val tabStateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
 
     fun openUserProfile(targetUid: String) {
         val clean = targetUid.trim()
         if (clean.isEmpty()) return
-        if (clean == profile.userId) {
-            secondaryRoute = SecondaryRoute.NONE
-            currentTab = MainTab.PROFILE
+        if (secondaryRoute == SecondaryRoute.FRIEND_PROFILE && inspectedProfileUserId == clean) return
+        if (secondaryRoute != SecondaryRoute.NONE) {
+            secondaryBackStack = secondaryBackStack + (secondaryRoute to inspectedProfileUserId)
+        }
+        inspectedProfileUserId = clean
+        secondaryRoute = SecondaryRoute.FRIEND_PROFILE
+    }
+
+    fun popSecondaryRoute() {
+        val prev = secondaryBackStack.lastOrNull()
+        if (prev != null) {
+            secondaryBackStack = secondaryBackStack.dropLast(1)
+            secondaryRoute = prev.first
+            inspectedProfileUserId = prev.second
         } else {
-            inspectedProfileUserId = clean
-            secondaryRoute = SecondaryRoute.FRIEND_PROFILE
+            secondaryRoute = SecondaryRoute.NONE
         }
     }
 
@@ -1005,6 +1017,45 @@ private fun MainWeAppScaffold(
             action?.invoke()
         } else {
             action?.invoke()
+        }
+    }
+
+    fun launchCallWithPermissions(
+        targetUserId: String,
+        chatId: String,
+        peerName: String,
+        peerPhotoUrl: String,
+        callType: String
+    ) {
+        val needed = if (callType.equals("video", ignoreCase = true)) {
+            arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
+        } else {
+            arrayOf(Manifest.permission.RECORD_AUDIO)
+        }
+        val missing = needed.filter {
+            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) {
+            WeAppCallManager.startOutgoingCall(
+                context = context,
+                chatId = chatId,
+                peerUserId = targetUserId,
+                peerName = peerName,
+                peerPhotoUrl = peerPhotoUrl,
+                callType = callType
+            )
+        } else {
+            pendingCallAction = {
+                WeAppCallManager.startOutgoingCall(
+                    context = context,
+                    chatId = chatId,
+                    peerUserId = targetUserId,
+                    peerName = peerName,
+                    peerPhotoUrl = peerPhotoUrl,
+                    callType = callType
+                )
+            }
+            callPermissionLauncher.launch(missing.toTypedArray())
         }
     }
 
@@ -1157,7 +1208,8 @@ private fun MainWeAppScaffold(
                     )
                     FindFriendScreen(
                         viewModel = findFriendViewModel,
-                        onBack = { secondaryRoute = SecondaryRoute.NONE }
+                        onOpenUserProfile = { uid -> openUserProfile(uid) },
+                        onBack = { popSecondaryRoute() }
                     )
                 }
                 SecondaryRoute.SEARCH -> SearchScreen(
@@ -1173,6 +1225,7 @@ private fun MainWeAppScaffold(
                             peerId = peerId,
                             peerName = peerName
                         ) {
+                            secondaryBackStack = emptyList()
                             secondaryRoute = SecondaryRoute.NONE
                             currentTab = MainTab.CHAT
                         }
@@ -1187,18 +1240,22 @@ private fun MainWeAppScaffold(
                         viewModel.submitReport("user", targetId, reason, details)
                     },
                     onOpenUserProfile = { uid -> openUserProfile(uid) },
-                    onBack = { secondaryRoute = SecondaryRoute.NONE }
+                    onBack = { popSecondaryRoute() }
                 )
                 SecondaryRoute.FRIEND_PROFILE -> FriendProfileScreen(
                     targetUserId = inspectedProfileUserId,
                     currentUserId = profile.userId,
-                    onBack = { secondaryRoute = SecondaryRoute.NONE },
-                    onEditOwnProfile = { secondaryRoute = SecondaryRoute.EDIT_PROFILE },
+                    onBack = { popSecondaryRoute() },
+                    onEditOwnProfile = {
+                        secondaryBackStack = secondaryBackStack + (secondaryRoute to inspectedProfileUserId)
+                        secondaryRoute = SecondaryRoute.EDIT_PROFILE
+                    },
                     onMessageUser = { peerId, peerName ->
                         viewModel.startChatWith(
                             peerId = peerId,
                             peerName = peerName
                         ) {
+                            secondaryBackStack = emptyList()
                             secondaryRoute = SecondaryRoute.NONE
                             currentTab = MainTab.CHAT
                         }
@@ -1207,14 +1264,29 @@ private fun MainWeAppScaffold(
                     onLoadProfile = { uid -> viewModel.getFriendProfile(uid) },
                     onLoadFriends = { uid -> viewModel.getUserFriends(uid) },
                     onAddFriend = { uid -> viewModel.addFriendQuick(uid) },
-                    onUnfriend = { uid -> viewModel.unfriendQuick(uid) }
+                    onUnfriend = { uid -> viewModel.unfriendQuick(uid) },
+                    isFollowing = inspectedProfileUserId in followingIds,
+                    onToggleFollow = { uid, name -> viewModel.toggleFollow(uid, name) },
+                    onCallUser = { peerId, peerName, peerPhotoUrl ->
+                        val existingChatId = (chatsState as? UiState.Success)?.data
+                            ?.firstOrNull { t -> !t.isGroup && (t.peerId == peerId || t.creatorId == peerId || peerId in t.participantIds) }
+                            ?.id.orEmpty()
+                        launchCallWithPermissions(
+                            targetUserId = peerId,
+                            chatId = existingChatId,
+                            peerName = peerName,
+                            peerPhotoUrl = peerPhotoUrl,
+                            callType = "voice"
+                        )
+                    }
                 )
                 SecondaryRoute.NOTIFICATIONS -> NotificationsScreen(
                     notificationsState = notificationsState,
                     strings = strings,
                     loadingActions = loadingActions,
                     onMarkAllRead = { viewModel.markAllNotificationsRead() },
-                    onBack = { secondaryRoute = SecondaryRoute.NONE }
+                    onOpenUserProfile = { uid -> openUserProfile(uid) },
+                    onBack = { popSecondaryRoute() }
                 )
                 SecondaryRoute.EDIT_PROFILE -> EditProfileScreen(
                     currentUser = profile,
@@ -1239,7 +1311,7 @@ private fun MainWeAppScaffold(
                             relationshipStatus = relationshipStatus,
                             photoUrl = photoUrl,
                             coverPhotoUrl = coverPhotoUrl,
-                            onDone = { secondaryRoute = SecondaryRoute.NONE }
+                            onDone = { popSecondaryRoute() }
                         )
                     },
                     onEmailVerified = { verifiedEmail, verificationProof ->
@@ -1249,7 +1321,7 @@ private fun MainWeAppScaffold(
                         viewModel.updateProfileOrCoverPhotoInstant(uri, isCover)
                     },
                     onShowMessage = { viewModel.showMessage(it) },
-                    onBack = { secondaryRoute = SecondaryRoute.NONE }
+                    onBack = { popSecondaryRoute() }
                 )
                 SecondaryRoute.SAVED_POSTS -> SavedPostsScreen(
                     currentUser = profile,
@@ -1345,10 +1417,10 @@ private fun MainWeAppScaffold(
                     currentUser = profile,
                     strings = strings,
                     loadingActions = loadingActions,
-                    onSaveNotificationSettings = { likes, comments, follows, messages, challenges, live, friendRequests, push, sound, vibration, email, followingPosts ->
+                    onSaveNotificationSettings = { likes, comments, follows, messages, challenges, live, friendRequests, push, sound, vibration, email, followingPosts, groupMessages ->
                         viewModel.updateNotificationSettings(
                             likes, comments, follows, messages, challenges, live,
-                            friendRequests, push, sound, vibration, email, followingPosts,
+                            friendRequests, push, sound, vibration, email, followingPosts, groupMessages,
                             onDone = { secondaryRoute = SecondaryRoute.SETTINGS }
                         )
                     },
@@ -1541,6 +1613,7 @@ private fun MainWeAppScaffold(
                     ) {
                         currentTab = MainTab.HOME
                     }
+                    tabStateHolder.SaveableStateProvider(currentTab.name) {
                     when (currentTab) {
                         MainTab.HOME -> HomeFeedScreen(
                             currentUser = profile,
@@ -1816,36 +1889,13 @@ private fun MainWeAppScaffold(
                                 WeAppSocketManager.sendCallSignal(targetUserId, chatId, callType, action)
                             },
                             onStartCall = { targetUserId, chatId, peerName, peerPhotoUrl, callType ->
-                                val needed = if (callType.equals("video", ignoreCase = true)) {
-                                    arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
-                                } else {
-                                    arrayOf(Manifest.permission.RECORD_AUDIO)
-                                }
-                                val missing = needed.filter {
-                                    ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
-                                }
-                                if (missing.isEmpty()) {
-                                    WeAppCallManager.startOutgoingCall(
-                                        context = context,
-                                        chatId = chatId,
-                                        peerUserId = targetUserId,
-                                        peerName = peerName,
-                                        peerPhotoUrl = peerPhotoUrl,
-                                        callType = callType
-                                    )
-                                } else {
-                                    pendingCallAction = {
-                                        WeAppCallManager.startOutgoingCall(
-                                            context = context,
-                                            chatId = chatId,
-                                            peerUserId = targetUserId,
-                                            peerName = peerName,
-                                            peerPhotoUrl = peerPhotoUrl,
-                                            callType = callType
-                                        )
-                                    }
-                                    callPermissionLauncher.launch(missing.toTypedArray())
-                                }
+                                launchCallWithPermissions(
+                                    targetUserId = targetUserId,
+                                    chatId = chatId,
+                                    peerName = peerName,
+                                    peerPhotoUrl = peerPhotoUrl,
+                                    callType = callType
+                                )
                             },
                             onToggleMuteChat = { chatId, muted -> viewModel.toggleMuteChat(chatId, muted) },
                             onToggleArchiveChat = { chatId, archived -> viewModel.toggleArchiveChat(chatId, archived) },
@@ -1905,8 +1955,10 @@ private fun MainWeAppScaffold(
                                 viewModel.sharePostToChat(chatId, peerId, peerName, post, onDone)
                             },
                             onHidePost = { viewModel.hidePost(it) },
+                            onOpenUserProfile = { uid -> openUserProfile(uid) },
                             onShowMessage = { viewModel.showMessage(it) }
                         )
+                    }
                     }
                 }
             }

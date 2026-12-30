@@ -110,7 +110,7 @@ fun SettingsHubScreen(
                 icon = Icons.Filled.Lock,
                 title = "2. ${strings.privacyTitle}",
                 subtitle = "Posts (${currentUser.privacyPosts}), Follow, Messages, Searchability",
-                tint = WeBlue,
+                tint = WePurple,
                 testTag = "settings_privacy_nav",
                 onClick = onOpenPrivacySettings
             )
@@ -146,7 +146,7 @@ fun SettingsHubScreen(
                     append(" • ")
                     append("Battery Saver: ${if (localPrefs.batterySaver) "ON" else "OFF"}")
                 },
-                tint = WeCyan,
+                tint = WePurple,
                 testTag = "settings_data_battery_nav",
                 onClick = onOpenDataBatterySettings
             )
@@ -600,7 +600,7 @@ fun NotificationSettingsScreen(
         likes: Boolean, comments: Boolean, follows: Boolean, messages: Boolean,
         challenges: Boolean, live: Boolean, friendRequests: Boolean,
         push: Boolean, sound: Boolean, vibration: Boolean, email: Boolean,
-        followingPosts: Boolean
+        followingPosts: Boolean, groupMessages: Boolean
     ) -> Unit,
     onBack: () -> Unit
 ) {
@@ -629,6 +629,7 @@ fun NotificationSettingsScreen(
     var comments by remember(currentUser.userId) { mutableStateOf(currentUser.notifComments) }
     var follows by remember(currentUser.userId) { mutableStateOf(currentUser.notifFollows) }
     var messages by remember(currentUser.userId) { mutableStateOf(currentUser.notifMessages) }
+    var groupMessages by remember(currentUser.userId) { mutableStateOf(currentUser.notifGroupMessages) }
     var challenges by remember(currentUser.userId) { mutableStateOf(currentUser.notifChallenges) }
     var live by remember(currentUser.userId) { mutableStateOf(currentUser.notifLive) }
     var friendRequests by remember(currentUser.userId) { mutableStateOf(currentUser.notifFriendRequests) }
@@ -718,6 +719,7 @@ fun NotificationSettingsScreen(
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Activity Notifications", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     SettingsToggleRow("Messages", "", messages) { messages = it }
+                    SettingsToggleRow("Group Messages", "", groupMessages) { groupMessages = it }
                     SettingsToggleRow("Likes", "", likes) { likes = it }
                     SettingsToggleRow("Comments", "", comments) { comments = it }
                     SettingsToggleRow("Follows", "", follows) { follows = it }
@@ -752,7 +754,7 @@ fun NotificationSettingsScreen(
                 onClick = {
                     onSaveNotificationSettings(
                         likes, comments, follows, messages, challenges, live,
-                        friendRequests, push, sound, vibration, email, followingPosts
+                        friendRequests, push, sound, vibration, email, followingPosts, groupMessages
                     )
                 }
             )
@@ -914,7 +916,7 @@ fun SecuritySettingsScreen(
                                 val barColor = when (newStrength.score) {
                                     0, 1 -> WeRose
                                     2 -> WeGold
-                                    3 -> WeBlue
+                                    3 -> WePurple
                                     else -> WeEmerald
                                 }
                                 Text("Strength: ${newStrength.label} • 8+ chars, 1 capital letter & 1 number", color = barColor)

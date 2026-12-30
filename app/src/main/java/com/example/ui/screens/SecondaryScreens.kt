@@ -619,7 +619,7 @@ fun LiveScreen(
                     ) {
                         Column {
                             Text("Host: ${activeRoom.hostName}", style = MaterialTheme.typography.titleMedium)
-                            Text("Topic: ${activeRoom.topic}", style = MaterialTheme.typography.labelSmall, color = WePurpleLight)
+                            Text("Topic: ${activeRoom.topic}", style = MaterialTheme.typography.labelSmall, color = WePurple)
                         }
                         if (activeRoom.hostId == currentUser.userId && activeRoom.status == "live") {
                             WeAppButton(
@@ -669,7 +669,7 @@ fun LiveScreen(
                         enabled = draft.isNotBlank(),
                         isLoading = MainViewModel.ACTION_SEND_LIVE in loadingActions
                     ) {
-                        Icon(Icons.Filled.Send, contentDescription = strings.send, tint = WePurpleLight)
+                        Icon(Icons.Filled.Send, contentDescription = strings.send, tint = WePurple)
                     }
                 }
             }
@@ -891,8 +891,8 @@ fun SubscriptionScreen(
                 val isActive = currentPlanCode.equals(plan.code, ignoreCase = true)
                 val accent = when (plan) {
                     SubscriptionPlan.VIP -> WeGold
-                    SubscriptionPlan.PRO -> WePurpleLight
-                    SubscriptionPlan.FREE -> WeBlueLight
+                    SubscriptionPlan.PRO -> WePurple
+                    SubscriptionPlan.FREE -> WePurple
                 }
                 val localPrice = GlobalFormatters.formatNgnInLocalCurrency(plan.priceNgn, userCountry)
                 Card(

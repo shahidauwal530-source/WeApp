@@ -654,3 +654,85 @@ test('blocking cleans up relationships and blocks reads, interactions, notificat
   assert.equal(socketSrc.includes("io.emit('user:presence'"), false);
   assert.equal(socketSrc.includes('emitPresenceToAllowedUsers'), true);
 });
+
+test('reel upload privacy, account-level privacyPosts override, new-counts, and stories privacy', async () => {
+  const env = createPrivacyTestEnv();
+  const { A, B, C, D } = await seedAccounts(env);
+
+  // 1) A sets privacyReels = 'Friends Only' and uploads a reel without explicit body.privacy
+  await env.models.User.updateOne({ userId: 'user_a' }, { $set: { privacyReels: 'Friends Only' } });
+  const aUpdated = (await env.models.User.findOne({ userId: 'user_a' }).lean());
+  env.broadcasts.length = 0;
+  env.directEmits.length = 0;
+
+  const reelRes = await env.routers.videosRouter.invoke('POST', '/', {
+    userId: 'user_a',
+    user: aUpdated,
+    body: { title: 'Friends only reel', caption: 'Private clip' }
+  });
+  assert.equal(reelRes.statusCode, 201);
+  assert.equal(reelRes.body.video.privacy, 'Friends Only');
+  assert.equal(env.broadcasts.length, 0, 'Friends Only reel must not broadcast globally');
+  const reelEmitIds = env.directEmits.flatMap((e) => e.ids);
+  assert.ok(reelEmitIds.includes('user_c'), 'Friend C should receive reel event');
+  assert.ok(!reelEmitIds.includes('user_b'), 'Stranger follower B must not receive reel event');
+
+  // 2) A creates a Public post, then later switches account-level privacyPosts to 'Friends Only'
+  const pubPost = await env.models.Post.create({
+    authorId: 'user_a',
+    content: 'Older public post',
+    privacy: 'Public',
+    postPrivacy: 'Public',
+    visibility: 'public'
+  });
+  await env.models.SavedPost.create({ userId: 'user_b', postId: String(pubPost._id) });
+  await env.models.User.updateOne(
+    { userId: 'user_a' },
+    { $set: { privacyPosts: 'Friends Only', privacy: { whoCanSeePosts: 'Friends Only', whoCanMessage: 'Everyone' } } }
+  );
+
+  // Stranger B blocked on profile, saved, like, comment, save, share
+  const bProfile = await env.routers.usersRouter.invoke('GET', '/:userId/profile', {
+    userId: 'user_b', user: B, params: { userId: 'user_a' }
+  });
+  const bSaved = await env.routers.feedRouter.invoke('GET', '/saved', { userId: 'user_b', user: B });
+  const bLike = await env.routers.feedRouter.invoke('POST', '/posts/:postId/like', {
+    userId: 'user_b', user: B, params: { postId: String(pubPost._id) }
+  });
+  const bComment = await env.routers.feedRouter.invoke('POST', '/posts/:postId/comments', {
+    userId: 'user_b', user: B, params: { postId: String(pubPost._id) }, body: { text: 'Nope' }
+  });
+  assert.equal(bProfile.body.posts.length, 0, 'Account privacyPosts must hide older public posts on profile');
+  assert.equal(bSaved.body.posts.length, 0, 'Account privacyPosts must hide older public posts in saved');
+  assert.equal(bLike.statusCode, 403, 'Account privacyPosts must block stranger like');
+  assert.equal(bComment.statusCode, 403, 'Account privacyPosts must block stranger comment');
+
+  // Friend C CAN still access profile, like
+  const cProfile = await env.routers.usersRouter.invoke('GET', '/:userId/profile', {
+    userId: 'user_c', user: C, params: { userId: 'user_a' }
+  });
+  const cLike = await env.routers.feedRouter.invoke('POST', '/posts/:postId/like', {
+    userId: 'user_c', user: C, params: { postId: String(pubPost._id) }
+  });
+  assert.equal(cProfile.body.posts.length, 1);
+  assert.equal(cLike.statusCode, 200);
+
+  // 3) new-counts respects account privacyPosts & privacyReels
+  const bCounts = await env.routers.feedRouter.invoke('GET', '/new-counts', { userId: 'user_b', user: B });
+  const cCounts = await env.routers.feedRouter.invoke('GET', '/new-counts', { userId: 'user_c', user: C });
+  const dCounts = await env.routers.feedRouter.invoke('GET', '/new-counts', { userId: 'user_d', user: D });
+  assert.equal(bCounts.body.newPosts, 0);
+  assert.equal(bCounts.body.newReels, 0);
+  assert.equal(dCounts.body.newPosts, 0);
+  assert.equal(dCounts.body.newReels, 0);
+  assert.equal(cCounts.body.newPosts, 1);
+  assert.equal(cCounts.body.newReels, 1);
+
+  // 4) Legacy /stories endpoint respects privacyStatus
+  await env.models.User.updateOne({ userId: 'user_a' }, { $set: { privacyStatus: 'Friends Only' } });
+  await env.models.Story.create({ authorId: 'user_a', caption: 'Friends story', visibility: 'public' });
+  const bStories = await env.routers.feedRouter.invoke('GET', '/stories', { userId: 'user_b', user: B });
+  const cStories = await env.routers.feedRouter.invoke('GET', '/stories', { userId: 'user_c', user: C });
+  assert.equal(bStories.body.stories.length, 0);
+  assert.equal(cStories.body.stories.length, 1);
+});

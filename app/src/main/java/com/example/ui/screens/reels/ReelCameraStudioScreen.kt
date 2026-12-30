@@ -63,8 +63,8 @@ import com.example.media.ReelFilter
 import com.example.media.ReelFilterOverlayCanvas
 import com.example.media.ReelMusicCatalog
 import com.example.media.ReelMusicTrack
-import com.example.ui.theme.WeCyan
 import com.example.ui.theme.WePurple
+import com.example.ui.theme.WePurpleLight
 import com.example.ui.theme.WeRose
 import kotlinx.coroutines.delay
 import java.io.File
@@ -264,7 +264,7 @@ fun ReelCameraStudioScreen(
                 Icon(
                     imageVector = Icons.Filled.Videocam,
                     contentDescription = null,
-                    tint = WeCyan,
+                    tint = WePurpleLight,
                     modifier = Modifier.size(64.dp)
                 )
                 Spacer(Modifier.height(16.dp))
@@ -474,7 +474,7 @@ fun ReelCameraStudioScreen(
                     Icon(
                         imageVector = Icons.Filled.MusicNote,
                         contentDescription = "Add Sound",
-                        tint = WeCyan,
+                        tint = WePurpleLight,
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
@@ -610,7 +610,7 @@ fun ReelCameraStudioScreen(
                         Surface(
                             color = if (active) WePurple else Color.Black.copy(alpha = 0.55f),
                             shape = RoundedCornerShape(999.dp),
-                            border = BorderStroke(1.dp, if (active) WeCyan else Color.White.copy(alpha = 0.25f)),
+                            border = BorderStroke(1.dp, if (active) WePurpleLight else Color.White.copy(alpha = 0.25f)),
                             modifier = Modifier
                                 .testTag("camera_filter_${filter.code}")
                                 .clickable { selectedFilter = filter }

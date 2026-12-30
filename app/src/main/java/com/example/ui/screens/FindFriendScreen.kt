@@ -39,6 +39,8 @@ import com.example.data.FriendSuggestionItem
 import com.example.ui.FindFriendTab
 import com.example.ui.FindFriendViewModel
 import com.example.ui.UiState
+import com.example.ui.components.UserAvatar
+import com.example.ui.components.UserName
 import com.example.ui.components.WeAppAvatar
 import com.example.ui.components.WeAppIconButton
 import com.example.ui.theme.*
@@ -46,6 +48,7 @@ import com.example.ui.theme.*
 @Composable
 fun FindFriendScreen(
     viewModel: FindFriendViewModel,
+    onOpenUserProfile: (String) -> Unit = {},
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -288,6 +291,7 @@ fun FindFriendScreen(
                                         isBusy = req.requestId in busyIds,
                                         confirmLabel = confirmLabel,
                                         deleteLabel = deleteLabel,
+                                        onOpenUserProfile = onOpenUserProfile,
                                         onConfirm = { viewModel.confirmRequest(req) },
                                         onDelete = { viewModel.deleteRequest(req) }
                                     )
@@ -340,6 +344,7 @@ fun FindFriendScreen(
                                         addFriendLabel = addFriendLabel,
                                         cancelRequestLabel = cancelRequestLabel,
                                         removeLabel = removeLabel,
+                                        onOpenUserProfile = onOpenUserProfile,
                                         onAddOrCancel = { viewModel.toggleAddFriend(suggestion) },
                                         onRemove = { viewModel.removeSuggestion(suggestion.userId) }
                                     )
@@ -442,6 +447,7 @@ private fun FriendRequestCard(
     isBusy: Boolean,
     confirmLabel: String,
     deleteLabel: String,
+    onOpenUserProfile: (String) -> Unit,
     onConfirm: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -452,20 +458,24 @@ private fun FriendRequestCard(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        WeAppAvatar(
+        UserAvatar(
+            userId = request.senderId,
             name = request.senderName,
             size = 60.dp,
-            photoUrl = request.senderPhotoUrl
+            photoUrl = request.senderPhotoUrl,
+            onOpenProfile = onOpenUserProfile
         )
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = request.senderName,
-                fontSize = 16.sp,
+            UserName(
+                userId = request.senderId,
+                name = request.senderName,
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
                 fontWeight = FontWeight.Bold,
                 color = WeFacebookTextPrimary,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                onOpenProfile = onOpenUserProfile
             )
             Spacer(Modifier.height(2.dp))
             Text(
@@ -541,6 +551,7 @@ private fun SuggestionCard(
     addFriendLabel: String,
     cancelRequestLabel: String,
     removeLabel: String,
+    onOpenUserProfile: (String) -> Unit,
     onAddOrCancel: () -> Unit,
     onRemove: () -> Unit
 ) {
@@ -551,20 +562,24 @@ private fun SuggestionCard(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        WeAppAvatar(
+        UserAvatar(
+            userId = suggestion.userId,
             name = suggestion.displayName,
             size = 60.dp,
-            photoUrl = suggestion.photoUrl
+            photoUrl = suggestion.photoUrl,
+            onOpenProfile = onOpenUserProfile
         )
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = suggestion.displayName,
-                fontSize = 16.sp,
+            UserName(
+                userId = suggestion.userId,
+                name = suggestion.displayName,
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
                 fontWeight = FontWeight.Bold,
                 color = WeFacebookTextPrimary,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                onOpenProfile = onOpenUserProfile
             )
             Spacer(Modifier.height(2.dp))
             val subtitle = buildString {
