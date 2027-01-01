@@ -279,7 +279,7 @@ interface WeAppApiService {
     suspend fun addVideoComment(
         @Path("videoId") videoId: String,
         @Body body: CreateCommentRequest
-    ): OkResponse
+    ): CommentResponse
 
     @POST("api/videos/{videoId}/share")
     suspend fun shareVideo(@Path("videoId") videoId: String): OkResponse

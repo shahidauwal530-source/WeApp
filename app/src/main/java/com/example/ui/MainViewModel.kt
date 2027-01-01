@@ -216,17 +216,17 @@ class MainViewModel(
 
     val postComments: StateFlow<List<Comment>> = _activeCommentPostId
         .flatMapLatest { postId ->
-            if (postId == null) flowOf(emptyList())
+            if (postId.isNullOrBlank()) flowOf(emptyList())
             else repository.observePostComments(postId).catch { emit(emptyList()) }
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(0L), emptyList())
 
     val videoComments: StateFlow<List<Comment>> = _activeCommentVideoId
         .flatMapLatest { videoId ->
-            if (videoId == null) flowOf(emptyList())
+            if (videoId.isNullOrBlank()) flowOf(emptyList())
             else repository.observeVideoComments(videoId).catch { emit(emptyList()) }
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(0L), emptyList())
 
     val activeChatMessages: StateFlow<List<ChatMessage>> = _activeChatId
         .flatMapLatest { chatId ->
@@ -313,11 +313,25 @@ class MainViewModel(
     }
 
     fun openPostComments(postId: String?) {
-        _activeCommentPostId.value = postId
+        if (postId.isNullOrBlank()) {
+            _activeCommentPostId.value = null
+            repository.clearActivePostComments()
+        } else {
+            _activeCommentVideoId.value = null
+            repository.clearActiveVideoComments()
+            _activeCommentPostId.value = postId
+        }
     }
 
     fun openVideoComments(videoId: String?) {
-        _activeCommentVideoId.value = videoId
+        if (videoId.isNullOrBlank()) {
+            _activeCommentVideoId.value = null
+            repository.clearActiveVideoComments()
+        } else {
+            _activeCommentPostId.value = null
+            repository.clearActivePostComments()
+            _activeCommentVideoId.value = videoId
+        }
     }
 
     fun openChat(chatId: String?) {

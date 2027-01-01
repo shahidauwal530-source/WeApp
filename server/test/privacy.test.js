@@ -382,6 +382,7 @@ function createPrivacyTestEnv() {
     const statusRouter = require(path.join(srcRoot, 'routes/status.js'));
     const commentsRouter = require(path.join(srcRoot, 'routes/comments.js'));
     const videosRouter = require(path.join(srcRoot, 'routes/videos.js'));
+    const reelsRouter = require(path.join(srcRoot, 'routes/reels.js'));
 
     return {
       store,
@@ -391,7 +392,7 @@ function createPrivacyTestEnv() {
       notifService,
       broadcasts,
       directEmits,
-      routers: { usersRouter, friendsRouter, chatsRouter, feedRouter, postsRouter, safetyRouter, statusRouter, commentsRouter, videosRouter }
+      routers: { usersRouter, friendsRouter, chatsRouter, feedRouter, postsRouter, safetyRouter, statusRouter, commentsRouter, videosRouter, reelsRouter }
     };
   } finally {
     Module._load = originalLoad;
@@ -736,3 +737,419 @@ test('reel upload privacy, account-level privacyPosts override, new-counts, and 
   assert.equal(bStories.body.stories.length, 0);
   assert.equal(cStories.body.stories.length, 1);
 });
+
+test('two-account reels feed, for-you feed, and reel comment like/react enforce privacy settings', async () => {
+  const env = createPrivacyTestEnv();
+  const { A, B, C, D } = await seedAccounts(env);
+
+  // Public reel visible to B (stranger), C (friend), D (FoF) in both / and /for-you
+  const pubReel = await env.models.VideoReel.create({
+    authorId: 'user_a',
+    title: 'Public reel',
+    privacy: 'Public',
+    visibility: 'public'
+  });
+  // Friends of Friends reel visible to C & D, hidden from B
+  const fofReel = await env.models.VideoReel.create({
+    authorId: 'user_a',
+    title: 'FoF reel',
+    privacy: 'Friends of Friends',
+    visibility: 'public'
+  });
+  // Friends Only reel visible only to C (and owner A)
+  const friendsReel = await env.models.VideoReel.create({
+    authorId: 'user_a',
+    title: 'Friends reel',
+    privacy: 'Friends Only',
+    visibility: 'public'
+  });
+
+  const bVideos = await env.routers.videosRouter.invoke('GET', '/', { userId: 'user_b', user: B });
+  const cVideos = await env.routers.videosRouter.invoke('GET', '/', { userId: 'user_c', user: C });
+  const dVideos = await env.routers.videosRouter.invoke('GET', '/', { userId: 'user_d', user: D });
+  assert.deepEqual(bVideos.body.videos.map((v) => v.id), [String(pubReel._id)]);
+  assert.equal(cVideos.body.videos.length, 3);
+  assert.equal(dVideos.body.videos.length, 2);
+  assert.ok(dVideos.body.videos.some((v) => v.id === String(fofReel._id)));
+  assert.ok(!dVideos.body.videos.some((v) => v.id === String(friendsReel._id)));
+
+  const bForYou = await env.routers.videosRouter.invoke('GET', '/for-you', { userId: 'user_b', user: B });
+  const cForYou = await env.routers.videosRouter.invoke('GET', '/for-you', { userId: 'user_c', user: C });
+  const dForYou = await env.routers.videosRouter.invoke('GET', '/for-you', { userId: 'user_d', user: D });
+  assert.deepEqual(bForYou.body.videos.map((v) => v.id), [String(pubReel._id)]);
+  assert.equal(cForYou.body.videos.length, 3);
+  assert.equal(dForYou.body.videos.length, 2);
+
+  // Comment on Friends Only reel: stranger B cannot like or react; friend C can
+  const reelComment = await env.models.Comment.create({
+    parentType: 'video',
+    parentId: String(friendsReel._id),
+    authorId: 'user_c',
+    text: 'Nice clip!'
+  });
+  const bLikeComment = await env.routers.feedRouter.invoke('POST', '/comments/:commentId/like', {
+    userId: 'user_b',
+    user: B,
+    params: { commentId: String(reelComment._id) }
+  });
+  const bReactComment = await env.routers.commentsRouter.invoke('POST', '/:id/react', {
+    userId: 'user_b',
+    user: B,
+    params: { id: String(reelComment._id) },
+    body: { emoji: '👍' }
+  });
+  const cLikeComment = await env.routers.feedRouter.invoke('POST', '/comments/:commentId/like', {
+    userId: 'user_c',
+    user: C,
+    params: { commentId: String(reelComment._id) }
+  });
+  const cReactComment = await env.routers.commentsRouter.invoke('POST', '/:id/react', {
+    userId: 'user_c',
+    user: C,
+    params: { id: String(reelComment._id) },
+    body: { emoji: '👍' }
+  });
+  assert.equal(bLikeComment.statusCode, 403);
+  assert.equal(bReactComment.statusCode, 403);
+  assert.equal(cLikeComment.statusCode, 200);
+  assert.equal(cReactComment.statusCode, 200);
+
+  // Account-level privacyReels = 'Friends' immediately hides even older Public reel from B and D
+  await env.models.User.updateOne({ userId: 'user_a' }, { $set: { privacyReels: 'Friends' } });
+  const bAfter = await env.routers.videosRouter.invoke('GET', '/', { userId: 'user_b', user: B });
+  const dAfter = await env.routers.videosRouter.invoke('GET', '/for-you', { userId: 'user_d', user: D });
+  const cAfter = await env.routers.videosRouter.invoke('GET', '/for-you', { userId: 'user_c', user: C });
+  const aAfter = await env.routers.videosRouter.invoke('GET', '/', { userId: 'user_a', user: A });
+  assert.equal(bAfter.body.videos.length, 0);
+  assert.equal(dAfter.body.videos.length, 0);
+  assert.equal(cAfter.body.videos.length, 3);
+  assert.equal(aAfter.body.videos.length, 3);
+});
+
+test('reporting private posts, reels, and comments is blocked for unauthorized viewers', async () => {
+  const env = createPrivacyTestEnv();
+  const { A, B, C } = await seedAccounts(env);
+
+  const privatePost = await env.models.Post.create({
+    authorId: 'user_a',
+    authorName: 'Alice',
+    content: 'Friends only post',
+    privacy: 'Friends Only',
+    postPrivacy: 'Friends Only',
+    visibility: 'public'
+  });
+  const privateReel = await env.models.VideoReel.create({
+    authorId: 'user_a',
+    authorName: 'Alice',
+    title: 'Friends only reel',
+    privacy: 'Friends Only',
+    visibility: 'public'
+  });
+  const privateComment = await env.models.Comment.create({
+    parentType: 'post',
+    parentId: String(privatePost._id),
+    authorId: 'user_c',
+    text: 'Friends comment'
+  });
+
+  // B (stranger) must receive 403 trying to report any of them
+  const bReportPost = await env.routers.postsRouter.invoke('POST', '/:id/report', {
+    userId: 'user_b',
+    user: B,
+    params: { id: String(privatePost._id) },
+    body: { reason: 'Spam' }
+  });
+  const bReportReel = await env.routers.reelsRouter.invoke('POST', '/:id/report', {
+    userId: 'user_b',
+    user: B,
+    params: { id: String(privateReel._id) },
+    body: { reason: 'Spam' }
+  });
+  const bReportComment = await env.routers.commentsRouter.invoke('POST', '/:id/report', {
+    userId: 'user_b',
+    user: B,
+    params: { id: String(privateComment._id) },
+    body: { reason: 'Harassment' }
+  });
+  assert.equal(bReportPost.statusCode, 403);
+  assert.equal(bReportReel.statusCode, 403);
+  assert.equal(bReportComment.statusCode, 403);
+
+  // C (friend) CAN report the post and reel they can view
+  const cReportPost = await env.routers.postsRouter.invoke('POST', '/:id/report', {
+    userId: 'user_c',
+    user: C,
+    params: { id: String(privatePost._id) },
+    body: { reason: 'Spam' }
+  });
+  const cReportReel = await env.routers.reelsRouter.invoke('POST', '/:id/report', {
+    userId: 'user_c',
+    user: C,
+    params: { id: String(privateReel._id) },
+    body: { reason: 'Spam' }
+  });
+  assert.equal(cReportPost.statusCode, 201);
+  assert.equal(cReportReel.statusCode, 201);
+});
+
+test('separate likes and comments per post and reel (3 posts + 2 reels isolation)', async () => {
+  const env = createPrivacyTestEnv();
+  const { A, B } = await seedAccounts(env);
+
+  const p1 = (await env.routers.feedRouter.invoke('POST', '/posts', {
+    userId: 'user_a', user: A, body: { content: 'Post 1', privacy: 'Public' }
+  })).body.post;
+  const p2 = (await env.routers.feedRouter.invoke('POST', '/posts', {
+    userId: 'user_a', user: A, body: { content: 'Post 2', privacy: 'Public' }
+  })).body.post;
+  const p3 = (await env.routers.feedRouter.invoke('POST', '/posts', {
+    userId: 'user_a', user: A, body: { content: 'Post 3', privacy: 'Public' }
+  })).body.post;
+
+  const r1 = (await env.routers.videosRouter.invoke('POST', '/', {
+    userId: 'user_a', user: A, body: { title: 'Reel 1', caption: 'Reel 1', privacy: 'Public' }
+  })).body.video;
+  const r2 = (await env.routers.videosRouter.invoke('POST', '/', {
+    userId: 'user_a', user: A, body: { title: 'Reel 2', caption: 'Reel 2', privacy: 'Public' }
+  })).body.video;
+
+  // Like only post 2 and reel 1
+  const likeP2 = await env.routers.feedRouter.invoke('POST', '/posts/:postId/like', {
+    userId: 'user_b', user: B, params: { postId: p2.id }
+  });
+  const likeR1 = await env.routers.videosRouter.invoke('POST', '/:videoId/like', {
+    userId: 'user_b', user: B, params: { videoId: r1.id }
+  });
+  assert.equal(likeP2.statusCode, 200);
+  assert.equal(likeR1.statusCode, 200);
+
+  // Comment "A" post 1, "B" post 3, "C" reel 2
+  const cA = await env.routers.feedRouter.invoke('POST', '/posts/:postId/comments', {
+    userId: 'user_b', user: B, params: { postId: p1.id }, body: { text: 'A' }
+  });
+  const cB = await env.routers.feedRouter.invoke('POST', '/posts/:postId/comments', {
+    userId: 'user_b', user: B, params: { postId: p3.id }, body: { text: 'B' }
+  });
+  const cC = await env.routers.videosRouter.invoke('POST', '/:videoId/comments', {
+    userId: 'user_b', user: B, params: { videoId: r2.id }, body: { text: 'C' }
+  });
+  assert.equal(cA.statusCode, 201);
+  assert.equal(cB.statusCode, 201);
+  assert.equal(cC.statusCode, 201);
+  assert.equal(cC.body.comment.text, 'C');
+  assert.equal(cC.body.comment.parentType, 'video');
+  assert.equal(cC.body.comment.parentId, r2.id);
+
+  // Verify liked IDs do not leak across posts or reels
+  const prefs = (await env.routers.feedRouter.invoke('GET', '/me/preferences', {
+    userId: 'user_b', user: B
+  })).body;
+  assert.deepEqual(prefs.likedPostIds, [p2.id]);
+  assert.deepEqual(prefs.likedVideoIds, [r1.id]);
+
+  // Verify post counts
+  const posts = (await env.routers.feedRouter.invoke('GET', '/posts', {
+    userId: 'user_b', user: B
+  })).body.posts;
+  const postById = new Map(posts.map((p) => [p.id, p]));
+  assert.equal(Number(postById.get(p1.id).likesCount || 0), 0);
+  assert.equal(Number(postById.get(p1.id).commentsCount || 0), 1);
+  assert.equal(Number(postById.get(p2.id).likesCount || 0), 1);
+  assert.equal(Number(postById.get(p2.id).commentsCount || 0), 0);
+  assert.equal(Number(postById.get(p3.id).likesCount || 0), 0);
+  assert.equal(Number(postById.get(p3.id).commentsCount || 0), 1);
+
+  // Verify reel counts
+  const reels = (await env.routers.videosRouter.invoke('GET', '/', {
+    userId: 'user_b', user: B
+  })).body.videos;
+  const reelById = new Map(reels.map((r) => [r.id, r]));
+  assert.equal(Number(reelById.get(r1.id).likesCount || 0), 1);
+  assert.equal(Number(reelById.get(r1.id).commentsCount || 0), 0);
+  assert.equal(Number(reelById.get(r2.id).likesCount || 0), 0);
+  assert.equal(Number(reelById.get(r2.id).commentsCount || 0), 1);
+
+  // Verify each item's comments list contains only its own comment(s)
+  const p1Comments = (await env.routers.feedRouter.invoke('GET', '/posts/:postId/comments', {
+    userId: 'user_b', user: B, params: { postId: p1.id }
+  })).body.comments;
+  const p2Comments = (await env.routers.feedRouter.invoke('GET', '/posts/:postId/comments', {
+    userId: 'user_b', user: B, params: { postId: p2.id }
+  })).body.comments;
+  const p3Comments = (await env.routers.feedRouter.invoke('GET', '/posts/:postId/comments', {
+    userId: 'user_b', user: B, params: { postId: p3.id }
+  })).body.comments;
+  const r1Comments = (await env.routers.videosRouter.invoke('GET', '/:videoId/comments', {
+    userId: 'user_b', user: B, params: { videoId: r1.id }
+  })).body.comments;
+  const r2Comments = (await env.routers.videosRouter.invoke('GET', '/:videoId/comments', {
+    userId: 'user_b', user: B, params: { videoId: r2.id }
+  })).body.comments;
+
+  assert.deepEqual(p1Comments.map((c) => c.text), ['A']);
+  assert.deepEqual(p2Comments.map((c) => c.text), []);
+  assert.deepEqual(p3Comments.map((c) => c.text), ['B']);
+  assert.deepEqual(r1Comments.map((c) => c.text), []);
+  assert.deepEqual(r2Comments.map((c) => c.text), ['C']);
+});
+
+test('social visibility matrix: people see Public/FoF/Friends/Only Me posts & reels, own reel in for-you, firebaseUid authors, and effective broadcast privacy', async () => {
+  const env = createPrivacyTestEnv();
+  const { A, B, C, D } = await seedAccounts(env);
+
+  // Give A a firebaseUid and test author lookup by firebaseUid as well
+  await env.models.User.updateOne({ userId: 'user_a' }, { $set: { firebaseUid: 'fb_alice_uid' } });
+
+  // A creates 4 posts (Public, FoF, Friends Only, Only Me) and 4 reels (Public, FoF, Friends Only, Only Me)
+  const postPublic = (await env.routers.feedRouter.invoke('POST', '/posts', {
+    userId: 'user_a', user: A, body: { content: 'Pub post', privacy: 'Public' }
+  })).body.post;
+  const postFof = (await env.routers.feedRouter.invoke('POST', '/posts', {
+    userId: 'user_a', user: A, body: { content: 'FoF post', privacy: 'Friends of Friends' }
+  })).body.post;
+  const postFriends = (await env.routers.feedRouter.invoke('POST', '/posts', {
+    userId: 'user_a', user: A, body: { content: 'Friends post', privacy: 'Friends Only' }
+  })).body.post;
+  const postOnlyMe = (await env.routers.feedRouter.invoke('POST', '/posts', {
+    userId: 'user_a', user: A, body: { content: 'Only me post', privacy: 'Only Me' }
+  })).body.post;
+
+  const reelPublic = (await env.routers.videosRouter.invoke('POST', '/', {
+    userId: 'user_a', user: A, body: { title: 'Pub reel', privacy: 'Public' }
+  })).body.video;
+  const reelFof = (await env.routers.videosRouter.invoke('POST', '/', {
+    userId: 'user_a', user: A, body: { title: 'FoF reel', privacy: 'Friends of Friends' }
+  })).body.video;
+  const reelFriends = (await env.routers.videosRouter.invoke('POST', '/', {
+    userId: 'user_a', user: A, body: { title: 'Friends reel', privacy: 'Friends Only' }
+  })).body.video;
+  const reelOnlyMe = (await env.routers.videosRouter.invoke('POST', '/', {
+    userId: 'user_a', user: A, body: { title: 'Only me reel', privacy: 'Only Me' }
+  })).body.video;
+
+  // Legacy reel authored by firebaseUid (must still appear for B when Public, and respect privacy!)
+  const fbUidReel = await env.models.VideoReel.create({
+    authorId: 'fb_alice_uid',
+    title: 'Firebase UID public reel',
+    privacy: 'Public',
+    visibility: 'public'
+  });
+
+  const idsOf = (arr) => new Set(arr.map((x) => x.id));
+
+  // Posts feed visibility for A (owner), C (friend), D (FoF), B (stranger)
+  const aPosts = idsOf((await env.routers.feedRouter.invoke('GET', '/posts', { userId: 'user_a', user: A })).body.posts);
+  const cPosts = idsOf((await env.routers.feedRouter.invoke('GET', '/posts', { userId: 'user_c', user: C })).body.posts);
+  const dPosts = idsOf((await env.routers.feedRouter.invoke('GET', '/posts', { userId: 'user_d', user: D })).body.posts);
+  const bPosts = idsOf((await env.routers.feedRouter.invoke('GET', '/posts', { userId: 'user_b', user: B })).body.posts);
+
+  assert.deepEqual(aPosts, new Set([postPublic.id, postFof.id, postFriends.id, postOnlyMe.id]));
+  assert.deepEqual(cPosts, new Set([postPublic.id, postFof.id, postFriends.id]));
+  assert.deepEqual(dPosts, new Set([postPublic.id, postFof.id]));
+  assert.deepEqual(bPosts, new Set([postPublic.id]));
+
+  // Reels For You visibility (including own reels for A AND firebaseUid public reel for B!)
+  const aForYou = idsOf((await env.routers.videosRouter.invoke('GET', '/for-you', { userId: 'user_a', user: A })).body.videos);
+  const cForYou = idsOf((await env.routers.videosRouter.invoke('GET', '/for-you', { userId: 'user_c', user: C })).body.videos);
+  const dForYou = idsOf((await env.routers.videosRouter.invoke('GET', '/for-you', { userId: 'user_d', user: D })).body.videos);
+  const bForYou = idsOf((await env.routers.videosRouter.invoke('GET', '/for-you', { userId: 'user_b', user: B })).body.videos);
+
+  assert.ok(aForYou.has(reelPublic.id) && aForYou.has(reelOnlyMe.id), 'Owner A must still see own reels in For You');
+  assert.deepEqual(cForYou, new Set([reelPublic.id, reelFof.id, reelFriends.id, String(fbUidReel._id)]));
+  assert.deepEqual(dForYou, new Set([reelPublic.id, reelFof.id, String(fbUidReel._id)]));
+  assert.deepEqual(bForYou, new Set([reelPublic.id, String(fbUidReel._id)]));
+
+  // Account-level privacyReels = 'Friends' blocks even the firebaseUid public reel from stranger B
+  await env.models.User.updateOne({ userId: 'user_a' }, { $set: { privacyReels: 'Friends' } });
+  const bAfterFb = idsOf((await env.routers.videosRouter.invoke('GET', '/for-you', { userId: 'user_b', user: B })).body.videos);
+  assert.equal(bAfterFb.size, 0, 'firebaseUid reel must honor owner account privacyReels');
+
+  // Effective broadcast privacy: when account privacyPosts='Friends', creating a 'Public' post must NOT emit global broadcast
+  env.broadcasts.length = 0;
+  env.directEmits.length = 0;
+  const aRestricted = { ...A, privacyPosts: 'Friends', privacy: { whoCanSeePosts: 'Friends', whoCanMessage: 'Everyone' } };
+  await env.routers.feedRouter.invoke('POST', '/posts', {
+    userId: 'user_a', user: aRestricted, body: { content: 'Looks public but account is Friends', privacy: 'Public' }
+  });
+  assert.equal(env.broadcasts.length, 0, 'Account-level Friends privacy must prevent global post broadcast');
+  const directPostIds = env.directEmits.flatMap((e) => e.ids);
+  assert.ok(directPostIds.includes('user_c'));
+  assert.ok(!directPostIds.includes('user_b'));
+
+  // Effective broadcast privacy for reels
+  env.broadcasts.length = 0;
+  env.directEmits.length = 0;
+  const aRestrictedReels = { ...A, privacyReels: 'Friends' };
+  await env.routers.videosRouter.invoke('POST', '/', {
+    userId: 'user_a', user: aRestrictedReels, body: { title: 'Looks public reel', privacy: 'Public' }
+  });
+  assert.equal(env.broadcasts.length, 0, 'Account-level Friends privacy must prevent global reel broadcast');
+  const directReelIds = env.directEmits.flatMap((e) => e.ids);
+  assert.ok(directReelIds.includes('user_c'));
+  assert.ok(!directReelIds.includes('user_b'));
+});
+
+test('two-account real-time post, 24h status, and reel flow: Account B receives events and sees all three immediately without refresh', async () => {
+  const env = createPrivacyTestEnv();
+  const { A, B, C } = await seedAccounts(env);
+
+  env.broadcasts.length = 0;
+  env.directEmits.length = 0;
+
+  // Account A posts, adds a public status, and uploads a public reel
+  const createdPost = (await env.routers.feedRouter.invoke('POST', '/posts', {
+    userId: 'user_a', user: A, body: { content: 'Live post from Alice', privacy: 'Public' }
+  })).body.post;
+  const createdStatus = (await env.routers.statusRouter.invoke('POST', '/', {
+    userId: 'user_a', user: A, body: { mediaType: 'text', text: 'Live 24h status!', privacy: 'Public' }
+  })).body.status;
+  const createdReel = (await env.routers.videosRouter.invoke('POST', '/', {
+    userId: 'user_a', user: A, body: { title: 'Live reel from Alice', privacy: 'Public' }
+  })).body.video;
+
+  // All three public real-time events must broadcast so Account B updates immediately without manual refresh
+  const eventNames = new Set(env.broadcasts.map((e) => e.event));
+  assert.ok(eventNames.has('feed:new_post'), 'Missing feed:new_post live broadcast');
+  assert.ok(eventNames.has('status:new'), 'Missing status:new live broadcast');
+  assert.ok(eventNames.has('feed:new_reel'), 'Missing feed:new_reel live broadcast');
+
+  // Account B reads Home feed, Status feed, and Reels (For You + Video tab)
+  const bPosts = (await env.routers.feedRouter.invoke('GET', '/posts', { userId: 'user_b', user: B })).body.posts;
+  const bStatuses = (await env.routers.statusRouter.invoke('GET', '/feed', { userId: 'user_b', user: B })).body.statuses;
+  const bReelsForYou = (await env.routers.videosRouter.invoke('GET', '/for-you', { userId: 'user_b', user: B })).body.videos;
+  const bReelsAll = (await env.routers.videosRouter.invoke('GET', '/', { userId: 'user_b', user: B })).body.videos;
+
+  assert.ok(bPosts.some((p) => p.id === createdPost.id));
+  assert.ok(bStatuses.some((s) => s.id === createdStatus.id && s.viewedByMe === false));
+  assert.ok(bReelsForYou.some((r) => r.id === createdReel.id));
+  assert.ok(bReelsAll.some((r) => r.id === createdReel.id));
+
+  // Account B opens Account A's status -> marks as viewed -> ring becomes viewed (viewedByMe === true)
+  const viewRes = await env.routers.statusRouter.invoke('POST', '/:id/view', {
+    userId: 'user_b', user: B, params: { id: createdStatus.id }
+  });
+  assert.equal(viewRes.statusCode, 200);
+  assert.equal(viewRes.body.viewsCount, 1);
+  assert.equal(viewRes.body.status.viewedByMe, true);
+
+  // Friends-only status must NOT broadcast globally; emits only to mutual friend C (not stranger B)
+  env.broadcasts.length = 0;
+  env.directEmits.length = 0;
+  const friendsStatus = (await env.routers.statusRouter.invoke('POST', '/', {
+    userId: 'user_a', user: A, body: { mediaType: 'text', text: 'Friends status', privacy: 'Friends Only' }
+  })).body.status;
+  assert.equal(env.broadcasts.length, 0);
+  const directStatusIds = env.directEmits.filter((e) => e.event === 'status:new').flatMap((e) => e.ids);
+  assert.ok(directStatusIds.includes('user_c'));
+  assert.ok(!directStatusIds.includes('user_b'));
+
+  const bStatusesAfter = (await env.routers.statusRouter.invoke('GET', '/feed', { userId: 'user_b', user: B })).body.statuses;
+  const cStatusesAfter = (await env.routers.statusRouter.invoke('GET', '/feed', { userId: 'user_c', user: C })).body.statuses;
+  assert.ok(!bStatusesAfter.some((s) => s.id === friendsStatus.id));
+  assert.ok(cStatusesAfter.some((s) => s.id === friendsStatus.id));
+});
+
+
+
+
+

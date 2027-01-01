@@ -633,7 +633,8 @@ object WeAppSocketManager {
             "messages:read",
             "user:presence",
             "feed:new_post",
-            "feed:new_reel" -> {
+            "feed:new_reel",
+            "status:new" -> {
                 _actionEvents.tryEmit(SocketActionEvent(eventName, payload.orEmpty()))
             }
             "message:edited",
@@ -642,6 +643,7 @@ object WeAppSocketManager {
             "message:pinned",
             "post:deleted",
             "reel:deleted",
+            "status:deleted",
             "comment:deleted" -> {
                 _actionEvents.tryEmit(SocketActionEvent(eventName, payload.orEmpty()))
                 PushSyncBus.emitPushEvent(eventName)

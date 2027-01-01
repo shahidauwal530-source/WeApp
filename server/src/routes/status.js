@@ -5,11 +5,16 @@ const { cleanString, sanitizeHttpsMediaUrl, rejectSuspiciousPayload } = require(
 const { getBlockedAndMutedUserIdsFor } = require('../utils/blocks');
 const {
   canView,
+  canViewPostByPrivacy,
   normalizePostPrivacy,
+  resolveUserPrivacyStatus,
+  stricterPrivacy,
+  loadAuthorMap,
   getFriendIdsFor,
   getFriendsOfFriendsIdsFor
 } = require('../utils/privacy');
 const { destroyCloudinaryMedia } = require('../config/cloudinary');
+const { emitBroadcast, emitToUser } = require('../realtime/socketServer');
 const { buildThumbnailUrl } = require('../utils/mediaUrls');
 
 const router = express.Router();
@@ -65,10 +70,7 @@ router.get('/feed', requireAuth, async (req, res, next) => {
 
     const candidateDocs = docs.filter((s) => !blockedOrMuted.has(s.authorId));
     const authorIds = Array.from(new Set(candidateDocs.map((s) => s.authorId).filter(Boolean)));
-    const authorDocs = authorIds.length > 0
-      ? await User.find({ userId: { $in: authorIds } }).select('userId privacyStatus').lean()
-      : [];
-    const authorMap = new Map(authorDocs.map((u) => [u.userId, u]));
+    const authorMap = await loadAuthorMap(authorIds, 'userId firebaseUid privacyStatus');
 
     const visibleDocs = [];
     for (const s of candidateDocs) {
@@ -77,7 +79,10 @@ router.get('/feed', requireAuth, async (req, res, next) => {
         continue;
       }
       const owner = authorMap.get(s.authorId);
-      if (!owner) continue;
+      if (!owner) {
+        if (canViewPostByPrivacy(s, req.userId, friendIds, fofIds)) visibleDocs.push(s);
+        continue;
+      }
       const allowed = await canView(req.userId, s.authorId, 'status', {
         owner,
         friendIds,
@@ -156,6 +161,25 @@ router.post('/', requireAuth, async (req, res, next) => {
       throw dupErr;
     }
 
+    const effectiveBroadcastPrivacy = stricterPrivacy(privacy, resolveUserPrivacyStatus(req.user));
+    const statusPayload = {
+      statusId: String(created._id),
+      authorId: req.userId,
+      createdAt: Date.now()
+    };
+    if (effectiveBroadcastPrivacy === 'Public') {
+      emitBroadcast('status:new', statusPayload);
+    } else if (effectiveBroadcastPrivacy === 'Friends Only' || effectiveBroadcastPrivacy === 'Friends of Friends') {
+      const friendIds = await getFriendIdsFor(req.userId);
+      const audienceIds = effectiveBroadcastPrivacy === 'Friends of Friends'
+        ? new Set([...friendIds, ...(await getFriendsOfFriendsIdsFor(req.userId, friendIds))])
+        : friendIds;
+      const audienceList = Array.from(audienceIds);
+      if (audienceList.length > 0) {
+        emitToUser(audienceList, 'status:new', statusPayload);
+      }
+    }
+
     return res.status(201).json({ status: serializeStatus(created.toObject(), req.userId) });
   } catch (err) {
     return next(err);
@@ -216,6 +240,7 @@ router.delete('/:id', requireAuth, async (req, res, next) => {
       destroyCloudinaryMedia(doc.thumbnailUrl, 'image').catch(() => {});
     }
     await Status.deleteOne({ _id: doc._id });
+    emitBroadcast('status:deleted', { statusId: String(doc._id), authorId: doc.authorId });
     return res.json({ ok: true });
   } catch (err) {
     return next(err);

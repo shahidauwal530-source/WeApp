@@ -1619,6 +1619,7 @@ private fun MainWeAppScaffold(
                             currentUser = profile,
                             statusesState = statusesState,
                             postsState = postsState,
+                            videosState = videosState,
                             feedFilter = feedFilter,
                             likedPostIds = likedPostIds,
                             savedPostIds = savedPostIds,
@@ -1705,7 +1706,8 @@ private fun MainWeAppScaffold(
                             onOpenMarketplace = { secondaryRoute = SecondaryRoute.MARKETPLACE },
                             onOpenWallet = { secondaryRoute = SecondaryRoute.WALLET },
                             onOpenSubscription = { secondaryRoute = SecondaryRoute.SUBSCRIPTION },
-                            onOpenSettings = { secondaryRoute = SecondaryRoute.SETTINGS }
+                            onOpenSettings = { secondaryRoute = SecondaryRoute.SETTINGS },
+                            onOpenReels = { currentTab = MainTab.VIDEO }
                         )
                         MainTab.VIDEO -> VideoFeedScreen(
                             currentUser = profile,

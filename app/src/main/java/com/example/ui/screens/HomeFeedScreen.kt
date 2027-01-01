@@ -19,6 +19,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -45,7 +47,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -55,6 +60,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -82,6 +88,7 @@ fun HomeFeedScreen(
     currentUser: PrivateUser,
     statusesState: UiState<List<StatusItem>>,
     postsState: UiState<List<Post>>,
+    videosState: UiState<List<VideoReel>> = UiState.Success(emptyList()),
     feedFilter: GlobalFeedFilter,
     likedPostIds: Set<String>,
     savedPostIds: Set<String> = emptySet(),
@@ -142,7 +149,8 @@ fun HomeFeedScreen(
     onOpenMarketplace: () -> Unit,
     onOpenWallet: () -> Unit,
     onOpenSubscription: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenReels: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -444,13 +452,13 @@ fun HomeFeedScreen(
                             )
                         },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = WeEmerald,
+                            selectedContainerColor = WePurple,
                             selectedLabelColor = Color.White
                         ),
                         border = FilterChipDefaults.filterChipBorder(
                             enabled = true,
                             selected = isSelected,
-                            selectedBorderColor = WeEmerald
+                            selectedBorderColor = WePurple
                         ),
                         modifier = Modifier.testTag("feed_filter_${filter.name.lowercase()}")
                     )
@@ -464,79 +472,189 @@ fun HomeFeedScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
         ) {
             LazyColumn(
                 state = feedListState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                contentPadding = PaddingValues(top = 6.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-            // WhatsApp-style Status Row (My Status + Friends, 24h expiry) + More menu for moved features
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            // Facebook-style Full-Bleed Composer Card (Create Post + Photo / Video / Status shortcuts)
+            item(key = "facebook_composer_card") {
+                val hasDraft = postText.isNotBlank() || selectedMediaUrl.isNotBlank()
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("slim_composer_row")
                 ) {
-                    Text(
-                        text = "Status",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Box {
-                        WeAppTextButton(
-                            onClick = { showHomeMoreMenu = true },
-                            modifier = Modifier.testTag("home_more_menu_button")
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.GridView,
-                                contentDescription = "More features",
-                                modifier = Modifier.size(16.dp),
-                                tint = WeEmerald
+                            UserAvatar(
+                                userId = currentUser.userId,
+                                name = currentUser.displayName.ifBlank { currentUser.username },
+                                size = 40.dp,
+                                photoUrl = currentUser.photoUrl,
+                                onOpenProfile = onOpenUserProfile
                             )
-                            Spacer(Modifier.width(4.dp))
-                            Text("More", color = WeEmerald, maxLines = 1, softWrap = false)
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 42.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (hasDraft) WePurple.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                                        shape = RoundedCornerShape(999.dp)
+                                    )
+                                    .clickable { showCreatePostScreen = true }
+                                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                                    .testTag("open_create_post_field"),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                Text(
+                                    text = when {
+                                        postText.isNotBlank() -> postText.trim()
+                                        selectedMediaUrl.isNotBlank() -> "Draft: ${if (selectedMediaType == "video") "Video" else "Photo"} ready"
+                                        else -> strings.whatsOnYourMind
+                                    },
+                                    color = if (hasDraft) {
+                                        MaterialTheme.colorScheme.onSurface
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    showCreatePostScreen = true
+                                    photoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("slim_composer_photo_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.PhotoLibrary,
+                                    contentDescription = "Add Photo",
+                                    tint = WeEmerald,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
                         }
-                        DropdownMenu(
-                            expanded = showHomeMoreMenu,
-                            onDismissRequest = { showHomeMoreMenu = false }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            DropdownMenuItem(
-                                text = { Text("Friends") },
-                                leadingIcon = {
-                                    Icon(Icons.Filled.People, contentDescription = null, tint = WePurple)
-                                },
+                            TextButton(
                                 onClick = {
-                                    showHomeMoreMenu = false
-                                    onOpenFriends()
+                                    showCreatePostScreen = true
+                                    showVideoPickerSheet = true
                                 },
-                                modifier = Modifier.testTag("home_friends_button")
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("slim_composer_video_button")
+                            ) {
+                                Icon(Icons.Filled.Videocam, contentDescription = null, tint = WePink, modifier = Modifier.size(19.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Video", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .height(22.dp)
+                                    .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
                             )
-                            DropdownMenuItem(
-                                text = { Text(strings.liveTitle) },
-                                leadingIcon = {
-                                    Icon(Icons.Filled.LiveTv, contentDescription = null, tint = WeRose)
-                                },
-                                onClick = {
-                                    showHomeMoreMenu = false
-                                    onOpenLive()
-                                },
-                                modifier = Modifier.testTag("home_live_button")
+                            TextButton(
+                                onClick = { showStatusComposer = true },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                            ) {
+                                Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = WePurple, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Status", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .height(22.dp)
+                                    .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
                             )
-                            DropdownMenuItem(
-                                text = { Text(strings.marketplaceTitle) },
-                                leadingIcon = {
-                                    Icon(Icons.Filled.Storefront, contentDescription = null, tint = WePurple)
-                                },
-                                onClick = {
-                                    showHomeMoreMenu = false
-                                    onOpenMarketplace()
+                            Box(modifier = Modifier.weight(1f)) {
+                                TextButton(
+                                    onClick = { showHomeMoreMenu = true },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("home_more_menu_button")
+                                ) {
+                                    Icon(Icons.Filled.GridView, contentDescription = "More features", tint = WePurpleLight, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("More", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                                 }
-                            )
+                                DropdownMenu(
+                                    expanded = showHomeMoreMenu,
+                                    onDismissRequest = { showHomeMoreMenu = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Friends") },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.People, contentDescription = null, tint = WePurple)
+                                        },
+                                        onClick = {
+                                            showHomeMoreMenu = false
+                                            onOpenFriends()
+                                        },
+                                        modifier = Modifier.testTag("home_friends_button")
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(strings.liveTitle) },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.LiveTv, contentDescription = null, tint = WeRose)
+                                        },
+                                        onClick = {
+                                            showHomeMoreMenu = false
+                                            onOpenLive()
+                                        },
+                                        modifier = Modifier.testTag("home_live_button")
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(strings.marketplaceTitle) },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.Storefront, contentDescription = null, tint = WePurple)
+                                        },
+                                        onClick = {
+                                            showHomeMoreMenu = false
+                                            onOpenMarketplace()
+                                        }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
+            }
+
+            // WhatsApp-style Circular Status Strip (My Status + Friends, segmented 24h rings)
+            item(key = "whatsapp_status_strip") {
                 val nowMs = System.currentTimeMillis()
                 val activeStatuses = ((statusesState as? UiState.Success)?.data ?: emptyList())
                     .filter { st ->
@@ -551,210 +669,207 @@ fun HomeFeedScreen(
                     .toList()
                 val orderedStatuses = myStatuses + friendGroups.flatten()
 
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    item(key = "my_status_circle") {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .testTag("add_status_button")
-                                .width(72.dp)
-                                .clickable {
-                                    if (myStatuses.isNotEmpty()) {
-                                        viewerStatuses = orderedStatuses
-                                        viewerInitialIndex = 0
-                                    } else {
-                                        showStatusComposer = true
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        item(key = "my_status_circle") {
+                            val myPreview = myStatuses.firstOrNull()
+                            val myThumb = myPreview?.thumbnailUrl?.ifBlank { myPreview.mediaUrl }.orEmpty()
+                            val hasMyStatus = myStatuses.isNotEmpty()
+                            val viewedRingColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.width(74.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier.size(72.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(66.dp)
+                                            .clip(CircleShape)
+                                            .testTag("add_status_button")
+                                            .clickable {
+                                                if (hasMyStatus) {
+                                                    viewerStatuses = orderedStatuses
+                                                    viewerInitialIndex = 0
+                                                } else {
+                                                    showStatusComposer = true
+                                                }
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Canvas(modifier = Modifier.fillMaxSize()) {
+                                            val strokePx = 2.8.dp.toPx()
+                                            val inset = strokePx / 2f
+                                            if (hasMyStatus) {
+                                                val count = myStatuses.size.coerceAtMost(8)
+                                                val gapDeg = if (count > 1) 8f else 0f
+                                                val sweep = (360f - gapDeg * count) / count
+                                                for (i in 0 until count) {
+                                                    val start = -90f + i * (sweep + gapDeg)
+                                                    drawArc(
+                                                        brush = WeBrandGradient,
+                                                        startAngle = start,
+                                                        sweepAngle = sweep,
+                                                        useCenter = false,
+                                                        topLeft = androidx.compose.ui.geometry.Offset(inset, inset),
+                                                        size = androidx.compose.ui.geometry.Size(size.width - strokePx, size.height - strokePx),
+                                                        style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                                                    )
+                                                }
+                                            } else {
+                                                drawArc(
+                                                    color = viewedRingColor,
+                                                    startAngle = 0f,
+                                                    sweepAngle = 360f,
+                                                    useCenter = false,
+                                                    topLeft = androidx.compose.ui.geometry.Offset(inset, inset),
+                                                    size = androidx.compose.ui.geometry.Size(size.width - strokePx, size.height - strokePx),
+                                                    style = Stroke(width = 1.6.dp.toPx())
+                                                )
+                                            }
+                                        }
+                                        WeAppAvatar(
+                                            name = currentUser.displayName.ifBlank { currentUser.username },
+                                            size = 56.dp,
+                                            photoUrl = myThumb.ifBlank { currentUser.photoUrl }
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .offset(x = 6.dp, y = 6.dp)
+                                            .size(48.dp)
+                                            .clip(CircleShape)
+                                            .clickable { showStatusComposer = true }
+                                            .testTag("my_status_plus_badge"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(24.dp)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.surface)
+                                                .padding(2.dp)
+                                                .clip(CircleShape)
+                                                .background(WeBrandGradient),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Add,
+                                                contentDescription = "Add Status",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
                                     }
                                 }
-                        ) {
-                            Box(modifier = Modifier.size(64.dp)) {
-                                Box(
+                                Text(
+                                    text = "My Status",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center,
                                     modifier = Modifier
-                                        .size(62.dp)
-                                        .clip(CircleShape)
-                                        .border(
-                                            width = 2.5.dp,
-                                            color = if (myStatuses.isNotEmpty()) WePink else MaterialTheme.colorScheme.outline,
-                                            shape = CircleShape
-                                        )
-                                        .padding(3.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    WeAppAvatar(
-                                        name = currentUser.displayName.ifBlank { currentUser.username },
-                                        size = 54.dp,
-                                        photoUrl = currentUser.photoUrl
-                                    )
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .size(22.dp)
-                                        .clip(CircleShape)
-                                        .background(WePink)
-                                        .border(2.dp, MaterialTheme.colorScheme.background, CircleShape)
-                                        .clickable { showStatusComposer = true }
-                                        .testTag("my_status_plus_badge"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Add,
-                                        contentDescription = "Add Status",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = "My Status",
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable { onOpenUserProfile(currentUser.userId) }
-                                    .padding(horizontal = 4.dp, vertical = 2.dp)
-                                    .testTag("my_status_profile_label")
-                            )
-                        }
-                    }
-                    items(friendGroups, key = { it.first().authorId }) { group ->
-                        val firstStatus = group.first()
-                        val hasUnviewed = group.any { !it.viewedByMe }
-                        val targetIndex = orderedStatuses.indexOfFirst {
-                            it.id == (group.firstOrNull { st -> !st.viewedByMe } ?: firstStatus).id
-                        }.coerceAtLeast(0)
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .width(72.dp)
-                                .testTag("friend_status_${firstStatus.authorId}")
-                                .clickable {
-                                    viewerStatuses = orderedStatuses
-                                    viewerInitialIndex = targetIndex
-                                }
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(62.dp)
-                                    .clip(CircleShape)
-                                    .border(
-                                        width = 2.5.dp,
-                                        color = if (hasUnviewed) WePink else MaterialTheme.colorScheme.outlineVariant,
-                                        shape = CircleShape
-                                    )
-                                    .padding(3.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                WeAppAvatar(
-                                    name = firstStatus.authorName,
-                                    size = 54.dp,
-                                    photoUrl = firstStatus.authorPhotoUrl.ifBlank { userPhotoById[firstStatus.authorId].orEmpty() }
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { onOpenUserProfile(currentUser.userId) }
+                                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                                        .testTag("my_status_profile_label")
                                 )
                             }
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = firstStatus.authorName,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = if (hasUnviewed) FontWeight.SemiBold else FontWeight.Normal,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
                         }
-                    }
-                }
-            }
 
-            // Slim 1-line Composer Row (~56dp high) — taps open full Create Post screen & preserve draft
-            item {
-                val hasDraft = postText.isNotBlank() || selectedMediaUrl.isNotBlank()
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(
-                        1.dp,
-                        if (hasDraft) WeEmerald.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outline
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 56.dp)
-                        .testTag("slim_composer_row")
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        UserAvatar(
-                            userId = currentUser.userId,
-                            name = currentUser.displayName.ifBlank { currentUser.username },
-                            size = 38.dp,
-                            photoUrl = currentUser.photoUrl,
-                            onOpenProfile = onOpenUserProfile
-                        )
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                                .clickable { showCreatePostScreen = true }
-                                .padding(horizontal = 14.dp, vertical = 10.dp)
-                                .testTag("open_create_post_field"),
-                            contentAlignment = Alignment.CenterStart
-                        ) {
-                            Text(
-                                text = when {
-                                    postText.isNotBlank() -> postText.trim()
-                                    selectedMediaUrl.isNotBlank() -> "Draft: ${if (selectedMediaType == "video") "Video" else "Photo"} ready"
-                                    else -> "Me kake tunani?"
-                                },
-                                color = if (hasDraft) {
-                                    MaterialTheme.colorScheme.onSurface
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                showCreatePostScreen = true
-                                photoPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        items(friendGroups, key = { it.first().authorId }) { group ->
+                            val firstStatus = group.first()
+                            val hasUnviewed = group.any { !it.viewedByMe }
+                            val targetIndex = orderedStatuses.indexOfFirst {
+                                it.id == (group.firstOrNull { st -> !st.viewedByMe } ?: firstStatus).id
+                            }.coerceAtLeast(0)
+                            val previewUrl = firstStatus.thumbnailUrl.ifBlank { firstStatus.mediaUrl }
+                            val avatarUrl = firstStatus.authorPhotoUrl
+                                .ifBlank { userPhotoById[firstStatus.authorId].orEmpty() }
+                                .ifBlank { previewUrl }
+                            val viewedRingColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier
+                                    .width(74.dp)
+                                    .testTag("friend_status_${firstStatus.authorId}")
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        viewerStatuses = orderedStatuses
+                                        viewerInitialIndex = targetIndex
+                                    }
+                                    .padding(vertical = 2.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier.size(66.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Canvas(modifier = Modifier.fillMaxSize()) {
+                                        val strokePx = 2.8.dp.toPx()
+                                        val inset = strokePx / 2f
+                                        val segments = group.take(10)
+                                        val count = segments.size.coerceAtLeast(1)
+                                        val gapDeg = if (count > 1) 8f else 0f
+                                        val sweep = (360f - gapDeg * count) / count
+                                        segments.forEachIndexed { i, st ->
+                                            val start = -90f + i * (sweep + gapDeg)
+                                            if (!st.viewedByMe) {
+                                                drawArc(
+                                                    brush = WeBrandGradient,
+                                                    startAngle = start,
+                                                    sweepAngle = sweep,
+                                                    useCenter = false,
+                                                    topLeft = androidx.compose.ui.geometry.Offset(inset, inset),
+                                                    size = androidx.compose.ui.geometry.Size(size.width - strokePx, size.height - strokePx),
+                                                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                                                )
+                                            } else {
+                                                drawArc(
+                                                    color = viewedRingColor,
+                                                    startAngle = start,
+                                                    sweepAngle = sweep,
+                                                    useCenter = false,
+                                                    topLeft = androidx.compose.ui.geometry.Offset(inset, inset),
+                                                    size = androidx.compose.ui.geometry.Size(size.width - strokePx, size.height - strokePx),
+                                                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    WeAppAvatar(
+                                        name = firstStatus.authorName,
+                                        size = 56.dp,
+                                        photoUrl = avatarUrl
+                                    )
+                                }
+                                Text(
+                                    text = firstStatus.authorName,
+                                    color = if (hasUnviewed) {
+                                        MaterialTheme.colorScheme.onSurface
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (hasUnviewed) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center
                                 )
-                            },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("slim_composer_photo_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.PhotoLibrary,
-                                contentDescription = "Add Photo",
-                                tint = WeEmerald,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                showCreatePostScreen = true
-                                showVideoPickerSheet = true
-                            },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("slim_composer_video_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Videocam,
-                                contentDescription = "Add Video",
-                                tint = WePurple,
-                                modifier = Modifier.size(22.dp)
-                            )
+                            }
                         }
                     }
                 }
@@ -764,10 +879,12 @@ fun HomeFeedScreen(
             if (currentUser.plan == "FREE" && !showFewerAds) {
                 item {
                     Card(
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = WePurple.copy(alpha = 0.10f)),
                         border = BorderStroke(1.dp, WePurple.copy(alpha = 0.35f)),
-                        modifier = Modifier.clickable(onClick = onOpenSubscription)
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp)
+                            .clickable(onClick = onOpenSubscription)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -820,9 +937,19 @@ fun HomeFeedScreen(
                             post.authorId !in blockedOrMutedIds &&
                             allowedByPrivacy
                     }
+                    val homeReels = ((videosState as? UiState.Success)?.data ?: emptyList())
+                        .filter { reel ->
+                            val isSelf = reel.authorId == currentUser.userId
+                            val allowedByPrivacy = when (reel.privacy) {
+                                "Only Me" -> isSelf
+                                else -> true
+                            }
+                            reel.authorId !in blockedOrMutedIds && allowedByPrivacy
+                        }
+                        .take(8)
                     val posts = when (feedFilter) {
                         GlobalFeedFilter.FOR_YOU -> basePosts
-                        GlobalFeedFilter.FOLLOWING -> basePosts.filter { it.authorId in followingIds || it.authorId == currentUser.userId }
+                        GlobalFeedFilter.FOLLOWING -> basePosts.filter { it.authorId in followingIds }
                         GlobalFeedFilter.NEAR_ME -> basePosts.filter {
                             it.authorCountryCode.equals(currentUser.countryCode, ignoreCase = true) ||
                                 it.authorCity.equals(currentUser.city, ignoreCase = true)
@@ -832,15 +959,42 @@ fun HomeFeedScreen(
                         }
                     }
                     if (posts.isEmpty()) {
-                        item {
-                            WeAppEmptyState(
-                                icon = Icons.Outlined.DynamicFeed,
-                                title = strings.noPostsYet,
-                                subtitle = strings.whatsOnYourMind
-                            )
+                        item(key = "feed_empty_state") {
+                            when {
+                                basePosts.isEmpty() -> WeAppEmptyState(
+                                    icon = Icons.Outlined.DynamicFeed,
+                                    title = strings.noPostsYet,
+                                    subtitle = strings.whatsOnYourMind
+                                )
+                                feedFilter == GlobalFeedFilter.FOLLOWING -> WeAppEmptyState(
+                                    icon = Icons.Outlined.PeopleOutline,
+                                    title = "No posts from people you follow",
+                                    subtitle = "Follow creators in For You to see their posts here.",
+                                    actionLabel = "Switch to For You",
+                                    onAction = { onSelectFeedFilter(GlobalFeedFilter.FOR_YOU) }
+                                )
+                                else -> WeAppEmptyState(
+                                    icon = Icons.Outlined.LocationOn,
+                                    title = "No posts in this filter yet",
+                                    subtitle = "Check For You to see all latest public posts.",
+                                    actionLabel = "Switch to For You",
+                                    onAction = { onSelectFeedFilter(GlobalFeedFilter.FOR_YOU) }
+                                )
+                            }
+                        }
+                        if (homeReels.isNotEmpty() && feedFilter == GlobalFeedFilter.FOR_YOU) {
+                            item(key = "home_inline_reels_shelf") {
+                                HomeReelsShelf(
+                                    reels = homeReels,
+                                    userPhotoById = userPhotoById,
+                                    onOpenReels = onOpenReels,
+                                    onOpenAuthorProfile = onOpenUserProfile
+                                )
+                            }
                         }
                     } else {
-                        items(posts, key = { it.id }) { post ->
+                        val reelInsertIndex = if (posts.size >= 2) 1 else 0
+                        itemsIndexed(posts, key = { _, post -> post.id }) { index, post ->
                             PostCard(
                                 post = post,
                                 authorPhotoUrl = userPhotoById[post.authorId].orEmpty(),
@@ -889,6 +1043,15 @@ fun HomeFeedScreen(
                                 onRetryUpload = { onRetryOutboxItem(post.clientPostId.ifBlank { post.id }) },
                                 onDeleteFailedUpload = { onDeleteOutboxItem(post.clientPostId.ifBlank { post.id }) }
                             )
+                            if (index == reelInsertIndex && homeReels.isNotEmpty() && feedFilter == GlobalFeedFilter.FOR_YOU) {
+                                Spacer(Modifier.height(8.dp))
+                                HomeReelsShelf(
+                                    reels = homeReels,
+                                    userPhotoById = userPhotoById,
+                                    onOpenReels = onOpenReels,
+                                    onOpenAuthorProfile = onOpenUserProfile
+                                )
+                            }
                         }
                         item(key = "feed_pagination_footer") {
                             when {
@@ -1571,33 +1734,38 @@ fun HomeFeedScreen(
     }
 
     if (activeCommentPostId != null) {
-        val targetPost = ((postsState as? UiState.Success)?.data ?: emptyList())
-            .firstOrNull { it.id == activeCommentPostId }
-        CommentsBottomSheet(
-            title = strings.commentsTitle,
-            comments = postComments,
-            placeholder = strings.writeComment,
-            sendLabel = strings.send,
-            currentUserId = currentUser.userId,
-            parentAuthorId = targetPost?.authorId.orEmpty(),
-            likedCommentIds = likedCommentIds,
-            strings = strings,
-            loadingActions = loadingActions,
-            onDismiss = { onOpenComments(null) },
-            onSend = { text, replyToId, replyToAuthor ->
-                onAddComment(activeCommentPostId, text, replyToId, replyToAuthor)
-            },
-            onToggleLikeComment = onToggleLikeComment,
-            onEditComment = onEditComment,
-            onReactComment = onReactComment,
-            onDeleteComment = onDeleteComment,
-            onReportComment = onReportComment,
-            onBlockUser = onBlockUser,
-            onShowMessage = onShowMessage,
-            publicUsers = (publicUsersState as? UiState.Success)?.data ?: emptyList(),
-            currentUsername = currentUser.username,
-            onOpenUserProfile = onOpenUserProfile
-        )
+        key(activeCommentPostId) {
+            val targetPost = ((postsState as? UiState.Success)?.data ?: emptyList())
+                .firstOrNull { it.id == activeCommentPostId }
+            val scopedComments = remember(postComments, activeCommentPostId) {
+                postComments.filter { it.parentType == "post" && it.parentId == activeCommentPostId }
+            }
+            CommentsBottomSheet(
+                title = strings.commentsTitle,
+                comments = scopedComments,
+                placeholder = strings.writeComment,
+                sendLabel = strings.send,
+                currentUserId = currentUser.userId,
+                parentAuthorId = targetPost?.authorId.orEmpty(),
+                likedCommentIds = likedCommentIds,
+                strings = strings,
+                loadingActions = loadingActions,
+                onDismiss = { onOpenComments(null) },
+                onSend = { text, replyToId, replyToAuthor ->
+                    onAddComment(activeCommentPostId, text, replyToId, replyToAuthor)
+                },
+                onToggleLikeComment = onToggleLikeComment,
+                onEditComment = onEditComment,
+                onReactComment = onReactComment,
+                onDeleteComment = onDeleteComment,
+                onReportComment = onReportComment,
+                onBlockUser = onBlockUser,
+                onShowMessage = onShowMessage,
+                publicUsers = (publicUsersState as? UiState.Success)?.data ?: emptyList(),
+                currentUsername = currentUser.username,
+                onOpenUserProfile = onOpenUserProfile
+            )
+        }
     }
 }
 
@@ -1670,34 +1838,37 @@ fun PostCard(
         )
     }
 
-    Card(
+    var captionExpanded by remember(post.id) { mutableStateOf(false) }
+
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
             .combinedClickable(
                 onClick = {},
                 onLongClick = { showOptionsSheet = true }
             )
             .testTag("post_card_${post.id}"),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+        color = MaterialTheme.colorScheme.surface
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 12.dp, bottom = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.Top
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .clickable(onClick = onAuthorClick)
                         .padding(vertical = 2.dp)
                 ) {
@@ -1708,64 +1879,92 @@ fun PostCard(
                         photoUrl = authorPhotoUrl,
                         onOpenProfile = { onAuthorClick() }
                     )
-                    Column {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             UserName(
                                 userId = post.authorId,
                                 name = post.authorName,
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 onOpenProfile = { onAuthorClick() }
                             )
                             PlanBadge(post.authorPlan)
+                            if (!isSelf && !isFollowing) {
+                                Text(
+                                    text = "•",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                                Text(
+                                    text = if (isFollowLoading) "..." else strings.follow,
+                                    color = WePurple,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .minimumInteractiveComponentSize()
+                                        .clickable(enabled = !isFollowLoading, onClick = onFollow)
+                                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                                        .testTag("follow_button_${post.authorId}")
+                                )
+                            }
                         }
-                        Text(
-                            text = buildString {
-                                append("${post.authorCountryFlag} ${post.authorCity} • $timeLabel")
-                                if (post.isEdited) append(" • ${strings.edited}")
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (!isSelf) {
-                        WeAppOutlinedButton(
-                            onClick = onFollow,
-                            isLoading = isFollowLoading,
-                            spinnerColor = if (isFollowing) WeEmerald else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.testTag("follow_button_${post.authorId}"),
-                            shape = RoundedCornerShape(999.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                            border = BorderStroke(1.dp, if (isFollowing) WeEmerald else WePurple)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
-                                text = if (isFollowing) strings.following else strings.follow,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (isFollowing) WeEmerald else MaterialTheme.colorScheme.primary
+                                text = buildString {
+                                    append(timeLabel)
+                                    if (post.authorCity.isNotBlank()) append(" • ${post.authorCity}")
+                                    if (post.category.isNotBlank() && post.category != "Social") append(" • ${post.category}")
+                                    if (post.isEdited) append(" • ${strings.edited}")
+                                    append(" •")
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Icon(
+                                imageVector = when (post.postPrivacy) {
+                                    "Only Me" -> Icons.Outlined.Lock
+                                    "Friends Only", "Friends", "Friends of Friends" -> Icons.Outlined.Group
+                                    else -> Icons.Outlined.Public
+                                },
+                                contentDescription = post.postPrivacy,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(13.dp)
                             )
                         }
                     }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     if (isSaved) {
                         Icon(
                             imageVector = Icons.Filled.Bookmark,
                             contentDescription = "Saved post",
                             tint = WePurple,
-                            modifier = Modifier
-                                .padding(start = 6.dp)
-                                .size(18.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                     WeAppIconButton(
                         onClick = { showOptionsSheet = true },
                         modifier = Modifier.testTag("post_more_button_${post.id}")
                     ) {
-                        Icon(Icons.Filled.MoreVert, contentDescription = "Post options", tint = WePurple)
+                        Icon(Icons.Filled.MoreHoriz, contentDescription = "Post options", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (!isSelf) {
+                        WeAppIconButton(
+                            onClick = onHide,
+                            modifier = Modifier.testTag("hide_post_${post.id}")
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = "Hide post", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                        }
                     }
                 }
             }
@@ -1818,57 +2017,45 @@ fun PostCard(
                 )
             }
 
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                AssistChip(
-                    onClick = {},
-                    label = { Text(post.category, style = MaterialTheme.typography.labelSmall) }
-                )
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+            if (post.content.isNotBlank()) {
+                val isLongPost = post.content.length > 180 || post.content.count { it == '\n' } >= 4
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = when (post.postPrivacy) {
-                                "Only Me" -> Icons.Outlined.Lock
-                                "Friends Only", "Friends" -> Icons.Outlined.Group
-                                else -> Icons.Outlined.Public
-                            },
-                            contentDescription = post.postPrivacy,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(12.dp)
-                        )
+                    MentionableText(
+                        text = post.content,
+                        publicUsers = publicUsers,
+                        currentUserId = currentUserId,
+                        currentUsername = currentUsername,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = if (captionExpanded || !isLongPost) Int.MAX_VALUE else 4,
+                        overflow = TextOverflow.Ellipsis,
+                        onOpenProfile = onOpenUserProfile
+                    )
+                    if (isLongPost) {
                         Text(
-                            text = post.postPrivacy,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = if (captionExpanded) "See less" else "See more",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { captionExpanded = !captionExpanded }
+                                .padding(vertical = 2.dp)
                         )
                     }
                 }
             }
 
-            if (post.content.isNotBlank()) {
-                MentionableText(
-                    text = post.content,
-                    publicUsers = publicUsers,
-                    currentUserId = currentUserId,
-                    currentUsername = currentUsername,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    onOpenProfile = onOpenUserProfile
-                )
-            }
-
             if (post.localSyncState == "posting" || post.localSyncState == "sending") {
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Row(
@@ -1878,13 +2065,13 @@ fun PostCard(
                         Icon(
                             imageVector = Icons.Filled.Schedule,
                             contentDescription = "Posting",
-                            tint = WeEmerald,
+                            tint = WePurple,
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
                             text = "Posting...",
                             style = MaterialTheme.typography.labelSmall,
-                            color = WeEmerald,
+                            color = WePurple,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
@@ -1895,7 +2082,7 @@ fun PostCard(
                                 .fillMaxWidth()
                                 .height(4.dp)
                                 .clip(RoundedCornerShape(999.dp)),
-                            color = WeEmerald,
+                            color = WePurple,
                             trackColor = MaterialTheme.colorScheme.surfaceVariant
                         )
                     }
@@ -2011,7 +2198,6 @@ fun PostCard(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
                             .pointerInput(post.id, isLiked) {
                                 detectTapGestures(
                                     onDoubleTap = {
@@ -2034,8 +2220,7 @@ fun PostCard(
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 180.dp, max = 320.dp)
-                                .clip(RoundedCornerShape(14.dp)),
+                                .heightIn(min = 200.dp, max = 420.dp),
                             contentScale = ContentScale.Crop
                         )
                         androidx.compose.animation.AnimatedVisibility(
@@ -2047,7 +2232,7 @@ fun PostCard(
                             Icon(
                                 imageVector = Icons.Filled.Favorite,
                                 contentDescription = null,
-                                tint = WeRose.copy(alpha = 0.96f),
+                                tint = WePink.copy(alpha = 0.96f),
                                 modifier = Modifier.size(92.dp)
                             )
                         }
@@ -2059,8 +2244,7 @@ fun PostCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(240.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .height(300.dp)
                         .background(Color.Black)
                         .pointerInput(post.id, isLiked) {
                             detectTapGestures(
@@ -2144,11 +2328,81 @@ fun PostCard(
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+            // Facebook-style Engagement Summary Row (above thin divider)
+            if (post.likesCount > 0L || post.commentsCount > 0L || post.sharesCount > 0L) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (post.likesCount > 0L) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(WeBrandGradient),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Favorite,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                            }
+                            Text(
+                                text = formatCompactCoins(post.likesCount),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        Spacer(Modifier.width(1.dp))
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (post.commentsCount > 0L) {
+                            Text(
+                                text = "${formatCompactCoins(post.commentsCount)} ${if (post.commentsCount == 1L) "comment" else "comments"}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable(onClick = onComment)
+                                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                            )
+                        }
+                        if (post.sharesCount > 0L) {
+                            Text(
+                                text = "${formatCompactCoins(post.sharesCount)} ${if (post.sharesCount == 1L) "share" else "shares"}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
 
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 14.dp),
+                thickness = 0.75.dp,
+                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+            )
+
+            // Facebook-style Equal-Width 3-Action Bar
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 WeAppTextButton(
                     onClick = {
@@ -2157,27 +2411,36 @@ fun PostCard(
                         onLike()
                     },
                     isLoading = isLikeLoading,
-                    spinnerColor = if (isLiked) WeRose else MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.testTag("like_post_${post.id}")
+                    spinnerColor = if (isLiked) WePink else WePurple,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("like_post_${post.id}")
                 ) {
                     Icon(
                         imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
                         contentDescription = strings.like,
-                        tint = if (isLiked) WeRose else MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = if (isLiked) WePink else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier
                             .size(20.dp)
                             .scale(likeIconScale)
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "${post.likesCount}",
-                        color = if (isLiked) WeRose else MaterialTheme.colorScheme.onSurfaceVariant
+                        text = strings.like,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (isLiked) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isLiked) WePink else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
                     )
                 }
 
                 WeAppTextButton(
                     onClick = onComment,
-                    modifier = Modifier.testTag("comment_post_${post.id}")
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("comment_post_${post.id}")
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.ChatBubbleOutline,
@@ -2187,15 +2450,21 @@ fun PostCard(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "${post.commentsCount}",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = strings.comment,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
                     )
                 }
 
                 WeAppTextButton(
                     onClick = onShare,
                     isLoading = isShareLoading,
-                    modifier = Modifier.testTag("share_post_${post.id}")
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("share_post_${post.id}")
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Share,
@@ -2205,8 +2474,11 @@ fun PostCard(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "${post.sharesCount}",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = strings.share,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
                     )
                 }
             }
@@ -2825,4 +3097,180 @@ private fun formatCompactCoins(coins: Long): String {
         else -> coins.toString()
     }
 }
+
+@Composable
+private fun HomeReelsShelf(
+    reels: List<VideoReel>,
+    userPhotoById: Map<String, String>,
+    onOpenReels: () -> Unit,
+    onOpenAuthorProfile: (String) -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("home_reels_shelf")
+    ) {
+        Column(modifier = Modifier.padding(vertical = 12.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(WeBrandGradient),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.VideoLibrary,
+                            contentDescription = "Reels",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Text(
+                        text = "Reels",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                TextButton(
+                    onClick = onOpenReels,
+                    modifier = Modifier.testTag("home_reels_see_all")
+                ) {
+                    Text(
+                        text = "See all",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(reels, key = { it.id }) { reel ->
+                    val thumb = reel.thumbnailUrl.ifBlank { reel.videoUrl.orEmpty() }
+                    val avatarUrl = reel.authorPhotoUrl.ifBlank { userPhotoById[reel.authorId].orEmpty() }
+                    Box(
+                        modifier = Modifier
+                            .width(128.dp)
+                            .height(206.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(WeBrandGradient)
+                            .testTag("home_reel_card_${reel.id}")
+                            .clickable(onClick = onOpenReels)
+                    ) {
+                        if (thumb.isNotBlank()) {
+                            AsyncImage(
+                                model = thumb,
+                                contentDescription = reel.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color.Black.copy(alpha = 0.2f),
+                                            Color.Transparent,
+                                            Color.Black.copy(alpha = 0.78f)
+                                        )
+                                    )
+                                )
+                        )
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PlayArrow,
+                                contentDescription = "Reel views",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = formatCompactCoins(reel.views),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        if (reel.privacy != "Public") {
+                            Icon(
+                                imageVector = when (reel.privacy) {
+                                    "Only Me" -> Icons.Filled.Lock
+                                    else -> Icons.Filled.Group
+                                },
+                                contentDescription = reel.privacy,
+                                tint = Color.White.copy(alpha = 0.9f),
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(8.dp)
+                                    .size(15.dp)
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .fillMaxWidth()
+                                .padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (reel.title.isNotBlank()) {
+                                Text(
+                                    text = reel.title,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onOpenAuthorProfile(reel.authorId) }
+                            ) {
+                                WeAppAvatar(
+                                    name = reel.authorName,
+                                    size = 20.dp,
+                                    photoUrl = avatarUrl
+                                )
+                                Text(
+                                    text = reel.authorName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 

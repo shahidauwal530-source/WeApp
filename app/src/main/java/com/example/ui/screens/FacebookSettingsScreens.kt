@@ -347,21 +347,21 @@ fun PrivacySettingsScreen(
 ) {
     BackHandler(onBack = onBack)
 
-    var pPosts by remember(currentUser.userId) { mutableStateOf(currentUser.privacyPosts) }
-    var pReels by remember(currentUser.userId) { mutableStateOf(currentUser.privacyReels) }
-    var pStatus by remember(currentUser.userId) { mutableStateOf(currentUser.privacyStatus) }
-    var pFollow by remember(currentUser.userId) { mutableStateOf(currentUser.privacyFollow) }
-    var pMessage by remember(currentUser.userId) { mutableStateOf(currentUser.privacyMessage) }
-    var pFriends by remember(currentUser.userId) { mutableStateOf(currentUser.privacyFriends) }
-    var pLastSeen by remember(currentUser.userId) { mutableStateOf(currentUser.privacyLastSeen) }
-    var pLeaderboard by remember(currentUser.userId) { mutableStateOf(currentUser.privacyLeaderboard) }
-    var pProfileInfo by remember(currentUser.userId) { mutableStateOf(currentUser.privacyProfileInfo) }
-    var pTag by remember(currentUser.userId) { mutableStateOf(currentUser.privacyTag) }
-    var pContact by remember(currentUser.userId) { mutableStateOf(currentUser.privacyContact) }
-    var pBirthday by remember(currentUser.userId) { mutableStateOf(currentUser.privacyBirthday) }
-    var sEmail by remember(currentUser.userId) { mutableStateOf(currentUser.searchableByEmail) }
-    var sPhone by remember(currentUser.userId) { mutableStateOf(currentUser.searchableByPhone) }
-    var sUsername by remember(currentUser.userId) { mutableStateOf(currentUser.searchableByUsername) }
+    var pPosts by remember(currentUser.userId, currentUser.privacyPosts) { mutableStateOf(currentUser.privacyPosts) }
+    var pReels by remember(currentUser.userId, currentUser.privacyReels) { mutableStateOf(currentUser.privacyReels) }
+    var pStatus by remember(currentUser.userId, currentUser.privacyStatus) { mutableStateOf(currentUser.privacyStatus) }
+    var pFollow by remember(currentUser.userId, currentUser.privacyFollow) { mutableStateOf(currentUser.privacyFollow) }
+    var pMessage by remember(currentUser.userId, currentUser.privacyMessage) { mutableStateOf(currentUser.privacyMessage) }
+    var pFriends by remember(currentUser.userId, currentUser.privacyFriends) { mutableStateOf(currentUser.privacyFriends) }
+    var pLastSeen by remember(currentUser.userId, currentUser.privacyLastSeen) { mutableStateOf(currentUser.privacyLastSeen) }
+    var pLeaderboard by remember(currentUser.userId, currentUser.privacyLeaderboard) { mutableStateOf(currentUser.privacyLeaderboard) }
+    var pProfileInfo by remember(currentUser.userId, currentUser.privacyProfileInfo) { mutableStateOf(currentUser.privacyProfileInfo) }
+    var pTag by remember(currentUser.userId, currentUser.privacyTag) { mutableStateOf(currentUser.privacyTag) }
+    var pContact by remember(currentUser.userId, currentUser.privacyContact) { mutableStateOf(currentUser.privacyContact) }
+    var pBirthday by remember(currentUser.userId, currentUser.privacyBirthday) { mutableStateOf(currentUser.privacyBirthday) }
+    var sEmail by remember(currentUser.userId, currentUser.searchableByEmail) { mutableStateOf(currentUser.searchableByEmail) }
+    var sPhone by remember(currentUser.userId, currentUser.searchableByPhone) { mutableStateOf(currentUser.searchableByPhone) }
+    var sUsername by remember(currentUser.userId, currentUser.searchableByUsername) { mutableStateOf(currentUser.searchableByUsername) }
 
     Column(
         modifier = Modifier
@@ -379,8 +379,8 @@ fun PrivacySettingsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             PrivacyChoiceCard("Who can see my posts?", listOf("Everyone", "Friends", "Friends of Friends", "Only Me"), pPosts) { pPosts = it }
-            PrivacyChoiceCard("Who can see my reels?", listOf("Everyone", "Friends", "Friends of Friends"), pReels) { pReels = it }
-            PrivacyChoiceCard("Who can see my status?", listOf("Everyone", "Friends", "Friends of Friends"), pStatus) { pStatus = it }
+            PrivacyChoiceCard("Who can see my reels?", listOf("Everyone", "Friends", "Friends of Friends", "Only Me"), pReels) { pReels = it }
+            PrivacyChoiceCard("Who can see my status?", listOf("Everyone", "Friends", "Friends of Friends", "Only Me"), pStatus) { pStatus = it }
             PrivacyChoiceCard("Who can send friend request / follow me?", listOf("Everyone", "Friends of Friends"), pFollow) { pFollow = it }
             PrivacyChoiceCard("Who can message me?", listOf("Everyone", "Friends", "No One"), pMessage) { pMessage = it }
             PrivacyChoiceCard("Who can see my friends list?", listOf("Everyone", "Friends", "Only Me"), pFriends) { pFriends = it }

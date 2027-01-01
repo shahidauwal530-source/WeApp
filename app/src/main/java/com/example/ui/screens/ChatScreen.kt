@@ -1149,12 +1149,24 @@ private fun ChatDetailView(
     fun uploadChatMedia(uri: Uri, isVideo: Boolean) {
         val r = replyingToMessage
         val label = if (isVideo) "🎥 Video" else "📷 Photo"
+        val resolvedMime = context.contentResolver.getType(uri)?.trim().orEmpty().ifBlank {
+            if (isVideo) "video/mp4" else "image/jpeg"
+        }
+        var resolvedName = ""
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) resolvedName = c.getString(idx).orEmpty()
+                }
+            }
+        }
         onSend(
             label,
             if (isVideo) "video" else "image",
             uri.toString(),
-            "",
-            if (isVideo) "video/mp4" else "image/jpeg",
+            resolvedName,
+            resolvedMime,
             0,
             emptyList(),
             r?.id.orEmpty(),

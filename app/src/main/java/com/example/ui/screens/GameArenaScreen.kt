@@ -646,8 +646,30 @@ fun GameArenaScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        AssistChip(onClick = {}, label = { Text(ch.mode) })
-                                        AssistChip(onClick = {}, label = { Text("${ch.stakeCoins} Coins") })
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant,
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                                        ) {
+                                            Text(
+                                                text = ch.mode,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                            )
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = WeGold.copy(alpha = 0.14f),
+                                            border = BorderStroke(1.dp, WeGold.copy(alpha = 0.35f))
+                                        ) {
+                                            Text(
+                                                text = "${ch.stakeCoins} Coins",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = WeGold,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                            )
+                                        }
                                     }
                                     Text(
                                         text = ch.status.uppercase(),

@@ -415,6 +415,23 @@ async function cleanupRelationshipsOnBlock(blockerId, targetUserId) {
   await Promise.all(userUpdates);
 }
 
+async function loadAuthorMap(authorIds, selectFields = 'userId firebaseUid privacy privacyPosts privacyReels privacyStatus') {
+  const uniqueIds = Array.from(new Set((authorIds || []).filter(Boolean).map(String)));
+  const authorMap = new Map();
+  if (uniqueIds.length === 0) return authorMap;
+  const fields = selectFields.includes('firebaseUid') ? selectFields : `${selectFields} firebaseUid`;
+  const docs = await User.find({
+    $or: [{ userId: { $in: uniqueIds } }, { firebaseUid: { $in: uniqueIds } }]
+  })
+    .select(fields)
+    .lean();
+  for (const u of docs || []) {
+    if (u.userId) authorMap.set(u.userId, u);
+    if (u.firebaseUid) authorMap.set(u.firebaseUid, u);
+  }
+  return authorMap;
+}
+
 module.exports = {
   buildPairKey,
   normalizePostPrivacy,
@@ -428,6 +445,7 @@ module.exports = {
   resolveUserPrivacyLeaderboard,
   resolveUserPrivacyProfileInfo,
   stricterPrivacy,
+  loadAuthorMap,
   canView,
   getFriendIdsFor,
   areUsersFriends,

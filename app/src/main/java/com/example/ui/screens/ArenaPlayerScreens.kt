@@ -650,15 +650,20 @@ private fun ChallengeVsConfirmationScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(20.dp)
                     ) {
-                        AssistChip(
-                            onClick = {},
-                            leadingIcon = {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = WePurple.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, WePurple.copy(alpha = 0.30f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 Icon(Icons.Filled.SportsEsports, contentDescription = null, tint = WePurple, modifier = Modifier.size(18.dp))
-                            },
-                            label = {
-                                Text(gameDisplayName, fontWeight = FontWeight.Bold, color = WePurple)
+                                Text(gameDisplayName, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = WePurple)
                             }
-                        )
+                        }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),

@@ -554,30 +554,35 @@ fun SavedPostsScreen(
     }
 
     if (activeCommentPostId != null) {
-        val targetPost = ((savedPostsState as? UiState.Success)?.data ?: emptyList())
-            .firstOrNull { it.id == activeCommentPostId }
-        CommentsBottomSheet(
-            title = strings.commentsTitle,
-            comments = postComments,
-            placeholder = strings.writeComment,
-            sendLabel = strings.send,
-            currentUserId = currentUser.userId,
-            parentAuthorId = targetPost?.authorId.orEmpty(),
-            likedCommentIds = likedCommentIds,
-            strings = strings,
-            loadingActions = loadingActions,
-            onDismiss = { onOpenComments(null) },
-            onSend = { text, replyToId, replyToAuthor ->
-                onAddComment(activeCommentPostId, text, replyToId, replyToAuthor)
-            },
-            onToggleLikeComment = onToggleLikeComment,
-            onEditComment = onEditComment,
-            onReactComment = onReactComment,
-            onDeleteComment = onDeleteComment,
-            onReportComment = onReportComment,
-            onBlockUser = onBlockUser,
-            onShowMessage = onShowMessage
-        )
+        key(activeCommentPostId) {
+            val targetPost = ((savedPostsState as? UiState.Success)?.data ?: emptyList())
+                .firstOrNull { it.id == activeCommentPostId }
+            val scopedComments = remember(postComments, activeCommentPostId) {
+                postComments.filter { it.parentType == "post" && it.parentId == activeCommentPostId }
+            }
+            CommentsBottomSheet(
+                title = strings.commentsTitle,
+                comments = scopedComments,
+                placeholder = strings.writeComment,
+                sendLabel = strings.send,
+                currentUserId = currentUser.userId,
+                parentAuthorId = targetPost?.authorId.orEmpty(),
+                likedCommentIds = likedCommentIds,
+                strings = strings,
+                loadingActions = loadingActions,
+                onDismiss = { onOpenComments(null) },
+                onSend = { text, replyToId, replyToAuthor ->
+                    onAddComment(activeCommentPostId, text, replyToId, replyToAuthor)
+                },
+                onToggleLikeComment = onToggleLikeComment,
+                onEditComment = onEditComment,
+                onReactComment = onReactComment,
+                onDeleteComment = onDeleteComment,
+                onReportComment = onReportComment,
+                onBlockUser = onBlockUser,
+                onShowMessage = onShowMessage
+            )
+        }
     }
 }
 

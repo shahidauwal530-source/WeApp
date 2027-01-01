@@ -68,7 +68,19 @@ object OutboxMediaStore {
     ): PreparedOutboxMedia? = withContext(Dispatchers.IO) {
         runCatching {
             val dir = outboxDir(context)
-            val copyFile = File(dir, "vid_${clientId}.mp4")
+            val rawMime = context.contentResolver.getType(sourceUri)?.trim()?.lowercase().orEmpty()
+            val rawName = if (sourceUri.scheme == "file") {
+                File(sourceUri.path ?: "").name.lowercase()
+            } else {
+                sourceUri.lastPathSegment.orEmpty().lowercase()
+            }
+            val (ext, mimeType) = when {
+                rawMime == "video/quicktime" || rawName.endsWith(".mov") -> "mov" to "video/quicktime"
+                rawMime == "video/webm" || rawName.endsWith(".webm") -> "webm" to "video/webm"
+                rawMime == "video/3gpp" || rawName.endsWith(".3gp") -> "3gp" to "video/3gpp"
+                else -> "mp4" to "video/mp4"
+            }
+            val copyFile = File(dir, "vid_${clientId}.$ext")
             val thumbFile = File(dir, "thumb_${clientId}.jpg")
 
             if (sourceUri.scheme == "file" && !sourceUri.path.isNullOrBlank()) {
@@ -106,7 +118,7 @@ object OutboxMediaStore {
             PreparedOutboxMedia(
                 localMediaPath = copyFile.absolutePath,
                 localThumbPath = if (thumbSaved && thumbFile.exists()) thumbFile.absolutePath else "",
-                mimeType = "video/mp4"
+                mimeType = mimeType
             )
         }.getOrNull()
     }

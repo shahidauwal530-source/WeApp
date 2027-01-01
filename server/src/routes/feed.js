@@ -28,6 +28,9 @@ const { getBlockedAndMutedUserIdsFor, areUsersBlocked } = require('../utils/bloc
 const { detectBadLanguage } = require('../utils/moderation');
 const {
   normalizePostPrivacy,
+  resolveUserPrivacyPosts,
+  stricterPrivacy,
+  loadAuthorMap,
   getFriendIdsFor,
   getFriendsOfFriendsIdsFor,
   canView,
@@ -359,11 +362,7 @@ async function loadRankedFeedForUser(req, { offset = 0, limit = 10, includeScore
     .lean();
 
   const authorIds = Array.from(new Set(candidateDocs.map((p) => p.authorId).filter(Boolean)));
-  const authorDocs =
-    authorIds.length > 0
-      ? await User.find({ userId: { $in: authorIds } }).select('userId privacy privacyPosts').lean()
-      : [];
-  const authorMap = new Map(authorDocs.map((u) => [u.userId, u]));
+  const authorMap = await loadAuthorMap(authorIds, 'userId firebaseUid privacy privacyPosts');
 
   const visibleDocs = [];
   for (const p of candidateDocs) {
@@ -551,10 +550,7 @@ router.get('/new-counts', requireAuth, async (req, res, next) => {
       ...candidatePosts.map((p) => p.authorId),
       ...candidateReels.map((r) => r.authorId)
     ].filter(Boolean)));
-    const authorDocs = authorIds.length > 0
-      ? await User.find({ userId: { $in: authorIds } }).select('userId privacy privacyPosts privacyReels').lean()
-      : [];
-    const authorMap = new Map(authorDocs.map((u) => [u.userId, u]));
+    const authorMap = await loadAuthorMap(authorIds, 'userId firebaseUid privacy privacyPosts privacyReels');
 
     let newPosts = 0;
     for (const p of candidatePosts) {
@@ -576,7 +572,10 @@ router.get('/new-counts', requireAuth, async (req, res, next) => {
     let newReels = 0;
     for (const r of candidateReels) {
       const owner = authorMap.get(r.authorId);
-      if (!owner) continue;
+      if (!owner) {
+        if (canViewPostByPrivacy(r, req.userId, friendIdSet, fofIds)) newReels += 1;
+        continue;
+      }
       const allowed = await canView(req.userId, r.authorId, 'reels', {
         owner,
         friendIds: friendIdSet,
@@ -715,7 +714,8 @@ router.post('/posts', requireAuth, requireEmailVerified, postRateLimiter, async 
 
     await User.updateOne({ userId: req.userId }, { $inc: { postsCount: 1, rankPoints: 2 } });
 
-    if (privacy === 'Public') {
+    const effectiveBroadcastPrivacy = stricterPrivacy(privacy, resolveUserPrivacyPosts(req.user));
+    if (effectiveBroadcastPrivacy === 'Public') {
       emitBroadcast('feed:new_post', {
         postId: String(created._id),
         authorId: req.userId,
@@ -729,9 +729,9 @@ router.post('/posts', requireAuth, requireEmailVerified, postRateLimiter, async 
         targetId: String(created._id),
         previewText: content || 'Shared a new photo or video'
       }).catch(() => {});
-    } else if (privacy === 'Friends Only' || privacy === 'Friends of Friends') {
+    } else if (effectiveBroadcastPrivacy === 'Friends Only' || effectiveBroadcastPrivacy === 'Friends of Friends') {
       const friendIds = await getFriendIdsFor(req.userId);
-      const audienceIds = privacy === 'Friends of Friends'
+      const audienceIds = effectiveBroadcastPrivacy === 'Friends of Friends'
         ? new Set([...friendIds, ...(await getFriendsOfFriendsIdsFor(req.userId, friendIds))])
         : friendIds;
       const audienceList = Array.from(audienceIds);
@@ -870,10 +870,7 @@ router.get('/saved', requireAuth, async (req, res, next) => {
     const byId = new Map(docs.map((d) => [String(d._id), d]));
     const orderedIds = Array.from(new Set([...ids, ...docs.map((d) => String(d._id))]));
     const authorIds = Array.from(new Set(docs.map((d) => d.authorId).filter(Boolean)));
-    const authorDocs = authorIds.length > 0
-      ? await User.find({ userId: { $in: authorIds } }).select('userId privacy privacyPosts').lean()
-      : [];
-    const authorMap = new Map(authorDocs.map((u) => [u.userId, u]));
+    const authorMap = await loadAuthorMap(authorIds, 'userId firebaseUid privacy privacyPosts');
     const posts = [];
     for (const id of orderedIds) {
       const d = byId.get(id);
@@ -1055,6 +1052,19 @@ router.post('/comments/:commentId/like', requireAuth, async (req, res, next) => 
         const access = await canViewerAccessPost(parentPost, req.userId);
         if (!access.allowed) {
           return res.status(403).json({ error: access.reason || 'Post unavailable.' });
+        }
+      }
+    } else if (comment.parentType === 'video' || comment.parentType === 'reel') {
+      const reelFilter = /^[0-9a-fA-F]{24}$/.test(String(comment.parentId || ''))
+        ? { _id: comment.parentId }
+        : { clientReelId: String(comment.parentId || '') };
+      const parentReel = await VideoReel.findOne(reelFilter).select('authorId privacy isDeleted').lean();
+      if (parentReel && !parentReel.isDeleted && parentReel.authorId !== req.userId) {
+        const allowed = await canView(req.userId, parentReel.authorId, 'reels', {
+          itemPrivacy: parentReel.privacy || 'Public'
+        });
+        if (!allowed) {
+          return res.status(403).json({ error: 'Reel unavailable due to privacy or block settings.' });
         }
       }
     }

@@ -11,6 +11,9 @@ const ALLOWED_MIME_TO_EXT = {
   'image/png': 'png',
   'image/webp': 'webp',
   'video/mp4': 'mp4',
+  'video/quicktime': 'mov',
+  'video/webm': 'webm',
+  'video/3gpp': '3gp',
   'audio/mpeg': 'mp3',
   'audio/mp3': 'mp3',
   'audio/mp4': 'm4a',
@@ -18,11 +21,24 @@ const ALLOWED_MIME_TO_EXT = {
   'audio/x-m4a': 'm4a',
   'audio/aac': 'aac',
   'audio/ogg': 'ogg',
+  'audio/wav': 'wav',
+  'audio/x-wav': 'wav',
+  'audio/3gpp': '3gp',
+  'audio/webm': 'webm',
   'application/pdf': 'pdf',
   'text/plain': 'txt'
 };
-const ALLOWED_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'mp4', 'mp3', 'm4a', 'aac', 'ogg', 'pdf', 'txt']);
-const AUDIO_MIMES = new Set(['audio/mpeg', 'audio/mp3', 'audio/mp4', 'audio/m4a', 'audio/x-m4a', 'audio/aac', 'audio/ogg']);
+const ALLOWED_EXTENSIONS = new Set([
+  'jpg', 'jpeg', 'png', 'webp',
+  'mp4', 'mov', 'webm', '3gp',
+  'mp3', 'm4a', 'aac', 'ogg', 'wav',
+  'pdf', 'txt'
+]);
+const VIDEO_MIMES = new Set(['video/mp4', 'video/quicktime', 'video/webm', 'video/3gpp']);
+const AUDIO_MIMES = new Set([
+  'audio/mpeg', 'audio/mp3', 'audio/mp4', 'audio/m4a', 'audio/x-m4a',
+  'audio/aac', 'audio/ogg', 'audio/wav', 'audio/x-wav', 'audio/3gpp', 'audio/webm'
+]);
 const DOCUMENT_MIMES = new Set(['application/pdf', 'text/plain']);
 
 function extractFileExtension(fileName) {
@@ -41,6 +57,7 @@ function isAllowedUploadExtension(fileName) {
 
 function detectMagicMime(buffer, declaredMime = '') {
   if (!Buffer.isBuffer(buffer) || buffer.length < 4) return '';
+  const cleanDeclared = String(declaredMime || '').trim().toLowerCase();
   if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return 'image/jpeg';
   if (
     buffer.length >= 8 &&
@@ -55,19 +72,33 @@ function detectMagicMime(buffer, declaredMime = '') {
   ) {
     return 'image/png';
   }
-  if (
-    buffer.length >= 12 &&
-    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
-    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
-  ) {
-    return 'image/webp';
+  if (buffer.length >= 12 && buffer.subarray(0, 4).toString('ascii') === 'RIFF') {
+    const riffType = buffer.subarray(8, 12).toString('ascii');
+    if (riffType === 'WEBP') return 'image/webp';
+    if (riffType === 'WAVE') return 'audio/wav';
   }
   if (buffer.length >= 12 && buffer.subarray(4, 8).toString('ascii') === 'ftyp') {
-    const cleanDeclared = String(declaredMime || '').trim().toLowerCase();
+    const brand = buffer.subarray(8, 12).toString('ascii');
+    if (brand === 'qt  ') return 'video/quicktime';
+    if (brand.startsWith('3gp') || brand.startsWith('3g2')) {
+      return cleanDeclared === 'audio/3gpp' ? 'audio/3gpp' : 'video/3gpp';
+    }
+    if (brand === 'M4A ' || brand === 'M4B ' || brand === 'M4P ') return 'audio/mp4';
     if (cleanDeclared === 'audio/mp4' || cleanDeclared === 'audio/m4a' || cleanDeclared === 'audio/x-m4a') {
       return 'audio/mp4';
     }
+    if (cleanDeclared === 'video/quicktime') return 'video/quicktime';
     return 'video/mp4';
+  }
+  // WebM / Matroska EBML header
+  if (
+    buffer.length >= 4 &&
+    buffer[0] === 0x1a &&
+    buffer[1] === 0x45 &&
+    buffer[2] === 0xdf &&
+    buffer[3] === 0xa3
+  ) {
+    return cleanDeclared === 'audio/webm' ? 'audio/webm' : 'video/webm';
   }
   if (
     (buffer.subarray(0, 3).toString('ascii') === 'ID3') ||
@@ -84,7 +115,7 @@ function detectMagicMime(buffer, declaredMime = '') {
   if (buffer.length >= 5 && buffer.subarray(0, 5).toString('ascii') === '%PDF-') {
     return 'application/pdf';
   }
-  if (String(declaredMime || '').trim().toLowerCase() === 'text/plain') {
+  if (cleanDeclared === 'text/plain') {
     const sample = buffer.subarray(0, Math.min(buffer.length, 4096)).toString('utf8');
     if (!/<(script|html|iframe|svg)\b/i.test(sample) && !buffer.includes(0)) {
       return 'text/plain';
@@ -105,31 +136,32 @@ function validateMediaUploadBuffer({ fileName = '', mimeType = '', buffer }) {
   if (fileName && !isAllowedUploadExtension(fileName)) {
     return {
       ok: false,
-      error: 'File type not allowed. Only JPG, PNG, WebP, MP4, MP3, M4A, AAC, and OGG files are accepted.'
+      error: 'File type not allowed. Only JPG, PNG, WebP, MP4, MOV, WebM, 3GP, MP3, M4A, AAC, OGG, WAV, PDF, and TXT files are accepted.'
     };
   }
   const normalizedDeclared = String(mimeType || '').trim().toLowerCase();
   const detectedMime = detectMagicMime(buffer, normalizedDeclared);
   if (!detectedMime) {
-    return { ok: false, error: 'Invalid binary signature. Only JPG, PNG, WebP, MP4, and audio files are allowed.' };
+    return { ok: false, error: 'Invalid binary signature. Only supported image, video, audio, and document files are allowed.' };
   }
   if (normalizedDeclared) {
     let mappedDeclared = normalizedDeclared;
     if (mappedDeclared === 'image/jpg') mappedDeclared = 'image/jpeg';
     if (mappedDeclared === 'audio/mp3') mappedDeclared = 'audio/mpeg';
     if (mappedDeclared === 'audio/m4a' || mappedDeclared === 'audio/x-m4a') mappedDeclared = 'audio/mp4';
+    if (mappedDeclared === 'audio/x-wav') mappedDeclared = 'audio/wav';
 
     if (!Object.prototype.hasOwnProperty.call(ALLOWED_MIME_TO_EXT, normalizedDeclared)) {
       return {
         ok: false,
-        error: 'MIME type not allowed. Only JPG, PNG, WebP, MP4, MP3, M4A, AAC, and OGG files are accepted.'
+        error: 'MIME type not allowed. Only JPG, PNG, WebP, MP4, MOV, WebM, 3GP, MP3, M4A, AAC, OGG, WAV, PDF, and TXT files are accepted.'
       };
     }
     if (mappedDeclared !== detectedMime) {
       return { ok: false, error: 'File contents do not match declared media type.' };
     }
   }
-  const isVideo = detectedMime === 'video/mp4';
+  const isVideo = VIDEO_MIMES.has(detectedMime);
   const isAudio = AUDIO_MIMES.has(detectedMime);
   const isDocument = DOCUMENT_MIMES.has(detectedMime);
   const maxAllowed = isVideo
@@ -180,7 +212,7 @@ async function uploadBufferToCloudinary({ buffer, mimeType, randomFileName }) {
 
   const cleanMime = String(mimeType || '').toLowerCase();
   const resourceType =
-    cleanMime === 'video/mp4' || cleanMime.startsWith('audio/')
+    cleanMime.startsWith('video/') || cleanMime.startsWith('audio/')
       ? 'video'
       : DOCUMENT_MIMES.has(cleanMime)
         ? 'raw'

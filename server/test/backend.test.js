@@ -1662,3 +1662,84 @@ test('calls route: Metered TURN fetch, caching, Google STUN fallback, secret saf
     Module._load = originalLoad;
   }
 });
+
+test('media upload validator accepts Android image, video, voice note, and document formats and blocks unsafe files', () => {
+  const { cloudinarySvc } = loadBackendSecurityModules();
+  const { validateMediaUploadBuffer } = cloudinarySvc;
+
+  // Images
+  const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+  assert.equal(validateMediaUploadBuffer({ fileName: 'photo.jpg', mimeType: 'image/jpeg', buffer: jpg }).ok, true);
+  assert.equal(validateMediaUploadBuffer({ fileName: 'photo.jpg', mimeType: 'image/jpeg', buffer: jpg }).resourceType, 'image');
+
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+  assert.equal(validateMediaUploadBuffer({ fileName: 'pic.png', mimeType: 'image/png', buffer: png }).ok, true);
+
+  const webp = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP'), Buffer.alloc(4)]);
+  assert.equal(validateMediaUploadBuffer({ fileName: 'pic.webp', mimeType: 'image/webp', buffer: webp }).ok, true);
+
+  // Videos
+  const mp4 = Buffer.concat([Buffer.alloc(4), Buffer.from('ftypisom'), Buffer.alloc(4)]);
+  const mp4Res = validateMediaUploadBuffer({ fileName: 'clip.mp4', mimeType: 'video/mp4', buffer: mp4 });
+  assert.equal(mp4Res.ok, true);
+  assert.equal(mp4Res.resourceType, 'video');
+
+  const mov = Buffer.concat([Buffer.alloc(4), Buffer.from('ftypqt  '), Buffer.alloc(4)]);
+  const movRes = validateMediaUploadBuffer({ fileName: 'clip.mov', mimeType: 'video/quicktime', buffer: mov });
+  assert.equal(movRes.ok, true);
+  assert.equal(movRes.resourceType, 'video');
+  assert.equal(movRes.ext, 'mov');
+
+  const threeGpVideo = Buffer.concat([Buffer.alloc(4), Buffer.from('ftyp3gp5'), Buffer.alloc(4)]);
+  const threeGpVidRes = validateMediaUploadBuffer({ fileName: 'clip.3gp', mimeType: 'video/3gpp', buffer: threeGpVideo });
+  assert.equal(threeGpVidRes.ok, true);
+  assert.equal(threeGpVidRes.resourceType, 'video');
+
+  const webm = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x93, 0x42, 0x86, 0x81]);
+  assert.equal(validateMediaUploadBuffer({ fileName: 'clip.webm', mimeType: 'video/webm', buffer: webm }).ok, true);
+
+  // Voice notes / Audio
+  const m4aBrand = Buffer.concat([Buffer.alloc(4), Buffer.from('ftypM4A '), Buffer.alloc(4)]);
+  const m4aRes = validateMediaUploadBuffer({ fileName: 'voice.m4a', mimeType: 'audio/mp4', buffer: m4aBrand });
+  assert.equal(m4aRes.ok, true);
+  assert.equal(m4aRes.resourceType, 'video');
+  assert.equal(m4aRes.ext, 'm4a');
+
+  // Android MediaRecorder often outputs ftypisom with audio/mp4 MIME
+  const m4aIsom = validateMediaUploadBuffer({ fileName: 'weapp_voice.m4a', mimeType: 'audio/mp4', buffer: mp4 });
+  assert.equal(m4aIsom.ok, true);
+  assert.equal(m4aIsom.mimeType, 'audio/mp4');
+  assert.equal(m4aIsom.resourceType, 'video');
+
+  const mp3 = Buffer.from('ID3\x04\x00\x00\x00\x00');
+  assert.equal(validateMediaUploadBuffer({ fileName: 'song.mp3', mimeType: 'audio/mpeg', buffer: mp3 }).ok, true);
+
+  const aac = Buffer.from([0xff, 0xf1, 0x50, 0x80]);
+  assert.equal(validateMediaUploadBuffer({ fileName: 'note.aac', mimeType: 'audio/aac', buffer: aac }).ok, true);
+
+  const ogg = Buffer.from('OggS\x00\x02\x00\x00');
+  assert.equal(validateMediaUploadBuffer({ fileName: 'note.ogg', mimeType: 'audio/ogg', buffer: ogg }).ok, true);
+
+  const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WAVE'), Buffer.alloc(4)]);
+  const wavRes = validateMediaUploadBuffer({ fileName: 'note.wav', mimeType: 'audio/wav', buffer: wav });
+  assert.equal(wavRes.ok, true);
+  assert.equal(wavRes.mimeType, 'audio/wav');
+
+  const threeGpAudio = validateMediaUploadBuffer({ fileName: 'note.3gp', mimeType: 'audio/3gpp', buffer: threeGpVideo });
+  assert.equal(threeGpAudio.ok, true);
+  assert.equal(threeGpAudio.mimeType, 'audio/3gpp');
+
+  // Documents
+  const pdf = Buffer.from('%PDF-1.7\n');
+  assert.equal(validateMediaUploadBuffer({ fileName: 'doc.pdf', mimeType: 'application/pdf', buffer: pdf }).resourceType, 'raw');
+  const txt = Buffer.from('Hello WeApp chat note');
+  assert.equal(validateMediaUploadBuffer({ fileName: 'note.txt', mimeType: 'text/plain', buffer: txt }).ok, true);
+
+  // Blocked dangerous files & spoofing
+  assert.equal(validateMediaUploadBuffer({ fileName: 'xss.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg onload=alert(1)>') }).ok, false);
+  assert.equal(validateMediaUploadBuffer({ fileName: 'evil.html', mimeType: 'text/html', buffer: Buffer.from('<script>alert(1)</script>') }).ok, false);
+  assert.equal(validateMediaUploadBuffer({ fileName: 'fake.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('<script>alert(1)</script>') }).ok, false);
+  assert.equal(validateMediaUploadBuffer({ fileName: 'fake.png', mimeType: 'image/png', buffer: jpg }).ok, false);
+  assert.equal(validateMediaUploadBuffer({ fileName: 'bad.txt', mimeType: 'text/plain', buffer: Buffer.from('<script>alert(1)</script>') }).ok, false);
+});
+

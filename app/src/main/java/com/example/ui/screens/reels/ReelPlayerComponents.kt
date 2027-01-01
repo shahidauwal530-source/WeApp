@@ -57,7 +57,8 @@ fun ReelVideoPlayerBox(
     trimStartMs: Long? = null,
     trimEndMs: Long? = null,
     accentTheme: String = "purple_blue",
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onProgressUpdate: ((Float) -> Unit)? = null
 ) {
     val cleanVideo = videoUrl?.trim().orEmpty()
     val cleanSource = sourceVideoUrl.trim()
@@ -123,7 +124,8 @@ fun ReelVideoPlayerBox(
                     isMuted = isMuted,
                     shouldLoadStream = shouldLoadStream,
                     label = "Duet",
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize(),
+                    onProgressUpdate = onProgressUpdate
                 )
                 ReelFilterOverlayCanvas(
                     filter = filter,
@@ -159,7 +161,8 @@ fun ReelVideoPlayerBox(
                 isMuted = isMuted,
                 shouldLoadStream = shouldLoadStream,
                 label = null,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize(),
+                onProgressUpdate = onProgressUpdate
             )
             ReelFilterOverlayCanvas(
                 filter = filter,
@@ -183,7 +186,8 @@ fun ReelVideoPlayerBox(
                 isMuted = isMuted,
                 shouldLoadStream = shouldLoadStream,
                 label = null,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize(),
+                onProgressUpdate = onProgressUpdate
             )
             ReelFilterOverlayCanvas(
                 filter = filter,
@@ -220,7 +224,8 @@ private fun SingleExoPlayerSurface(
     isMuted: Boolean,
     shouldLoadStream: Boolean,
     label: String?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onProgressUpdate: ((Float) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -290,6 +295,18 @@ private fun SingleExoPlayerSurface(
 
     LaunchedEffect(exoPlayer, isMuted) {
         exoPlayer.volume = if (isMuted) 0f else 1f
+    }
+
+    LaunchedEffect(exoPlayer, isPlaying, lifecycleResumed, hasPreparedCurrentItems, onProgressUpdate) {
+        val callback = onProgressUpdate ?: return@LaunchedEffect
+        while (isPlaying && lifecycleResumed && hasPreparedCurrentItems) {
+            val dur = exoPlayer.duration
+            val pos = exoPlayer.currentPosition
+            if (dur > 0L) {
+                callback((pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f))
+            }
+            kotlinx.coroutines.delay(100L)
+        }
     }
 
     DisposableEffect(exoPlayer) {

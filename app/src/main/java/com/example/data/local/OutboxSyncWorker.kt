@@ -94,8 +94,7 @@ class OutboxSyncWorker(
         } catch (e: Exception) {
             val isPermanentClientError = e is HttpException && e.code() in 400..499 && e.code() != 408 && e.code() != 429
             val errMsg = ApiClient.parseErrorMessage(e, "Upload failed. Tap Retry.")
-            val isVoiceUpload = item.actionType == OutboxActionType.SEND_MESSAGE && item.mediaType == "audio"
-            val exhausted = isPermanentClientError || isVoiceUpload || nextAttempt >= MAX_ATTEMPTS
+            val exhausted = isPermanentClientError || nextAttempt >= MAX_ATTEMPTS
 
             if (exhausted) {
                 cacheStore.outboxDao.updateState(item.clientId, OutboxStatus.FAILED, 0f, nextAttempt, errMsg)
@@ -139,6 +138,7 @@ class OutboxSyncWorker(
                     videoUri = uri,
                     cloudName = cloudName,
                     uploadPreset = uploadPreset,
+                    uploadType = "post",
                     onProgress = { p ->
                         val mapped = (0.05f + p * 0.85f).coerceIn(0.05f, 0.90f)
                         emitProgress(item, mapped)
@@ -150,7 +150,8 @@ class OutboxSyncWorker(
                     context = applicationContext,
                     imageUri = uri,
                     cloudName = cloudName,
-                    uploadPreset = uploadPreset
+                    uploadPreset = uploadPreset,
+                    uploadType = "post"
                 ).getOrThrow()
             }
             // Persist uploaded URL so retries skip re-uploading media
@@ -260,6 +261,7 @@ class OutboxSyncWorker(
                     videoUri = uri,
                     cloudName = cloudName,
                     uploadPreset = uploadPreset,
+                    uploadType = "status",
                     onProgress = { p -> emitProgress(item, (0.05f + p * 0.85f).coerceIn(0.05f, 0.90f)) }
                 ).getOrThrow()
             } else {
@@ -268,7 +270,8 @@ class OutboxSyncWorker(
                     context = applicationContext,
                     imageUri = uri,
                     cloudName = cloudName,
-                    uploadPreset = uploadPreset
+                    uploadPreset = uploadPreset,
+                    uploadType = "status"
                 ).getOrThrow()
             }
             val updatedPayload = payload.copy(remoteMediaUrl = remoteMediaUrl)
@@ -316,6 +319,7 @@ class OutboxSyncWorker(
                     videoUri = uri,
                     cloudName = cloudName,
                     uploadPreset = uploadPreset,
+                    uploadType = "chat",
                     onProgress = { p -> emitProgress(item, (0.05f + p * 0.85f).coerceIn(0.05f, 0.90f)) }
                 ).getOrThrow()
                 "audio" -> CloudinaryUploader.uploadAudioWithBackendFallback(
@@ -337,7 +341,8 @@ class OutboxSyncWorker(
                     context = applicationContext,
                     imageUri = uri,
                     cloudName = cloudName,
-                    uploadPreset = uploadPreset
+                    uploadPreset = uploadPreset,
+                    uploadType = "chat"
                 ).getOrThrow()
             }
             val updatedPayload = payload.copy(remoteMediaUrl = remoteMediaUrl)
@@ -387,7 +392,8 @@ class OutboxSyncWorker(
             context = applicationContext,
             imageUri = Uri.fromFile(file),
             cloudName = cloudName,
-            uploadPreset = uploadPreset
+            uploadPreset = uploadPreset,
+            uploadType = if (payload.isCover) "cover" else "profile"
         ).getOrThrow()
 
         val me = ApiClient.withColdStartRetry { ApiClient.service().getMe().user }

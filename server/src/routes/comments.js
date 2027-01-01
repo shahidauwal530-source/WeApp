@@ -10,7 +10,7 @@ const {
 const { requireAuth } = require('../middleware/auth');
 const { cleanString, rejectSuspiciousPayload } = require('../middleware/sanitize');
 const { areUsersBlocked } = require('../utils/blocks');
-const { canViewerAccessPost } = require('../utils/privacy');
+const { canView, canViewerAccessPost } = require('../utils/privacy');
 const { emitBroadcast } = require('../realtime/socketServer');
 
 const router = express.Router();
@@ -139,6 +139,19 @@ router.post('/:id/react', requireAuth, async (req, res, next) => {
           return res.status(403).json({ error: access.reason || 'Post unavailable.' });
         }
       }
+    } else if (comment.parentType === 'video' || comment.parentType === 'reel') {
+      const reelFilter = /^[0-9a-fA-F]{24}$/.test(String(comment.parentId || ''))
+        ? { _id: comment.parentId }
+        : { clientReelId: String(comment.parentId || '') };
+      const parentReel = await VideoReel.findOne(reelFilter).select('authorId privacy isDeleted').lean();
+      if (parentReel && !parentReel.isDeleted && parentReel.authorId !== req.userId) {
+        const allowed = await canView(req.userId, parentReel.authorId, 'reels', {
+          itemPrivacy: parentReel.privacy || 'Public'
+        });
+        if (!allowed) {
+          return res.status(403).json({ error: 'Reel unavailable due to privacy or block settings.' });
+        }
+      }
     }
 
     const current = Array.isArray(comment.reactions) ? comment.reactions : [];
@@ -179,6 +192,31 @@ router.post('/:id/report', requireAuth, async (req, res, next) => {
     if (!comment || comment.isDeleted) return res.status(404).json({ error: 'Comment not found.' });
     if (comment.authorId === req.userId) {
       return res.status(400).json({ error: 'You cannot report your own comment.' });
+    }
+    if (await areUsersBlocked(req.userId, comment.authorId)) {
+      return res.status(403).json({ error: 'Cannot interact with blocked user content.' });
+    }
+    if (comment.parentType === 'post') {
+      const parentPost = await Post.findById(comment.parentId).lean();
+      if (parentPost && !parentPost.isDeleted) {
+        const access = await canViewerAccessPost(parentPost, req.userId);
+        if (!access.allowed) {
+          return res.status(403).json({ error: access.reason || 'Post unavailable.' });
+        }
+      }
+    } else if (comment.parentType === 'video' || comment.parentType === 'reel') {
+      const reelFilter = /^[0-9a-fA-F]{24}$/.test(String(comment.parentId || ''))
+        ? { _id: comment.parentId }
+        : { clientReelId: String(comment.parentId || '') };
+      const parentReel = await VideoReel.findOne(reelFilter).select('authorId privacy isDeleted').lean();
+      if (parentReel && !parentReel.isDeleted && parentReel.authorId !== req.userId) {
+        const allowed = await canView(req.userId, parentReel.authorId, 'reels', {
+          itemPrivacy: parentReel.privacy || 'Public'
+        });
+        if (!allowed) {
+          return res.status(403).json({ error: 'Reel unavailable due to privacy or block settings.' });
+        }
+      }
     }
 
     const reason = cleanString(req.body.reason, 80, 'Harassment');

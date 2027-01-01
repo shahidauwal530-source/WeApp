@@ -81,6 +81,11 @@ import com.example.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+private enum class ReelFeedTab {
+    FOR_YOU,
+    FOLLOWING
+}
+
 private sealed class ReelStudioStep {
     data class Camera(
         val reelMode: String = "normal",
@@ -184,6 +189,7 @@ fun VideoFeedScreen(
     var sharingReelToChat by remember { mutableStateOf<VideoReel?>(null) }
     var reportingReelId by remember { mutableStateOf<String?>(null) }
     var isFeedMuted by remember { mutableStateOf(false) }
+    var activeReelTab by remember { mutableStateOf(ReelFeedTab.FOR_YOU) }
 
     val canAutoPlay = EfficiencyPolicy.canAutoPlayReels(
         dataSaver = dataSaver,
@@ -260,7 +266,22 @@ fun VideoFeedScreen(
             }
 
             is UiState.Success -> {
-                val videos = videosState.data.filter { it.authorId !in blockedOrMutedIds }
+                val baseVideos = remember(videosState.data, blockedOrMutedIds, currentUser.userId) {
+                    videosState.data.filter { reel ->
+                        val allowedByPrivacy = when (reel.privacy) {
+                            "Only Me" -> reel.authorId == currentUser.userId
+                            else -> true
+                        }
+                        reel.authorId !in blockedOrMutedIds && allowedByPrivacy
+                    }
+                }
+                val videos = remember(baseVideos, activeReelTab, followingIds, currentUser.userId) {
+                    if (activeReelTab == ReelFeedTab.FOLLOWING) {
+                        baseVideos.filter { it.authorId in followingIds || it.authorId == currentUser.userId }
+                    } else {
+                        baseVideos
+                    }
+                }
                 if (videos.isEmpty()) {
                     LaunchedEffect(Unit) {
                         feedMusicPlayer.syncTrack(null, null, shouldPlay = false)
@@ -271,15 +292,43 @@ fun VideoFeedScreen(
                             .padding(24.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        WeAppEmptyState(
-                            icon = Icons.Filled.VideoLibrary,
-                            title = strings.noVideosYet,
-                            subtitle = "Record or pick a video with music and filters.",
-                            actionLabel = strings.uploadReel,
-                            onAction = { studioStep = ReelStudioStep.Camera() }
-                        )
+                        if (activeReelTab == ReelFeedTab.FOLLOWING && baseVideos.isNotEmpty()) {
+                            Box(modifier = Modifier.testTag("reels_switch_for_you_button")) {
+                                WeAppEmptyState(
+                                    icon = Icons.Outlined.PeopleOutline,
+                                    title = "No Following Reels Yet",
+                                    subtitle = "Follow creators to see their latest reels right here.",
+                                    actionLabel = "Switch to For You",
+                                    onAction = { activeReelTab = ReelFeedTab.FOR_YOU }
+                                )
+                            }
+                        } else {
+                            WeAppEmptyState(
+                                icon = Icons.Filled.VideoLibrary,
+                                title = strings.noVideosYet,
+                                subtitle = "Record or pick a video with music and filters.",
+                                actionLabel = strings.uploadReel,
+                                onAction = { studioStep = ReelStudioStep.Camera() }
+                            )
+                        }
                     }
                 } else {
+                    val isOverlayOpen = activeCommentVideoId != null ||
+                        selectedReelForMenu != null ||
+                        editingReel != null ||
+                        confirmDeleteReel != null ||
+                        confirmBlockReel != null ||
+                        sharingReelToChat != null ||
+                        reportingReelId != null
+
+                    var rewardedWatchVideoIds by remember(currentUser.userId) {
+                        mutableStateOf(emptySet<String>())
+                    }
+                    var trackedViewReelIds by remember(currentUser.userId) {
+                        mutableStateOf(emptySet<String>())
+                    }
+
+                    key(activeReelTab) {
                     val pagerState = rememberPagerState(pageCount = { videos.size })
                     var pausedReelId by remember { mutableStateOf<String?>(null) }
                     var manualPlayReelId by remember { mutableStateOf<String?>(null) }
@@ -309,17 +358,7 @@ fun VideoFeedScreen(
                         isLifecycleResumed &&
                         isTabVisible &&
                         studioStep == null &&
-                        activeCommentVideoId == null &&
-                        selectedReelForMenu == null &&
-                        editingReel == null &&
-                        confirmDeleteReel == null &&
-                        confirmBlockReel == null &&
-                        sharingReelToChat == null &&
-                        reportingReelId == null
-
-                    var rewardedWatchVideoIds by remember(currentUser.userId) {
-                        mutableStateOf(emptySet<String>())
-                    }
+                        !isOverlayOpen
 
                     LaunchedEffect(activeReel?.id, activeTrack?.rawResId, activeTrack?.streamUrl, activeIsPlaying, isFeedMuted) {
                         feedMusicPlayer.syncTrack(
@@ -328,10 +367,6 @@ fun VideoFeedScreen(
                             shouldPlay = activeIsPlaying,
                             muted = isFeedMuted
                         )
-                    }
-
-                    var trackedViewReelIds by remember(currentUser.userId) {
-                        mutableStateOf(emptySet<String>())
                     }
 
                     LaunchedEffect(activeReel?.id, activeIsPlaying) {
@@ -368,19 +403,23 @@ fun VideoFeedScreen(
                     VerticalPager(
                         state = pagerState,
                         beyondViewportPageCount = 1,
+                        key = { page -> videos.getOrNull(page)?.id ?: "empty_$page" },
                         modifier = Modifier.fillMaxSize()
                     ) { page ->
-                        val reel = videos[page]
+                        val reel = videos.getOrNull(page) ?: return@VerticalPager
                         val isCurrentPage = pagerState.currentPage == page &&
                             isTabVisible &&
                             isLifecycleResumed &&
-                            studioStep == null
+                            studioStep == null &&
+                            !isOverlayOpen
                         val isPreloadNextPage = page == pagerState.currentPage + 1 &&
                             canAutoPlay &&
                             isTabVisible &&
                             isLifecycleResumed &&
-                            studioStep == null
+                            studioStep == null &&
+                            !isOverlayOpen
                         val isLiked = reel.id in likedVideoIds
+                        val isSaved = reel.id in savedReelIds
                         val isFollowing = reel.authorId in followingIds
                         val shouldPlayThisPage = isCurrentPage && if (canAutoPlay) {
                             pausedReelId != reel.id
@@ -393,6 +432,7 @@ fun VideoFeedScreen(
                         var showHeartBurst by remember(reel.id) { mutableStateOf(false) }
                         var showPlayPausePulse by remember(reel.id) { mutableStateOf(false) }
                         var captionExpanded by remember(reel.id) { mutableStateOf(false) }
+                        var videoProgress by remember(reel.id) { mutableFloatStateOf(0f) }
 
                         LaunchedEffect(showHeartBurst) {
                             if (showHeartBurst) {
@@ -444,7 +484,8 @@ fun VideoFeedScreen(
                                 isMuted = isFeedMuted,
                                 allowAutoPreload = isPreloadNextPage,
                                 accentTheme = reel.accentTheme,
-                                modifier = Modifier.fillMaxSize()
+                                modifier = Modifier.fillMaxSize(),
+                                onProgressUpdate = { p -> videoProgress = p }
                             )
 
                             // Bottom dark gradient scrim for crisp white TikTok captions
@@ -535,18 +576,18 @@ fun VideoFeedScreen(
                                 Icon(
                                     imageVector = Icons.Filled.Favorite,
                                     contentDescription = null,
-                                    tint = WeRose,
+                                    tint = WePink,
                                     modifier = Modifier.size(116.dp)
                                 )
                             }
 
-                            // Right-Side TikTok Action Rail: Avatar+Follow, Like, Comment, Duet, Share, Spinning Disc
+                            // Right-Side Facebook Reels Action Rail: Avatar+Follow, Like, Comment, Share, Save, More, Spinning Disc
                             Column(
                                 modifier = Modifier
                                     .align(Alignment.BottomEnd)
-                                    .padding(end = 12.dp, bottom = 22.dp),
+                                    .padding(end = 12.dp, bottom = 26.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(16.dp)
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 // Creator Avatar with quick Follow + / check badge
                                 Box(
@@ -567,7 +608,7 @@ fun VideoFeedScreen(
                                                 .align(Alignment.BottomCenter)
                                                 .size(22.dp)
                                                 .clip(CircleShape)
-                                                .background(if (isFollowing) WeEmerald else WeRose)
+                                                .background(if (isFollowing) WeEmerald else WePink)
                                                 .border(1.5.dp, Color.White, CircleShape)
                                                 .testTag("video_avatar_follow_${reel.id}")
                                                 .clickable { onToggleFollow(reel.authorId, reel.authorName) },
@@ -585,8 +626,8 @@ fun VideoFeedScreen(
 
                                 VideoActionButton(
                                     icon = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                                    tint = if (isLiked) WeRose else Color.White,
-                                    count = reel.likesCount.toString(),
+                                    tint = if (isLiked) WePink else Color.White,
+                                    count = formatCompactReelCount(reel.likesCount),
                                     label = strings.like,
                                     isLoading = "like_video_${reel.id}" in loadingActions,
                                     testTag = "video_like_${reel.id}",
@@ -596,7 +637,7 @@ fun VideoFeedScreen(
                                 VideoActionButton(
                                     icon = Icons.Filled.ChatBubble,
                                     tint = Color.White,
-                                    count = reel.commentsCount.toString(),
+                                    count = formatCompactReelCount(reel.commentsCount),
                                     label = strings.comment,
                                     isLoading = false,
                                     testTag = "video_comment_${reel.id}",
@@ -606,7 +647,7 @@ fun VideoFeedScreen(
                                 VideoActionButton(
                                     icon = Icons.Filled.Share,
                                     tint = Color.White,
-                                    count = reel.sharesCount.toString(),
+                                    count = formatCompactReelCount(reel.sharesCount),
                                     label = strings.share,
                                     isLoading = "share_video_${reel.id}" in loadingActions,
                                     testTag = "video_share_${reel.id}",
@@ -627,8 +668,18 @@ fun VideoFeedScreen(
                                 )
 
                                 VideoActionButton(
+                                    icon = if (isSaved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                                    tint = if (isSaved) WePinkLight else Color.White,
+                                    count = if (isSaved) "Saved" else "Save",
+                                    label = if (isSaved) "Remove saved reel" else "Save reel",
+                                    isLoading = false,
+                                    testTag = "video_save_${reel.id}",
+                                    onClick = { onToggleSaveReel(reel.id) }
+                                )
+
+                                VideoActionButton(
                                     icon = Icons.Filled.MoreVert,
-                                    tint = if (reel.id in savedReelIds) WePurple else Color.White,
+                                    tint = Color.White,
                                     count = "More",
                                     label = "Reel options",
                                     isLoading = false,
@@ -638,16 +689,16 @@ fun VideoFeedScreen(
 
                                 SpinningMusicDisc(
                                     isSpinning = shouldPlayThisPage,
-                                    modifier = Modifier.padding(top = 4.dp)
+                                    modifier = Modifier.padding(top = 2.dp)
                                 )
                             }
 
-                            // Bottom-Left TikTok Info Overlay: Mode badge, @username + Follow, Caption, Music Name
+                            // Bottom-Left Facebook Reels Info Overlay: Mode badge, @username + Follow, views/privacy, Caption, Audio Pill
                             Column(
                                 modifier = Modifier
                                     .align(Alignment.BottomStart)
-                                    .fillMaxWidth(0.76f)
-                                    .padding(start = 16.dp, bottom = 22.dp),
+                                    .fillMaxWidth(0.77f)
+                                    .padding(start = 16.dp, bottom = 26.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 if (reel.reelMode == "duet" || reel.reelMode == "stitch") {
@@ -682,7 +733,7 @@ fun VideoFeedScreen(
                                         UserAvatar(
                                             userId = reel.authorId,
                                             name = reel.authorName,
-                                            size = 30.dp,
+                                            size = 32.dp,
                                             photoUrl = reel.authorPhotoUrl,
                                             onOpenProfile = onOpenUserProfile
                                         )
@@ -699,87 +750,204 @@ fun VideoFeedScreen(
                                         )
                                     }
                                     if (reel.authorId != currentUser.userId) {
-                                        WeAppOutlinedButton(
-                                            onClick = { onToggleFollow(reel.authorId, reel.authorName) },
-                                            isLoading = "follow_${reel.authorId}" in loadingActions,
-                                            spinnerColor = Color.White,
-                                            shape = RoundedCornerShape(999.dp),
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.75f))
-                                        ) {
-                                            Text(
-                                                text = if (isFollowing) strings.following else strings.follow,
-                                                color = Color.White,
-                                                style = MaterialTheme.typography.labelSmall
-                                            )
+                                        if (isFollowing) {
+                                            WeAppOutlinedButton(
+                                                onClick = { onToggleFollow(reel.authorId, reel.authorName) },
+                                                isLoading = "follow_${reel.authorId}" in loadingActions,
+                                                spinnerColor = Color.White,
+                                                shape = RoundedCornerShape(8.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.65f))
+                                            ) {
+                                                Text(
+                                                    text = strings.following,
+                                                    color = Color.White,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                        } else {
+                                            Surface(
+                                                color = WePink,
+                                                shape = RoundedCornerShape(8.dp),
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable(enabled = "follow_${reel.authorId}" !in loadingActions) {
+                                                        onToggleFollow(reel.authorId, reel.authorName)
+                                                    }
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    if ("follow_${reel.authorId}" in loadingActions) {
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier.size(14.dp),
+                                                            color = Color.White,
+                                                            strokeWidth = 2.dp
+                                                        )
+                                                    } else {
+                                                        Text(
+                                                            text = strings.follow,
+                                                            color = Color.White,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
+                                }
+
+                                // Views & Privacy meta row (Facebook Reels style)
+                                val privacyLabel = when (reel.privacy) {
+                                    "Only Me" -> "Only Me"
+                                    "Friends Only", "Friends" -> "Friends"
+                                    "Friends of Friends" -> "Friends of Friends"
+                                    else -> "Public"
+                                }
+                                val privacyIcon = when (reel.privacy) {
+                                    "Only Me" -> Icons.Outlined.Lock
+                                    "Friends Only", "Friends", "Friends of Friends" -> Icons.Outlined.Group
+                                    else -> Icons.Outlined.Public
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    if (reel.views > 0L) {
+                                        Text(
+                                            text = "${formatCompactReelCount(reel.views)} views •",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White.copy(alpha = 0.85f),
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = privacyIcon,
+                                        contentDescription = "Audience: $privacyLabel",
+                                        tint = Color.White.copy(alpha = 0.85f),
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = privacyLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.85f),
+                                        fontWeight = FontWeight.Medium
+                                    )
                                 }
 
                                 val displayCaption = buildString {
                                     append(reel.caption.ifBlank { reel.title })
                                     if (reel.isEdited) append(" (${strings.edited})")
                                 }
-                                MentionableText(
-                                    text = displayCaption,
-                                    publicUsers = (publicUsersState as? UiState.Success)?.data ?: emptyList(),
-                                    currentUserId = currentUser.userId,
-                                    currentUsername = currentUser.username,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = Color.White.copy(alpha = 0.94f),
-                                    mentionColor = WePurpleLight,
-                                    maxLines = if (captionExpanded) 8 else 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    onOpenProfile = onOpenUserProfile,
-                                    onNonMentionClick = { captionExpanded = !captionExpanded }
-                                )
+                                val isLongCaption = displayCaption.length > 85 || displayCaption.contains('\n')
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    MentionableText(
+                                        text = displayCaption,
+                                        publicUsers = (publicUsersState as? UiState.Success)?.data ?: emptyList(),
+                                        currentUserId = currentUser.userId,
+                                        currentUsername = currentUser.username,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = Color.White.copy(alpha = 0.95f),
+                                        mentionColor = WePurpleLight,
+                                        maxLines = if (captionExpanded) 8 else 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        onOpenProfile = onOpenUserProfile,
+                                        onNonMentionClick = {
+                                            if (isLongCaption) captionExpanded = !captionExpanded
+                                        }
+                                    )
+                                    if (isLongCaption) {
+                                        Text(
+                                            text = if (captionExpanded) "See less" else "See more",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White.copy(alpha = 0.82f),
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .clickable { captionExpanded = !captionExpanded }
+                                        )
+                                    }
+                                }
 
-                                // Music Row at bottom like TikTok
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                // Translucent Audio Pill (Facebook Reels style)
+                                Surface(
+                                    color = Color.Black.copy(alpha = 0.42f),
+                                    shape = RoundedCornerShape(999.dp),
+                                    border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.2f))
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.MusicNote,
-                                        contentDescription = "Music",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = reel.musicName.ifBlank { "Original Sound - @${reel.authorName}" },
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.MusicNote,
+                                            contentDescription = "Music",
+                                            tint = WePinkLight,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = reel.musicName.ifBlank { "Original audio • @${reel.authorName}" },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
+
+                            // Thin Facebook Reels bottom playback progress bar (real ExoPlayer progress)
+                            ReelBottomProgressBar(
+                                isPlaying = shouldPlayThisPage,
+                                realProgress = if (!reel.videoUrl.isNullOrBlank()) videoProgress else null,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .padding(bottom = 2.dp)
+                            )
                         }
+                    }
                     }
                 }
             }
         }
 
-        // Top Bar: Reels Badge, Sound Mute Toggle, and Camera Create Button
+        // Top Bar: Facebook Reels Tabs (For You | Following), Sound Mute Toggle, and Camera Create Button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Surface(
-                color = Color.Black.copy(alpha = 0.42f),
-                shape = RoundedCornerShape(999.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text(
-                    text = "Reels • For You",
-                    color = Color.White,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                ReelHeaderTab(
+                    label = "For You",
+                    selected = activeReelTab == ReelFeedTab.FOR_YOU,
+                    testTag = "reels_tab_for_you",
+                    onClick = { activeReelTab = ReelFeedTab.FOR_YOU }
+                )
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(14.dp)
+                        .background(Color.White.copy(alpha = 0.35f))
+                )
+                ReelHeaderTab(
+                    label = "Following",
+                    selected = activeReelTab == ReelFeedTab.FOLLOWING,
+                    testTag = "reels_tab_following",
+                    onClick = { activeReelTab = ReelFeedTab.FOLLOWING }
                 )
             }
 
@@ -809,7 +977,7 @@ fun VideoFeedScreen(
                 )
                 FloatingActionButton(
                     onClick = handleCreateClick,
-                    containerColor = WeRose,
+                    containerColor = WePink,
                     contentColor = Color.White,
                     modifier = Modifier
                         .size(48.dp)
@@ -1069,33 +1237,40 @@ fun VideoFeedScreen(
     }
 
     if (activeCommentVideoId != null) {
-        val targetVideo = ((videosState as? UiState.Success)?.data ?: emptyList())
-            .firstOrNull { it.id == activeCommentVideoId }
-        CommentsBottomSheet(
-            title = strings.commentsTitle,
-            comments = videoComments,
-            placeholder = strings.writeComment,
-            sendLabel = strings.send,
-            currentUserId = currentUser.userId,
-            parentAuthorId = targetVideo?.authorId.orEmpty(),
-            likedCommentIds = likedCommentIds,
-            strings = strings,
-            loadingActions = loadingActions,
-            onDismiss = { onOpenComments(null) },
-            onSend = { text, replyToId, replyToAuthor ->
-                onAddComment(activeCommentVideoId, text, replyToId, replyToAuthor)
-            },
-            onToggleLikeComment = onToggleLikeComment,
-            onEditComment = onEditComment,
-            onReactComment = onReactComment,
-            onDeleteComment = onDeleteComment,
-            onReportComment = onReportComment,
-            onBlockUser = onBlockUser,
-            onShowMessage = onShowMessage,
-            publicUsers = (publicUsersState as? UiState.Success)?.data ?: emptyList(),
-            currentUsername = currentUser.username,
-            onOpenUserProfile = onOpenUserProfile
-        )
+        key(activeCommentVideoId) {
+            val targetVideo = ((videosState as? UiState.Success)?.data ?: emptyList())
+                .firstOrNull { it.id == activeCommentVideoId }
+            val scopedComments = remember(videoComments, activeCommentVideoId) {
+                videoComments.filter {
+                    (it.parentType == "video" || it.parentType == "reel") && it.parentId == activeCommentVideoId
+                }
+            }
+            CommentsBottomSheet(
+                title = strings.commentsTitle,
+                comments = scopedComments,
+                placeholder = strings.writeComment,
+                sendLabel = strings.send,
+                currentUserId = currentUser.userId,
+                parentAuthorId = targetVideo?.authorId.orEmpty(),
+                likedCommentIds = likedCommentIds,
+                strings = strings,
+                loadingActions = loadingActions,
+                onDismiss = { onOpenComments(null) },
+                onSend = { text, replyToId, replyToAuthor ->
+                    onAddComment(activeCommentVideoId, text, replyToId, replyToAuthor)
+                },
+                onToggleLikeComment = onToggleLikeComment,
+                onEditComment = onEditComment,
+                onReactComment = onReactComment,
+                onDeleteComment = onDeleteComment,
+                onReportComment = onReportComment,
+                onBlockUser = onBlockUser,
+                onShowMessage = onShowMessage,
+                publicUsers = (publicUsersState as? UiState.Success)?.data ?: emptyList(),
+                currentUsername = currentUser.username,
+                onOpenUserProfile = onOpenUserProfile
+            )
+        }
     }
 }
 
@@ -1219,3 +1394,87 @@ private fun VideoActionButton(
         Text(text = count, color = Color.White, style = MaterialTheme.typography.labelMedium)
     }
 }
+
+@Composable
+private fun ReelHeaderTab(
+    label: String,
+    selected: Boolean,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = Modifier
+            .testTag(testTag)
+            .minimumInteractiveComponentSize()
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp)
+    ) {
+        Text(
+            text = label,
+            color = if (selected) Color.White else Color.White.copy(alpha = 0.72f),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold
+        )
+        Spacer(Modifier.height(3.dp))
+        Box(
+            modifier = Modifier
+                .width(if (selected) 32.dp else 0.dp)
+                .height(3.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(WeBrandGradient)
+        )
+    }
+}
+
+@Composable
+private fun ReelBottomProgressBar(
+    isPlaying: Boolean,
+    realProgress: Float? = null,
+    modifier: Modifier = Modifier
+) {
+    val reduceAnimations = LocalReduceAnimations.current
+    val progress = when {
+        realProgress != null -> realProgress.coerceIn(0f, 1f)
+        isPlaying && !reduceAnimations -> {
+            val infiniteTransition = rememberInfiniteTransition(label = "reel_progress")
+            val animated by infiniteTransition.animateFloat(
+                initialValue = 0.04f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 15_000, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart
+                ),
+                label = "reel_progress_sweep"
+            )
+            animated
+        }
+        isPlaying -> 0.5f
+        else -> 0.28f
+    }
+
+    Box(
+        modifier = modifier
+            .height(2.5.dp)
+            .background(Color.White.copy(alpha = 0.22f))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxHeight()
+                .fillMaxWidth(progress.coerceIn(0f, 1f))
+                .background(WeBrandGradient)
+        )
+    }
+}
+
+private fun formatCompactReelCount(count: Long): String {
+    return when {
+        count >= 1_000_000L -> String.format(java.util.Locale.US, "%.1fM", count / 1_000_000.0).replace(".0M", "M")
+        count >= 1_000L -> String.format(java.util.Locale.US, "%.1fK", count / 1_000.0).replace(".0K", "K")
+        else -> count.coerceAtLeast(0L).toString()
+    }
+}
+

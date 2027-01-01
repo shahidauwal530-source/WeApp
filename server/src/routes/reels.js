@@ -215,6 +215,12 @@ router.post('/:id/report', requireAuth, async (req, res, next) => {
     if (reel.authorId === req.userId) {
       return res.status(400).json({ error: 'You cannot report your own reel.' });
     }
+    const allowed = await canView(req.userId, reel.authorId, 'reels', {
+      itemPrivacy: reel.privacy || 'Public'
+    });
+    if (!allowed) {
+      return res.status(403).json({ error: 'Reel unavailable due to privacy or block settings.' });
+    }
 
     const reason = cleanString(req.body.reason, 80, 'Spam');
     const details = cleanString(req.body.details, 500, '');

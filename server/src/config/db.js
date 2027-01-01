@@ -95,12 +95,37 @@ async function ensureCleanIndexes({ force = false } = {}) {
   return indexHealPromise;
 }
 
+let listenersAttached = false;
+
+function attachConnectionListeners() {
+  if (listenersAttached || !mongoose.connection || typeof mongoose.connection.on !== 'function') {
+    return;
+  }
+  listenersAttached = true;
+  mongoose.connection.on('connected', () => {
+    isConnected = true;
+  });
+  mongoose.connection.on('reconnected', () => {
+    isConnected = true;
+    console.log('[DB] Reconnected to MongoDB.');
+  });
+  mongoose.connection.on('disconnected', () => {
+    isConnected = false;
+    console.warn('[DB] MongoDB disconnected.');
+  });
+  mongoose.connection.on('error', (err) => {
+    console.error('[DB] MongoDB connection error:', err?.message || err);
+  });
+}
+
 async function connectDatabase() {
   const uri = (process.env.MONGODB_URI || '').trim();
   if (!uri) {
     console.warn('[DB] MONGODB_URI is not set. Waiting for environment configuration.');
     return false;
   }
+
+  attachConnectionListeners();
 
   if (isConnected && mongoose.connection.readyState === 1) {
     return true;
@@ -118,6 +143,13 @@ async function connectDatabase() {
     console.warn('[DB_INDEX_HEAL] Initial check warning:', err?.message || err);
   });
   return true;
+}
+
+async function disconnectDatabase() {
+  if (mongoose.connection && mongoose.connection.readyState !== 0 && typeof mongoose.disconnect === 'function') {
+    await mongoose.disconnect().catch(() => {});
+  }
+  isConnected = false;
 }
 
 function getDbStatus() {
@@ -141,6 +173,7 @@ function requireDatabase(_req, res, next) {
 
 module.exports = {
   connectDatabase,
+  disconnectDatabase,
   ensureCleanIndexes,
   getDbStatus,
   requireDatabase

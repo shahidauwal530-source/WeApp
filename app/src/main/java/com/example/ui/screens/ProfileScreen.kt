@@ -1178,31 +1178,36 @@ fun ProfileScreen(
     }
 
     if (activeCommentPostId != null) {
-        val targetPost = myPosts.firstOrNull { it.id == activeCommentPostId }
-        CommentsBottomSheet(
-            title = strings.commentsTitle,
-            comments = postComments,
-            placeholder = strings.writeComment,
-            sendLabel = strings.send,
-            currentUserId = currentUser.userId,
-            parentAuthorId = targetPost?.authorId.orEmpty(),
-            likedCommentIds = likedCommentIds,
-            strings = strings,
-            loadingActions = loadingActions,
-            onDismiss = { onOpenComments(null) },
-            onSend = { text, replyToId, replyToAuthor ->
-                onAddComment(activeCommentPostId, text, replyToId, replyToAuthor)
-            },
-            onToggleLikeComment = onToggleLikeComment,
-            onEditComment = onEditComment,
-            onReactComment = onReactComment,
-            onDeleteComment = onDeleteComment,
-            onReportComment = onReportComment,
-            onShowMessage = onShowMessage,
-            publicUsers = (publicUsersState as? UiState.Success)?.data ?: emptyList(),
-            currentUsername = currentUser.username,
-            onOpenUserProfile = onOpenUserProfile
-        )
+        key(activeCommentPostId) {
+            val targetPost = myPosts.firstOrNull { it.id == activeCommentPostId }
+            val scopedComments = remember(postComments, activeCommentPostId) {
+                postComments.filter { it.parentType == "post" && it.parentId == activeCommentPostId }
+            }
+            CommentsBottomSheet(
+                title = strings.commentsTitle,
+                comments = scopedComments,
+                placeholder = strings.writeComment,
+                sendLabel = strings.send,
+                currentUserId = currentUser.userId,
+                parentAuthorId = targetPost?.authorId.orEmpty(),
+                likedCommentIds = likedCommentIds,
+                strings = strings,
+                loadingActions = loadingActions,
+                onDismiss = { onOpenComments(null) },
+                onSend = { text, replyToId, replyToAuthor ->
+                    onAddComment(activeCommentPostId, text, replyToId, replyToAuthor)
+                },
+                onToggleLikeComment = onToggleLikeComment,
+                onEditComment = onEditComment,
+                onReactComment = onReactComment,
+                onDeleteComment = onDeleteComment,
+                onReportComment = onReportComment,
+                onShowMessage = onShowMessage,
+                publicUsers = (publicUsersState as? UiState.Success)?.data ?: emptyList(),
+                currentUsername = currentUser.username,
+                onOpenUserProfile = onOpenUserProfile
+            )
+        }
     }
 }
 

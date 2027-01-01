@@ -192,6 +192,10 @@ router.post('/:id/report', requireAuth, async (req, res, next) => {
     if (post.authorId === req.userId) {
       return res.status(400).json({ error: 'You cannot report your own post.' });
     }
+    const access = await canViewerAccessPost(post, req.userId);
+    if (!access.allowed) {
+      return res.status(403).json({ error: access.reason || 'Post unavailable due to privacy or block settings.' });
+    }
 
     const reason = cleanString(req.body.reason, 80, 'Spam');
     const details = cleanString(req.body.details, 500, '');

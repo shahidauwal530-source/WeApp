@@ -6,7 +6,7 @@ const helmet = require('helmet');
 const cors = require('cors');
 const rateLimit = require('express-rate-limit');
 
-const { connectDatabase, requireDatabase } = require('./config/db');
+const { connectDatabase, disconnectDatabase, getDbStatus, requireDatabase } = require('./config/db');
 const { sanitizeInputs } = require('./middleware/sanitize');
 const { attachSocketServer } = require('./realtime/socketServer');
 const { logSecurityEvent } = require('./utils/securityAudit');
@@ -143,6 +143,12 @@ app.use(async (err, req, res, _next) => {
   if (err && /CORS policy/i.test(err.message || '')) {
     return res.status(403).json({ error: 'CORS origin not permitted.' });
   }
+  if (err && err.type === 'entity.too.large') {
+    return res.status(413).json({ error: 'Uploaded payload is too large. Please choose a smaller file.' });
+  }
+  if (err && err.type === 'entity.parse.failed') {
+    return res.status(400).json({ error: 'Malformed JSON request body.' });
+  }
   if (err && err.name === 'CastError') {
     return res.status(400).json({ error: 'Invalid resource ID format.' });
   }
@@ -162,21 +168,72 @@ app.use(async (err, req, res, _next) => {
   });
 });
 
+let statusCleanupTimer = null;
+let isShuttingDown = false;
+
+async function shutdown(signal) {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+  console.log(`[WeApp API v2] Received ${signal}. Starting graceful shutdown...`);
+  if (statusCleanupTimer) {
+    clearInterval(statusCleanupTimer);
+    statusCleanupTimer = null;
+  }
+  const forceTimer = setTimeout(() => {
+    console.warn('[WeApp API v2] Forced exit after shutdown timeout.');
+    process.exit(1);
+  }, 10000);
+  if (typeof forceTimer.unref === 'function') forceTimer.unref();
+
+  try {
+    if (io && typeof io.close === 'function') {
+      await new Promise((resolve) => io.close(() => resolve()));
+    }
+    if (server.listening) {
+      await new Promise((resolve) => server.close(() => resolve()));
+    }
+    await disconnectDatabase();
+    clearTimeout(forceTimer);
+    console.log('[WeApp API v2] Shutdown complete.');
+    process.exit(0);
+  } catch (err) {
+    console.error('[WeApp API v2] Error during shutdown:', err?.message || err);
+    process.exit(1);
+  }
+}
+
 async function start() {
   const connected = await connectDatabase().catch((err) => {
     console.error('[DB] Initial MongoDB connection failed:', err?.message || err);
     return false;
   });
 
-  if (connected && typeof statusRoutes.cleanupExpiredStatuses === 'function') {
-    statusRoutes.cleanupExpiredStatuses().catch(() => {});
-    const statusCleanupTimer = setInterval(() => {
+  if (typeof statusRoutes.cleanupExpiredStatuses === 'function') {
+    if (connected) {
       statusRoutes.cleanupExpiredStatuses().catch(() => {});
+    }
+    statusCleanupTimer = setInterval(() => {
+      if (getDbStatus() === 'connected') {
+        statusRoutes.cleanupExpiredStatuses().catch(() => {});
+      }
     }, 10 * 60 * 1000);
     if (typeof statusCleanupTimer.unref === 'function') {
       statusCleanupTimer.unref();
     }
   }
+
+  // Keep-alive slightly above standard proxy idle timeout (60s) to avoid intermittent 502 resets
+  server.keepAliveTimeout = 65000;
+  server.headersTimeout = 66000;
+
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
+  process.on('unhandledRejection', (reason) => {
+    console.error('[PROCESS] Unhandled promise rejection:', reason);
+  });
+  process.on('uncaughtException', (err) => {
+    console.error('[PROCESS] Uncaught exception:', err);
+  });
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`[WeApp API v2] Listening on port ${PORT} (MongoDB + Cloudinary + Socket.IO)`);
@@ -187,4 +244,4 @@ if (require.main === module) {
   start();
 }
 
-module.exports = { app, server, io, start };
+module.exports = { app, server, io, start, shutdown };
